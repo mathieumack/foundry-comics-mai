@@ -1,5 +1,6 @@
 using MaiImageGenerator.Api.Contracts;
 using MaiImageGenerator.Shared.Data.Entities;
+using MaiImageGenerator.Shared.Services;
 
 namespace MaiImageGenerator.Api.Services;
 
@@ -8,6 +9,8 @@ public static class GenerationRequestValidator
     public static IReadOnlyDictionary<string, string[]> Validate(CreateGenerationRequest request)
     {
         var errors = new Dictionary<string, string[]>();
+        ValidateContext(request.Context, errors);
+        ValidatePanels(request.Panels, errors);
         if (string.IsNullOrWhiteSpace(request.Title))
         {
             errors[nameof(request.Title)] = ["A board title is required."];
@@ -36,6 +39,12 @@ public static class GenerationRequestValidator
         {
             errors[nameof(request.Characters)] = ["Characters must be named and reference server-issued identifiers."];
         }
+        if (request.Characters.Select(character => character.Id).Distinct(StringComparer.Ordinal).Count() != request.Characters.Count ||
+            request.Characters.Any(character => character.Name?.Length > BoardContextBuilder.MaxIdentityCharacters))
+            errors[nameof(request.Characters)] = ["Character identities must be unique and at most 2000 characters."];
+        if (request.Panels.Any(panel => request.Characters.Where(character => panel.CharacterIds.Contains(character.Id))
+            .SelectMany(character => character.ReferenceIds).Distinct().Count() > BoardContextBuilder.MaxSelectedReferences))
+            errors[nameof(request.Panels)] = ["A panel supports at most 16 reference images."];
 
         return errors;
     }
@@ -45,6 +54,7 @@ public static class GenerationRequestValidator
         IReadOnlyCollection<string> projectCharacterIds)
     {
         var errors = new Dictionary<string, string[]>();
+        ValidatePanels(request.Panels, errors);
         if (string.IsNullOrWhiteSpace(request.Title))
         {
             errors[nameof(request.Title)] = ["A board title is required."];
@@ -66,6 +76,19 @@ public static class GenerationRequestValidator
         }
 
         return errors;
+    }
+
+    private static void ValidatePanels(IReadOnlyList<PanelRequest> panels, Dictionary<string, string[]> errors)
+    {
+        if (panels.Any(panel => panel.Prompt?.Length > BoardContextBuilder.MaxPromptCharacters ||
+            panel.CharacterIds.Count > BoardContextBuilder.MaxSelectedCharacters))
+            errors[nameof(CreateBoardRequest.Panels)] = ["Panel prompts support at most 4000 characters and 16 selected characters."];
+    }
+
+    private static void ValidateContext(string? context, Dictionary<string, string[]> errors)
+    {
+        if (context?.Length > BoardContextBuilder.MaxContextCharacters)
+            errors[nameof(CreateGenerationRequest.Context)] = ["Board context supports at most 16000 characters."];
     }
 
     private static bool TemplateMatchesPanelCount(BoardTemplate template, int panelCount) =>

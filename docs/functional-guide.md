@@ -85,9 +85,9 @@ flowchart TD
     Worker -->|Uncaught job or persistence failure| Failed[Save board failure and allow queue redelivery]
 ```
 
-Processing and output completeness are separate. The existing processing states (`Pending`, `Processing`, `Completed`, `Failed`, `Canceled`) retain their meaning: a board can be `Completed` while individual panels are `Failed`. Those slots contain placeholders; completion does not mean every scene produced an image. An isolated panel failure does not cancel other panels.
+Processing and output completeness are separate. The existing processing states (`Pending`, `Processing`, `Completed`, `Failed`, `Canceled`) retain their meaning: a board can be `Completed` while individual panels are `Failed`. Those slots contain placeholders; completion does not mean every scene produced an image. An isolated panel failure does not cancel other panels. The separate [creative harness](creative-harness.md) records execution limits, candidate review and intervention without changing these processing states.
 
-The saved result diagnosis appears in every board tab and in the board navigator. It shows completed, failed, and total panel counts, with **Complete**, **Partial**, or **No usable image** output. For example, four generated images and two failures in a six-panel board appear as **Partial**, **4 completed / 2 failed / 6 total**, even after processing finishes. A composed PNG with placeholders does not count as successful panel images. Completeness describes artifact availability, not image quality or editorial approval; editorial review is a separate future concept.
+The saved result diagnosis appears in every board tab and in the board navigator. It shows completed, failed, and total panel counts, with **Complete**, **Partial**, or **No usable image** output. For example, four generated images and two failures in a six-panel board appear as **Partial**, **4 completed / 2 failed / 6 total**, even after processing finishes. A composed PNG with placeholders does not count as successful panel images. Completeness describes artifact availability, not image quality or editorial approval. Explicit selection of a panel candidate is tracked separately; whole-story editorial approval is not implemented.
 
 - **Queue waiting:** the API has saved `Pending`; processing has not started.
 - **Provider throttling:** a panel's saved diagnosis indicates the provider request limit, including automatic retry waiting. After retry exhaustion, it suggests trying a new version later.
@@ -114,6 +114,16 @@ Only one panel/composition command runs per board at a time. Conflicts ask you t
 Legacy saved boards without retained inputs remain readable and downloadable. Create a new board version first to enable targeted panel work. A failed recomposition retains the previous assembled PNG; select the desired successful panel version again to request composition. EPUB export waits for successful composition of the current selection so it cannot silently export the older board.
 
 Stable attempt IDs and durable checkpoints avoid additional artifacts for committed duplicate work and reuse saved PNGs after interruption. They do **not** guarantee exactly-once provider requests or billing: a timeout after the provider accepted a request but before its image was saved can have an uncertain outcome, and retrying may incur another request.
+
+### Inspect creative harness execution
+
+Saved comic boards expose **Creative harness execution** above the result diagnosis. Expand it to see each initial-board, panel-candidate and composition execution, including reserved model calls, started attempts and safe stop guidance. Older boards may have no ledger until new work executes; no historical approval or spending facts are invented.
+
+New initial boards permit up to 64 reserved application model calls, targeted candidates 8, and composition 0. Each permits at most 5 started executions across recovery, with a 25-minute deadline per execution. Counts remain consumed after interruption; they do not represent invoices, token usage, or a project-wide budget. Provider retries reserve another call. Starting a new explicit candidate creates a new spending decision, not a reset of the old execution.
+
+**Awaiting your selection** means a usable candidate was saved, not that it has replaced the selected image or passed a creative-quality evaluation. Explicit selection records **Explicitly selected** and queues model-free composition. **Needs intervention** asks you to inspect the saved issue and versions, then retry/revise only the affected scene. Persistent failure or exhausted limits cannot silently loop forever. Closing the page does not cancel queued work; worker interruption/deadline recovery retains saved progress.
+
+Snapshot-backed board inputs are bounded: 16,000 characters of shared context, 4,000 per scene/effective prompt, 16 selected identities of up to 2,000 characters each, and 16 distinct references per scene. Oversized new input is rejected rather than truncated. The system does not yet have locked visual-attribute bibles, independent dialogue overlays, an automatic quality reviewer, an owner stop button, or these execution-ledger limits for book stages.
 
 ## Export as an EPUB eBook
 

@@ -229,6 +229,8 @@ public sealed class GenerationSnapshotTests
         Assert.All(document.Panels[0].Traces, trace => Assert.Equal(document.Attempts[0].Id, trace.AttemptId));
         Assert.All(provider.Requests, request => Assert.Contains("Previously prepared approved prompt", request));
         document.Status = GenerationStatus.Pending;
+        // Simulate recovery of an unfinished execution, not reopening a terminal run.
+        Assert.Single(document.Executions).State = CreativeExecutionState.Suspended;
         blobs.Content.Remove("generations/" + document.Panels[0].ImageBlobName);
         await ProcessAsync(worker, Message(document), document, project);
         Assert.Equal(2, document.Attempts.Count);

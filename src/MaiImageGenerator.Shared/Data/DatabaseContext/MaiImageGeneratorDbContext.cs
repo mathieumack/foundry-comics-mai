@@ -59,6 +59,12 @@ public sealed class MaiImageGeneratorDbContext(
             attempt.ToJsonProperty("attempts");
             attempt.Property(item => item.Id).ValueGeneratedNever();
         });
+        generation.OwnsMany(item => item.Executions, execution =>
+        {
+            execution.ToJsonProperty("executions");
+            execution.Property(item => item.Id).ValueGeneratedNever();
+            execution.Property(item => item.State).HasConversion<string>();
+        });
         generation.OwnsOne(item => item.InputSnapshot, snapshot =>
         {
             snapshot.ToJsonProperty("inputSnapshot");

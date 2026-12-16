@@ -6,6 +6,7 @@ using MaiImageGenerator.Api.Contracts;
 using MaiImageGenerator.Api.Services;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Data.Entities;
+using MaiImageGenerator.Shared.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -16,6 +17,32 @@ namespace MaiImageGenerator.Tests;
 
 public sealed class AiTracePersistenceTests
 {
+    [Fact]
+    public void ExecutionLedger_PersistsAsOwnedJson_AndMapsToWebWithoutPrivateOwnership()
+    {
+        using var context = new MaiImageGeneratorDbContext(
+            new DbContextOptionsBuilder<MaiImageGeneratorDbContext>()
+                .UseCosmos("https://localhost:8081", Convert.ToBase64String(new byte[64]), "execution-tests").Options);
+        var mapping = context.Model.FindEntityType(typeof(GenerationDocument))!
+            .FindNavigation(nameof(GenerationDocument.Executions))!.TargetEntityType;
+        Assert.True(mapping.IsOwned());
+        Assert.Equal("executions", mapping.GetContainingPropertyName());
+        var document = new GenerationDocument { Id = Guid.NewGuid().ToString("D"), OwnerId = "private-owner" };
+        var execution = CreativeExecutionControl.GetOrCreate(document, document.Id, "board", DateTimeOffset.UtcNow);
+        CreativeExecutionControl.Start(execution, DateTimeOffset.UtcNow);
+        CreativeExecutionControl.ReserveInvocation(execution, DateTimeOffset.UtcNow);
+        CreativeExecutionControl.Finish(execution, CreativeExecutionState.Suspended, DateTimeOffset.UtcNow, "canceled");
+        var json = JsonSerializer.Serialize(GenerationService.ToResponse(document, new()), JsonSerializerOptions.Web);
+        var response = JsonSerializer.Deserialize<WebGenerationResponse>(json, JsonSerializerOptions.Web)!;
+        var mapped = Assert.Single(response.Executions!);
+        Assert.Equal(MaiImageGenerator.Web.Models.CreativeExecutionState.Suspended, mapped.State);
+        Assert.Equal(1, mapped.ReservedInvocations);
+        Assert.Equal(1, mapped.StartedAttempts);
+        Assert.Equal("legacy-live/1", mapped.ContextVersion);
+        Assert.DoesNotContain("private-owner", json);
+        Assert.DoesNotContain("blobName", json, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public void CosmosModel_MapsEveryTraceCollectionAsOwnedJson()
     {

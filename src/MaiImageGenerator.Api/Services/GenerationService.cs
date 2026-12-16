@@ -33,6 +33,16 @@ public sealed partial class GenerationService(
         {
             throw new ArgumentException(string.Join(" ", validationErrors.SelectMany(item => item.Value)));
         }
+        if (project.Context?.Length > BoardContextBuilder.MaxContextCharacters)
+            throw new ArgumentException("Board context supports at most 16000 characters.");
+        foreach (var panel in request.Panels)
+        {
+            var selected = project.Characters.Where(character => panel.CharacterIds.Contains(character.Id)).ToArray();
+            if (selected.Any(character => character.Name.Length > BoardContextBuilder.MaxIdentityCharacters) ||
+                selected.SelectMany(character => character.References).DistinctBy(reference => reference.Id).Count() >
+                BoardContextBuilder.MaxSelectedReferences)
+                throw new ArgumentException("Selected identities support at most 2000 characters and 16 reference images per panel.");
+        }
 
         var scaffoldTraces = await scaffoldTraceStore.ReadAsync(ownerId, request.ScaffoldId, cancellationToken);
         var now = DateTimeOffset.UtcNow;
@@ -260,6 +270,7 @@ public sealed partial class GenerationService(
                     ?? throw new ArgumentException("A selected reference was not found.");
             }
             document.InputSnapshot = await snapshotStore.CaptureAsync(document, project, references, timeout.Token);
+            CreativeExecutionControl.GetOrCreate(document, document.Id, "board", DateTimeOffset.UtcNow);
             await dbContext.SaveChangesAsync(timeout.Token);
             var message = new BoardGenerationRequestMessage
             {
@@ -361,7 +372,8 @@ public sealed partial class GenerationService(
                 .ToArray()),
         document.Revision,
         snapshot is not null,
-        document.PendingCommandId);
+        document.PendingCommandId,
+        document.Executions.ToArray());
     }
 
     private static Uri PanelImageUri(GenerationDocument document, GenerationPanel panel) =>

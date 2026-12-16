@@ -69,6 +69,7 @@ public sealed class GenerationInputReference
 public sealed class GenerationAttempt
 {
     public string Id { get; init; } = string.Empty;
+    public string? ExecutionId { get; init; }
     public DateTimeOffset StartedAt { get; init; }
     public DateTimeOffset? CompletedAt { get; set; }
     public string Status { get; set; } = "processing";

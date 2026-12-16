@@ -2,6 +2,8 @@
 
 This repository keeps agent guidance in source control so GitHub coding sessions do not depend on a contributor's VS Code plugins, personal skills, or local Azure configuration. Copilot development agents are separate from the application's Microsoft Agent Framework runtime.
 
+The application's [creative-role catalog](creative-harness.md#creative-role-catalog-reality-before-labels) maps Story Architect, Script Writer, Storyboard Director, Visual Director, Image Generator and Quality Evaluator responsibilities to actual code and explicit gaps. Those are not six additional Copilot profiles or six already-deployed autonomous agents. Read the [harness construction guide](creative-harness.md) before extending runtime control; a prompt file alone is not an implemented agent.
+
 ## Configuration map
 
 | Mechanism | Responsibility |
@@ -29,6 +31,8 @@ Use ordinary Copilot as the feature owner for cross-cutting work. Select a speci
 | [Documentation](../.github/agents/documentation.agent.md) | Canonical guides, diagrams, and code-to-documentation consistency. | Documentation. |
 
 The documentation profile has read/search/edit tools but no shell. Its feature owner runs link validation. Implementation profiles have shell access for validation; this is not a security sandbox, and their tool lists are not filesystem edit boundaries.
+
+For harness changes, the feature owner integrates Shared policy with API/worker persistence and Web observability. Backend owns durable claims/reservations and explicit human commands; Generation owns creative contract/provider behavior, never approval authority; Frontend displays authoritative state rather than deriving acceptance from `Completed`; Documentation keeps implemented capabilities, experiments and future roles distinct. No profile should reset persisted budgets, erase selected artwork, or silently expand narrative scope to make a run succeed.
 
 All profiles omit a model override so the session's configured default remains in control. No profile requires a local extension or an MCP server. Add external integrations only when a task actually requires them, with minimal tools and approved access.
 

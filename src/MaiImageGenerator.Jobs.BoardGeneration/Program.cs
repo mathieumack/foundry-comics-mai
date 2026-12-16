@@ -52,7 +52,11 @@ builder.Services.AddSingleton(serviceProvider =>
         serviceProvider.GetRequiredService<TokenCredential>(),
         "https://ai.azure.com/.default");
 #pragma warning disable OPENAI001 // Required for Entra ID token authentication with the OpenAI v1 endpoint.
-    return new OpenAIClient(authenticationPolicy, new OpenAIClientOptions { Endpoint = endpoint });
+    return new OpenAIClient(authenticationPolicy, new OpenAIClientOptions
+    {
+        Endpoint = endpoint,
+        RetryPolicy = new ClientRetryPolicy(0)
+    });
 #pragma warning restore OPENAI001
 });
 builder.Services.AddSingleton<AIAgent>(serviceProvider =>
@@ -73,7 +77,8 @@ builder.Services.AddSingleton<ImageClient>(serviceProvider =>
 #pragma warning disable OPENAI001 // Required for Entra ID token authentication with the MAI v1 endpoint.
     var client = new OpenAIClient(authenticationPolicy, new OpenAIClientOptions
     {
-        Endpoint = GetMaiImageEndpoint(options.Endpoint)
+        Endpoint = GetMaiImageEndpoint(options.Endpoint),
+        RetryPolicy = new ClientRetryPolicy(0)
     });
 #pragma warning restore OPENAI001
     return client.GetImageClient(options.ImageModel);
@@ -129,7 +134,7 @@ try
     catch (PanelCommandBusyException exception)
     {
         await using var sender = serviceBusClient.CreateSender(jobsQueueName);
-        await PanelCommandWakeup.ScheduleAsync(sender, queueMessage, request.CommandId!,
+        await PanelCommandWakeup.ScheduleAsync(sender, queueMessage, request.CommandId ?? request.BoardId,
             exception.RetryAt, processingCancellation.Token);
         // Complete below only after scheduling succeeds. Scheduling failures take the normal
         // abandonment path, never acknowledge work with no recovery delivery.

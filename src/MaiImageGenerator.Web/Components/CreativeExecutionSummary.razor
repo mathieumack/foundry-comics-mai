@@ -1,0 +1,42 @@
+@if (Executions is { Count: > 0 })
+{
+    <details class="surface">
+        <summary>Creative harness execution</summary>
+        <p class="hint">Reserved calls are a conservative execution limit, not billed requests or a cost estimate. Completion is not editorial approval.</p>
+        <ul>
+            @foreach (var execution in Executions)
+            {
+                <li @key="execution.Id">
+                    <strong>@execution.Operation · @StateLabel(execution.State)</strong>
+                    <span> · @execution.ReservedInvocations / @execution.MaxInvocations reserved model calls · @execution.StartedAttempts / @execution.MaxAttempts execution attempts</span>
+                    @if (execution.StopReason is not null)
+                    {
+                        <p role="status">@StopMessage(execution)</p>
+                    }
+                </li>
+            }
+        </ul>
+    </details>
+}
+
+@code {
+    [Parameter] public IReadOnlyList<CreativeExecutionResponse>? Executions { get; set; }
+
+    private static string StateLabel(CreativeExecutionState state) => state switch
+    {
+        CreativeExecutionState.AwaitingReview => "Awaiting your selection",
+        CreativeExecutionState.NeedsIntervention => "Needs intervention",
+        CreativeExecutionState.Accepted => "Explicitly selected",
+        _ => state.ToString()
+    };
+
+    private static string StopMessage(CreativeExecutionResponse execution) => execution.StopReason switch
+    {
+        "invocation-limit" or "attempt-limit" =>
+            "The execution limit was reached. Inspect saved versions before explicitly creating another attempt; this execution will not spend more model calls.",
+        "deadline" => "The execution deadline was reached. Saved progress is retained for bounded recovery.",
+        "canceled" => "Execution was interrupted. Saved progress is retained for bounded recovery.",
+        "incomplete-output" => "Some panels have no usable image. Inspect their saved diagnosis and revise only the affected panels.",
+        _ => "Execution could not finish. Inspect the saved panel diagnosis; previously selected artwork is retained."
+    };
+}
