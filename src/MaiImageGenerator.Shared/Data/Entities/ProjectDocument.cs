@@ -12,6 +12,7 @@ public sealed class ProjectDocument
     public Guid? ScaffoldId { get; set; }
     public List<AiGenerationTrace> ScaffoldTraces { get; set; } = [];
     public BookPlan? BookPlan { get; set; }
+    public string? ComicScriptJson { get; set; }
     public List<ProjectCharacter> Characters { get; set; } = [];
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
