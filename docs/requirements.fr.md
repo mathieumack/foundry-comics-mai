@@ -1,0 +1,65 @@
+# Prérequis
+
+Langue : [English](requirements.md) | **Français**
+
+Cet environnement est destiné exclusivement à la formation et à la découverte des services Azure et des modèles MAI. Lisez l’[avertissement pédagogique et la FAQ sur la transparence](responsible-ai.fr.md) avant de provisionner les ressources.
+
+## Outils locaux
+
+- [SDK .NET 10](https://dotnet.microsoft.com/download/dotnet/10.0)
+- [PowerShell 7](https://learn.microsoft.com/powershell/)
+- [Docker](https://docs.docker.com/get-docker/)
+- [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli)
+- [Azure Developer CLI](https://learn.microsoft.com/azure/developer/azure-developer-cli/install-azd)
+- Git
+
+`azd` utilise des builds de conteneurs distants, mais Docker reste utile pour valider les conteneurs localement.
+
+La configuration de GitHub Actions nécessite également [GitHub CLI](https://cli.github.com/) en local. Le workflow installe .NET 10 et azd, et authentifie azd et Azure CLI avec OIDC. Les correspondances de paramètres pour la configuration du pipeline sont maintenues dans `infra/main.parameters.json`, à côté de `infra/main.bicepparam` ; voir le [déploiement](deployment.fr.md#configurer-github-actions).
+
+La validation des pull requests et la préparation de Copilot via GitHub Actions sont des workflows distincts, sans informations d’identification, qui utilisent .NET 10, PowerShell et Azure CLI/Bicep sur Ubuntu. Ils ne nécessitent ni environnement azd ni connexion Azure. Consultez le [développement avec les agents](agent-development.fr.md#configuration-et-validation) pour les limites de l’environnement d’exécution et la configuration des vérifications obligatoires.
+
+```powershell
+dotnet --version
+pwsh --version
+docker version
+az version
+azd version
+```
+
+## Accès à Azure
+
+Vous avez besoin d’un abonnement Azure et d’un locataire Microsoft Entra dans lesquels vous pouvez créer les ressources déclarées dans `infra/main.bicep` et les attributions de rôles. Par défaut, le déploiement crée ou met également à jour une application Entra au moyen de l’extension Bicep Microsoft Graph, ce qui nécessite les autorisations Graph correspondantes.
+
+Vous pouvez aussi définir `EXISTING_ENTRA_CLIENT_ID` pour réutiliser une application d’authentification préconfigurée dans le locataire du déploiement. Les deux modules Graph sont alors ignorés : l’identité de déploiement n’a donc pas besoin de droits de gestion des applications Graph. Un administrateur autorisé doit configurer séparément l’étendue d’API, les autorisations et le consentement, ainsi que les URI de redirection SPA. L’URI d’identificateur d’API est par défaut `api://comics-<environment-name>` ; utilisez `EXISTING_ENTRA_API_AUDIENCE` pour une autre URI. Consultez la [gestion de l’application d’authentification](deployment.fr.md#choisir-la-gestion-de-lapplication-dauthentification) pour le contrat à respecter et la configuration du déploiement continu (CD).
+
+Les politiques de votre organisation peuvent exiger qu’un administrateur accorde ces capacités. Le déploiement n’accepte pas de secret client comme solution de remplacement.
+
+## Région et capacité des modèles
+
+La région principale par défaut est `swedencentral`. Static Web Apps est explicitement provisionné dans `westeurope`, et non dans la région principale. Avant le provisionnement, confirmez que l’abonnement et la région cibles prennent en charge :
+
+- `MAI-Thinking-1`, version `2026-06-01`, avec une capacité `GlobalStandard` de 500.
+- `MAI-Image-2.5-Pro`, version `2026-06-19`, avec une capacité `GlobalStandard` de 2.
+- Azure AI Search Standard, Azure SignalR Service Standard, Azure Service Bus Premium, Cosmos DB, Container Apps, Container Registry Premium et les types de points de terminaison privés requis. Service Bus Premium est nécessaire, car ce déploiement désactive l’accès public et utilise un point de terminaison privé.
+
+La disponibilité au catalogue ne réserve pas de capacité. Confirmez séparément les quotas des modèles dans Microsoft Foundry ou au moyen de votre procédure de gestion des quotas Azure. Si une version de modèle ou une capacité n’est pas disponible, modifiez et validez les définitions de modèles Bicep avant le provisionnement.
+
+## Principal de déploiement
+
+`DEPLOYER_PRINCIPAL_ID` est obligatoire, car Bicep accorde à l’utilisateur qui déploie un accès au plan de données des ressources provisionnées. Pour un utilisateur interactif Azure CLI :
+
+```powershell
+$principalId = az ad signed-in-user show --query id --output tsv
+azd env set DEPLOYER_PRINCIPAL_ID $principalId
+```
+
+Pour l’automatisation, utilisez l’ID d’objet du principal de service de déploiement ou de l’identité de charge de travail, et assurez-vous qu’il dispose d’autorisations de déploiement équivalentes.
+
+## Coût et aptitude à la production
+
+L’environnement crée des déploiements de modèles d’IA facturables, AI Search Standard, SignalR Service Standard, Service Bus Premium, Container Registry Premium, des ressources réseau, du stockage, Cosmos DB, de la supervision et deux Container Apps Jobs événementiels : l’un pour la génération de planches, l’autre pour la génération de plans de livres. Consultez les tarifs et quotas Azure en vigueur avant le déploiement.
+
+Créez un budget et des alertes de coût, utilisez des données de formation non sensibles et prévoyez la suppression de l’environnement. Les jobs événementiels peuvent descendre à zéro instance, mais cela ne rend pas l’ensemble de l’environnement gratuit lorsqu’il est inactif. AI Search et l’hôte de capacités Foundry sont provisionnés, même si les flux de génération actuels n’utilisent ni recherche documentaire ni orchestration par des agents hébergés.
+
+Le dépôt n’est pas destiné à un usage en production. La suppression confirmée d’un projet retire toutes les versions de blobs stockées, et le déploiement désactive la suppression réversible des blobs : les artefacts des projets supprimés ne peuvent donc pas être récupérés via le compte de stockage de l’application. Toute adaptation indépendante nécessiterait sa propre évaluation de la sécurité des contenus, de l’entrée réseau privée, de CORS, de la disponibilité, de la sauvegarde et de la rétention, des alertes, des limites de débit, de la modération des images et des politiques de cycle de vie. La licence MIT n’accorde aucune garantie ni assurance d’aptitude à la production.

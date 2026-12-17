@@ -1,0 +1,259 @@
+# Déployer avec Azure Developer CLI
+
+Langue : [English](deployment.md) | **Français**
+
+Ce workflow provisionne un environnement pédagogique facturable, exclusivement pour découvrir les services Azure et les modèles MAI. Il ne constitue pas une recommandation de déploiement en production. Lisez d’abord les [prérequis](requirements.fr.md) et la [FAQ sur l’IA responsable](responsible-ai.fr.md).
+
+## 1. S’authentifier
+
+Azure Developer CLI gère l’environnement et le déploiement. Azure CLI est également nécessaire au hook de détection de l’hôte de capacités et pour déterminer le principal de déploiement.
+
+```powershell
+azd auth login
+az login
+```
+
+Assurez-vous que les deux CLI ciblent le même locataire et le même abonnement.
+
+Pour GitHub Actions, consultez [Configurer GitHub Actions](#configurer-github-actions) après avoir sélectionné l’environnement local.
+
+Le workflow de déploiement versionné appelle d’abord le [workflow de validation sans informations d’identification](../.github/workflows/validate.yml). Les deux projets de tests, le build de la solution, la compilation du graphe Bicep actif et les liens Markdown locaux doivent être validés avant le démarrage du job de déploiement Azure. Les vérifications des PR et la préparation de Copilot ne reçoivent pas d’informations d’identification de déploiement ; consultez le [développement avec les agents](agent-development.fr.md) pour la protection des branches et la préparation de l’environnement des agents.
+
+## 2. Créer un environnement
+
+```powershell
+azd env new
+azd env set AZURE_LOCATION swedencentral
+azd env set IMAGE_GENERATION_MAX_PARALLELISM 3
+azd env set GENERATION_JOB_MAX_EXECUTIONS 3
+$principalId = az ad signed-in-user show --query id --output tsv
+azd env set DEPLOYER_PRINCIPAL_ID $principalId
+```
+
+Choisissez un nom d’environnement court, car il entre dans la composition des noms de ressources Azure. `AZURE_SUBSCRIPTION_ID` est sélectionné par `azd env new` et stocké uniquement dans le répertoire ignoré `.azure`.
+
+`IMAGE_GENERATION_MAX_PARALLELISM` limite les requêtes au fournisseur d’images au sein de chaque lot de planche ou de livre (de 1 à 16, valeur par défaut : 3). Réduisez cette valeur lorsque le quota du fournisseur est limité.
+
+`GENERATION_JOB_MAX_EXECUTIONS` limite indépendamment les exécutions simultanées des workers de planches et de plans de livres (de 1 à 10, valeur par défaut : 3). Le nombre maximal de requêtes d’images de planches simultanées est le produit de cette valeur et de `IMAGE_GENERATION_MAX_PARALLELISM` ; ajustez les deux valeurs au quota du fournisseur.
+
+## 3. Valider les prérequis
+
+Confirmez les noms, versions et capacités des modèles, leur disponibilité régionale et les quotas indiqués dans les [prérequis](requirements.fr.md). Confirmez que vous avez l’autorisation de créer des attributions de rôles et, sauf si vous réutilisez une application d’authentification existante comme décrit ci-dessous, des applications Entra. Exécutez ensuite :
+
+```powershell
+az bicep build --file .\infra\main.bicep --stdout > $null
+azd show --output json
+dotnet build .\src\MaiImageGenerator.slnx
+```
+
+La compilation locale ne valide ni les autorisations réelles, ni la disponibilité des modèles, ni les quotas, ni les politiques. Examinez un résultat de contrôle préalable ou de simulation what-if dans l’abonnement visé avant le provisionnement ; ne considérez pas cet exemple comme prêt pour la production.
+
+### Choisir la gestion de l’application d’authentification
+
+Par défaut, le provisionnement crée ou met à jour l’application d’authentification Entra, son principal de service, son étendue d’API et ses URI de redirection SPA via Microsoft Graph. Laissez `EXISTING_ENTRA_CLIENT_ID` vide pour conserver ce comportement.
+
+Pour réutiliser une application sans aucune recherche ni modification d’application via Graph, définissez son **ID d’application (client)**, et non son ID d’objet ni l’ID client de l’identité de déploiement :
+
+```powershell
+azd env set EXISTING_ENTRA_CLIENT_ID <authentication-application-client-id>
+```
+
+L’application existante doit se trouver dans le locataire du déploiement et prendre en charge à la fois la SPA et l’API : connexion monolocataire, jetons d’accès v2, étendue déléguée `access_as_user`, ainsi que les autorisations déléguées et le consentement requis (Microsoft Graph `User.Read` et sa propre étendue d’API, comme dans l’application gérée). Son URI d’identificateur d’API par défaut est `api://comics-<environment-name>`. Si elle expose une autre URI, définissez également :
+
+```powershell
+azd env set EXISTING_ENTRA_API_AUDIENCE <existing-api-identifier-uri>
+```
+
+Un administrateur doit configurer séparément les URI de redirection SPA : `https://<static-web-app-hostname>` et `https://<static-web-app-hostname>/authentication/login-callback`. Pour le développement local, ajoutez également `http://localhost:5173`, `http://localhost:5173/authentication/login-callback` et `https://localhost:7148/authentication/login-callback`. Récupérez l’origine déployée dans `SERVICE_WEB_URI` ; mettez à jour les redirections si cette origine change.
+
+En mode réutilisation, aucun des deux modules Graph ne s’exécute, y compris les mises à jour des redirections et la création du principal de service. L’authentification de l’API et la configuration du frontend reçoivent toujours l’ID client, l’audience et l’étendue sélectionnés par les sorties habituelles. `AZURE_ENTRA_CLIENT_ID` reste une **sortie**, et non l’entrée qui sélectionne ce mode : un déploiement précédent ne peut donc pas désactiver silencieusement la gestion de l’application. Pour revenir au mode géré, définissez `EXISTING_ENTRA_CLIENT_ID` sur une chaîne vide ; ne le faites que pour une application gérée par ce déploiement, car il ne prend pas en charge l’adoption d’inscriptions existantes arbitraires.
+
+## 4. Provisionner et déployer
+
+```powershell
+azd up
+```
+
+La commande effectue les opérations suivantes :
+
+1. Le hook `preprovision` recherche un hôte de capacités Foundry existant et définit `DEPLOY_FOUNDRY_CAPABILITY_HOST`.
+2. Bicep crée les ressources, le réseau privé, les identités et les attributions RBAC, y compris Azure SignalR Service en mode Default. Il gère l’application d’authentification et les redirections uniquement lorsqu’aucun ID client existant n’est fourni.
+3. `azd` construit à distance et déploie les conteneurs de l’API, du job de génération de planches et du job de génération de plans de livres.
+4. Le hook web `prepackage` écrit `appsettings.Production.json` à partir des sorties Bicep et publie l’application Blazor.
+5. `azd` déploie le frontend dans Static Web Apps.
+
+Le fichier appsettings de production versionné n’est qu’un modèle neutre. Ne le remplacez jamais manuellement par des valeurs propres à un locataire.
+
+## 5. Vérifier
+
+Utilisez `azd env get-values` localement pour examiner les sorties de déploiement. Ouvrez `SERVICE_WEB_URI` et connectez-vous. Soumettez une petite planche et confirmez que la file Service Bus `generation-jobs` déclenche uniquement le job de génération de planches, que les notifications des cases arrivent, que le job se termine et que les artefacts sont téléchargeables. Générez ensuite un plan de livre et confirmez que `book-plan-jobs` déclenche uniquement le job de génération de plans de livres et que la page passe de l’état en attente à l’état terminé. Vérifiez que le navigateur obtient l’étendue d’API, que l’API accepte le jeton, que les deux jobs utilisent l’identité managée et que la télémétrie parvient à Application Insights.
+
+Évitez de partager la sortie complète de l’environnement dans les issues, car elle contient des identifiants et points de terminaison propres au déploiement.
+
+### Vérifications fonctionnelles de bon fonctionnement
+
+| Vérification | Résultat attendu |
+| --- | --- |
+| Créer une bande dessinée et soumettre une planche correspondant au modèle | Une version enregistrée apparaît ; les cases et la planche finale deviennent accessibles via l’API. |
+| Fermer puis rouvrir la page de la planche | L’exécution en arrière-plan se poursuit et la progression enregistrée peut être récupérée. |
+| Garder l’onglet Scenes ouvert pendant la génération | Chaque image terminée apparaît dans sa scène et dans la miniature de mise en page avant la fin de la planche, sans clic ni actualisation manuelle ; la scène sélectionnée est conservée. |
+| Consulter la progression des cases | Les files de notification Service Bus atteignent les callbacks Dapr de l’API, SignalR cible le propriétaire connecté et la fin du traitement actualise l’état et les artefacts stockés. Vérifier les états de chaque case ainsi que l’état de la planche. |
+| Interrompre temporairement les notifications en direct du navigateur pendant une planche active | L’actualisation de l’état via l’API toutes les cinq secondes continue de mettre à jour les scènes disponibles et récupère la planche finale ; les erreurs de connexion ou d’API restent visibles. |
+| Créer un livre et demander un plan court | L’API renvoie `202` ; seul le job de plans de livres le consomme ; l’interrogation périodique récupère le plan terminé. |
+| Enregistrer les modifications d’un chapitre et générer la prose, puis une image | La dépendance d’image utilise `/mai/v1/images/generations` ; la réponse est `Completed` et le PNG propre au propriétaire est récupérable. |
+| Rouvrir le livre | Le plan, la prose, l’image et les erreurs par étape enregistrés sont conservés après la navigation. |
+| Supprimer une bande dessinée terminée et un livre terminé depuis l’historique | Une confirmation est requise ; la carte ne disparaît qu’après la suppression de tous les enregistrements et de toutes les versions de blobs propres au propriétaire. |
+| Utiliser un second compte de test autorisé | Les ID de projets et d’artefacts du premier compte n’exposent pas ses données. |
+
+Utilisez des données synthétiques et un petit nombre de chapitres ou de cases pour limiter les coûts. Ne soumettez pas délibérément de contenu dangereux pour tester les parcours de sécurité. Il s’agit de vérifications manuelles de bon fonctionnement ; des [tests unitaires et de rendu automatisés](architecture.fr.md#développement-et-validation) existent, mais il n’y a pas de suite automatisée de tests de bout en bout sur un environnement réel. Après avoir déployé un nouveau build Web, rechargez une fois les onglets de navigateur déjà ouverts pour charger ses nouveaux assemblies avant les tests.
+
+Le compte de stockage désactive volontairement la suppression réversible des blobs afin que la suppression confirmée d’un projet soit définitive. Le versionnement des blobs reste activé pour les écrasements ordinaires ; l’API de suppression retire toutes les versions et tous les instantanés sous les préfixes du projet avant de supprimer les enregistrements Cosmos. Reprovisionnez l’infrastructure avant de vous appuyer sur ce comportement dans un environnement existant.
+
+## Redéployer
+
+Utilisez `azd deploy` pour les modifications purement applicatives et `azd provision` lorsque l’infrastructure change. `azd up` effectue les deux.
+
+Les connexions du projet Foundry deviennent la propriété de l’hôte de capacités après le premier déploiement. Le hook preprovision détecte un hôte existant et ignore ces ressources immuables lors des provisionnements suivants. Ne supprimez pas le hook sans remplacer ce comportement.
+
+### Migrer depuis Storage Queues
+
+Cette version effectue un basculement direct du transport ; elle ne copie pas les messages des anciennes files Storage. Avant de provisionner un environnement existant, arrêtez les nouvelles soumissions sur l’ancien déploiement et attendez que `generation-jobs`, `book-plan-jobs` et les deux files de notification des cases soient vides et que leurs opérations persistées aient atteint un état terminal. Ne basculez pas pendant qu’un worker traite un message. Après vérification du déploiement Service Bus, supprimez les ressources Storage Queue orphelines uniquement après avoir confirmé qu’elles ne contiennent aucun travail récupérable ; le provisionnement ARM incrémentiel ne supprime pas les ressources omises du nouveau graphe.
+
+Provisionnez l’infrastructure active avant de déployer l’application migrée. `azd deploy` remplace les images applicatives, mais n’applique pas les variables d’environnement de l’API déclarées par Bicep. Une API qui ne conserve que les anciens paramètres `Storage__JobsQueueName` ne peut pas soumettre de travail à Service Bus, même si l’espace de noms et les workers ont déjà été provisionnés.
+
+L’API nécessite `ServiceBus__FullyQualifiedNamespace`, `ServiceBus__JobsQueueName` et `ServiceBus__BookPlanJobsQueueName` ; chaque worker nécessite l’espace de noms et le nom de sa propre file. L’espace de noms n’a aucune valeur de repli versionnée : une configuration manquante arrête le démarrage au lieu d’accepter des requêtes qui échoueraient ensuite sur un nom DNS fictif. Pour le développement local, fournissez `ServiceBus:FullyQualifiedNamespace` au moyen de variables d’environnement ou de secrets utilisateur.
+
+Si la soumission d’une planche renvoie `500` avec une exception Service Bus `Name does not resolve`, comparez les variables d’environnement de la révision de l’API avec `infra/modules/hosting/container-app.bicep` avant de modifier le DNS privé. Restaurez les paramètres manquants à partir de l’espace de noms provisionné, ou exécutez la mise à niveau `azd provision` après examen, puis déployez. Vérifiez l’état persisté de la planche avant de la soumettre à nouveau : les échecs de soumission à la file laissent une planche en échec avec ses prompts d’origine. Un opérateur peut remettre exactement cette planche en file avec ses ID de propriétaire et de projet d’origine et son ID de planche comme ID de message Service Bus ; le worker existant la reprend sans recréer le projet ni perdre les cases terminées. Ne rejouez jamais une planche terminée ou en cours de traitement.
+
+Si des notifications de progression manquent, vérifiez que les deux composants Dapr `panel-generation-started` et `panel-generation-completed` utilisent `bindings.azure.servicebusqueues`, et non `bindings.azure.storagequeues`. Le déploiement applicatif ne migre pas ces composants. Une file de notification qui grossit sans requêtes de callback à l’API indique un problème de liaison d’entrée ; des échecs de callback nécessitent plutôt l’examen des journaux Dapr et SignalR. Le SDK SignalR utilise explicitement les informations d’identification Azure Identity de l’API pour l’identité managée Container Apps.
+
+Distinguez le transport du rendu : la réussite des callbacks de notification ne prouve pas à elle seule que le navigateur a reçu ou affiché l’événement. Vérifiez la réception côté client ciblée sur le propriétaire, puis l’état enregistré de la case et le téléchargement authentifié de l’image. Le callback Web doit déclencher un rendu après chaque téléchargement, et pas seulement à la fin de la planche. Utilisez la vérification de l’onglet Scenes et les tests de rendu ci-dessus ; ne régénérez pas une planche déjà réussie uniquement pour diagnostiquer l’affichage du navigateur.
+
+Les nouvelles tentatives d’image respectent `retry-after-ms`, `x-ms-retry-after-ms` et `Retry-After` (secondes ou date HTTP). Le délai du fournisseur constitue un minimum et n’est pas tronqué par le plafond ordinaire de 30 secondes du délai exponentiel. Une réponse HTTP `429` sans délai valide entraîne une attente d’au moins une minute avant une nouvelle tentative. Les nouvelles tentatives restent limitées par `Foundry:ImageRetryCount` et l’annulation ; réduisez le parallélisme des images si le quota reste contraint. Une planche terminée peut contenir des cases de remplacement après des échecs individuels : examinez l’état de chaque case, et pas seulement celui de la planche, avant de déclarer la génération réussie.
+
+## Configurer GitHub Actions
+
+Installez GitHub CLI et authentifiez-vous avec `gh auth login`. Sélectionnez l’environnement local existant plutôt que d’en créer un second :
+
+```powershell
+azd env list
+azd env select <environment-name>
+azd pipeline config --provider github --auth-type federated -e <environment-name>
+```
+
+Pour une identité managée affectée par l’utilisateur, ne passez ni `--principal-id` ni `--principal-name` : dans azd 1.31.1, ces options recherchent un principal de service adossé à une inscription d’application, et non une identité managée. Exécutez la commande ci-dessus sans ces options. Si vous y êtes invité, sélectionnez `Federated User Managed Identity (MSI + OIDC)`, puis `Use existing User Managed Identity (MSI)`. Après la sélection, azd stocke la référence d’identité dans le paramètre local `AZURE_PIPELINE_MSI_CLIENT_ID` et la réutilise lors des exécutions suivantes.
+
+Examinez les attributions de rôles et les sujets fédérés proposés. Acceptez les sujets détectés pour ce dépôt, y compris les éventuels ID numériques du propriétaire ou du dépôt ; ne les remplacez pas par un ancien format de sujet. Le workflow n’utilise pas d’environnement GitHub : les sujets de branche doivent donc correspondre à la branche déployée.
+
+`azd pipeline config` lit les correspondances de variables dans `infra/main.parameters.json` ; azd 1.31.1 ne les découvre pas depuis `infra/main.bicepparam`. Les deux fichiers sont présents intentionnellement. Maintenez toutes les correspondances et valeurs par défaut synchronisées. Le provisionnement normal utilise `main.bicepparam`, y compris l’indicateur de l’hôte de capacités défini par le hook preprovision.
+
+Vérifiez les variables Actions du dépôt après la configuration :
+
+| Variable | Valeur |
+| --- | --- |
+| `AZURE_ENV_NAME` | Le nom de l’environnement local sélectionné. |
+| `AZURE_LOCATION` | La région principale, normalement `swedencentral`. |
+| `AZURE_RESOURCE_GROUP` | Le groupe de ressources cible existant. À définir explicitement lors de la réutilisation d’un environnement. |
+| `AZURE_SUBSCRIPTION_ID` | L’ID de l’abonnement cible. |
+| `AZURE_TENANT_ID` | Le locataire contenant l’identité de déploiement. |
+| `AZURE_CLIENT_ID` | L’ID client/d’application de l’identité de déploiement. |
+| `EXISTING_ENTRA_CLIENT_ID` | Secret de dépôt facultatif contenant l’ID client de l’application d’authentification. Lorsqu’il est défini, les deux modules Graph sont ignorés et les redirections sont gérées en dehors du CD. |
+| `EXISTING_ENTRA_API_AUDIENCE` | URI d’identificateur d’API existante facultative ; par défaut `api://comics-<environment-name>`. Utilisée uniquement avec un ID client existant. |
+
+Par exemple, copiez le groupe de ressources existant sans écrire d’identifiants de déploiement dans les fichiers suivis :
+
+```powershell
+$resourceGroup = azd env get-value AZURE_RESOURCE_GROUP
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($resourceGroup)) {
+    throw 'Select and refresh the existing azd environment before configuring its resource group.'
+}
+gh variable set AZURE_RESOURCE_GROUP --body $resourceGroup
+gh variable list
+```
+
+Le workflow transmet ces variables à `azd`, installe .NET 10 et authentifie à la fois `azd` et Azure CLI avec OIDC. L’authentification Azure CLI est requise par le hook preprovision ; `azd auth login` seul n’authentifie pas `az`. Les déploiements vers le même environnement sont sérialisés pour protéger le provisionnement de l’hôte de capacités.
+
+Le workflow s’exécute sur les push vers `main` et les déclenchements manuels, pas sur les pull requests. L’information d’identification fédérée configurée est limitée à une branche : déclenchez donc le workflow depuis `main`. Un déclenchement depuis une autre branche fait échouer la connexion Azure avec `AADSTS700213`, sauf si cette branche exacte dispose également d’une information d’identification fédérée. Ne faites de commit et de push du workflow et des correspondances d’infrastructure que lorsque vous êtes prêt : un push vers `main` provisionne des ressources facturables et déploie l’application.
+
+L’identité du pipeline a toujours besoin d’autorisations de déploiement Azure/RBAC. Elle n’a besoin d’autorisations Microsoft Graph que lorsque `EXISTING_ENTRA_CLIENT_ID` est vide. Les attributions Azure Contributor/User Access Administrator n’accordent pas d’autorisations d’application Microsoft Graph. Pour retirer les droits Graph du CD après un premier déploiement privilégié, copiez l’ID client d’authentification dans le secret Actions du dépôt et l’audience dans la variable de dépôt facultative :
+
+```powershell
+$authenticationClientId = azd env get-value AZURE_ENTRA_CLIENT_ID
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($authenticationClientId)) {
+    throw 'Provision or refresh the selected environment before reading its authentication client ID.'
+}
+$authenticationAudience = azd env get-value AZURE_ENTRA_API_AUDIENCE
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($authenticationAudience)) {
+    throw 'Provision or refresh the selected environment before reading its authentication audience.'
+}
+gh secret set EXISTING_ENTRA_CLIENT_ID --body $authenticationClientId
+gh variable set EXISTING_ENTRA_API_AUDIENCE --body $authenticationAudience
+```
+
+Ces valeurs sont des identifiants publics, mais l’ID client est stocké comme secret pour correspondre à la configuration de déploiement du dépôt. Le workflow les transmet à azd ; il n’utilise jamais `AZURE_CLIENT_ID` comme ID d’authentification de l’application. Les redirections et le consentement doivent déjà être configurés par un administrateur autorisé. Consultez les [prérequis](requirements.fr.md).
+
+Il est recommandé de mettre azd à jour vers la version stable disponible, mais ne comptez pas sur une simple mise à niveau pour réparer des correspondances de paramètres manquantes.
+
+## Résolution des problèmes
+
+### La configuration du pipeline ne trouve pas une identité managée passée à `--principal-id`
+
+Dans azd 1.31.1, `--principal-id` déclenche une recherche d’application même lorsque l’ID client fourni appartient à une identité managée valide. Une erreur mentionnant `could not find application` ne signifie donc pas que l’identité managée a été supprimée. Retirez l’option et utilisez le parcours de sélection d’identité managée décrit ci-dessus. Ne remplacez pas cette option par l’ID d’objet ou l’ID de ressource de l’identité et ne créez pas d’inscription d’application uniquement pour contourner l’erreur.
+
+### La configuration du pipeline signale une invite locale sans variable associée
+
+Une erreur telle que `parameter environmentName got its value from a local prompt ...` signifie que la configuration du pipeline ne peut pas associer un paramètre Bicep résolu à une variable d’environnement. Définir uniquement `AZURE_ENV_NAME` ne suffit pas lorsque le fichier de correspondance est absent.
+
+Assurez-vous que `infra/main.parameters.json` existe et associe `environmentName` à `${AZURE_ENV_NAME}`, puis relancez la commande de configuration pour l’environnement sélectionné. Il associe également la région, les trois images de conteneurs et l’indicateur de l’hôte de capacités, afin d’éviter que le paramètre obligatoire suivant n’échoue de la même façon. Les valeurs par défaut correspondent à celles de `main.bicepparam`, de sorte que les anciennes réponses vides aux invites d’images ne sont pas réutilisées pour la configuration du pipeline.
+
+La commande n’est pas transactionnelle : des attributions de rôles, des informations d’identification fédérées et des variables de dépôt peuvent déjà exister lorsque la fusion des paramètres échoue. Examinez et réutilisez l’identité configurée plutôt que d’en créer une autre. Il n’est pas nécessaire de supprimer l’environnement local, de recréer les ressources Azure ni de passer à des secrets clients.
+
+### `DEPLOYER_PRINCIPAL_ID` est vide
+
+Récupérez et définissez l’ID d’objet de l’utilisateur connecté comme indiqué à l’étape 2. Pour la CI, définissez l’ID d’objet de l’identité d’automatisation.
+
+### Un déploiement MAI est indisponible
+
+Confirmez la version exacte du modèle dans la région et l’abonnement cibles. La disponibilité et les quotas varient indépendamment. Ne modifiez Bicep qu’après avoir choisi un remplacement pris en charge et mis à jour la documentation d’architecture et des prérequis.
+
+### Une connexion de l’hôte de capacités est immuable
+
+Exécutez `azd provision` depuis la racine du dépôt afin que le hook preprovision s’exécute. Examinez `DEPLOY_FOUNDRY_CAPABILITY_HOST` uniquement si la détection échoue.
+
+### L’authentification du frontend échoue
+
+Exécutez `azd env refresh`, confirmez la présence des sorties Entra et redéployez le service `web`. Ne commitez pas les valeurs de production générées.
+
+Lorsque vous réutilisez une application, vérifiez `EXISTING_ENTRA_CLIENT_ID`, son locataire, l’URI d’identificateur d’API, l’étendue et le consentement `access_as_user`, ainsi que la redirection SPA de rappel de connexion pour `SERVICE_WEB_URI`. Le provisionnement ne lit ni ne répare volontairement l’inscription dans ce mode.
+
+### Le provisionnement échoue avec une erreur d’autorisation Microsoft Graph
+
+Si le déploiement signale `Authorization_RequestDenied` ou des privilèges Graph insuffisants, utilisez un principal autorisé pour le mode géré ou fournissez `EXISTING_ENTRA_CLIENT_ID` avec une application d’authentification préconfigurée. Dans GitHub Actions, définissez le secret du dépôt, et pas seulement l’environnement azd local. Cela contourne uniquement la gestion des applications Graph ; les autres échecs, y compris les erreurs de l’hôte de capacités Foundry, doivent être étudiés indépendamment.
+
+### L’accès à un service privé échoue
+
+Vérifiez l’intégration VNet de Container Apps, l’état des points de terminaison privés, les liens DNS privés et les rôles de plan de données de l’identité managée.
+
+### L’API des projets renvoie HTTP 500
+
+Confirmez que la base de données Cosmos configurée est `core` et contient les conteneurs `projects`, `documents` et `references`, chacun partitionné par `/ownerId`. Réexécutez `azd provision` après une mise à jour de l’infrastructure si un conteneur obligatoire manque.
+
+### Les mises à jour en direct SignalR échouent
+
+Confirmez que l’identité de l’API possède à la fois SignalR App Server et SignalR REST API Owner sur la ressource SignalR. Le premier rôle prend en charge la négociation du hub et les connexions serveur ; le second permet à la liaison de sortie Dapr d’envoyer des événements ciblés sur le propriétaire. Réexécutez `azd provision` après toute modification de l’une de ces attributions.
+
+### La génération reste en attente ou échoue de façon répétée
+
+Examinez la bonne file Service Bus, sa sous-file de lettres mortes, l’historique d’exécution du job et les journaux Application Insights. Chaque worker reçoit un message sous un verrou PeekLock de cinq minutes et renouvelle ce verrou toutes les deux minutes pendant le traitement. En cas d’échec autorisant une nouvelle tentative, il abandonne immédiatement le message ; le cinquième échec de remise l’envoie dans la file de lettres mortes. KEDA peut exécuter jusqu’à `GENERATION_JOB_MAX_EXECUTIONS` workers pour chaque file.
+
+Vérifiez l’état Cosmos conjointement avec les journaux de soumission à la file : la persistance et la mise en file sont deux opérations distinctes. Une planche peut rester `Pending` si la mise en file échoue après la persistance. La prose et les images des chapitres ne sont pas mises en file. En cas d’échec d’image de chapitre, corrélez la requête API avec sa dépendance dans Application Insights : le chemin de dépendance doit être `/mai/v1/images/generations` ; l’API persiste `ImageStatus=Failed` et renvoie des détails de problème `502` expurgés, sans le prompt ni le corps de réponse du fournisseur.
+
+## Supprimer un environnement
+
+N’exécutez cette commande que si vous souhaitez supprimer l’environnement sélectionné et ses contenus de formation enregistrés :
+
+```powershell
+azd down --purge
+```
+
+Examinez l’environnement et les ressources sélectionnés avant de confirmer. Le nettoyage de l’application Entra et la rétention propre aux services peuvent nécessiter un traitement distinct dans le locataire ou dans les services concernés. Vérifiez ensuite les ressources facturables restantes. Les bandes dessinées et livres peuvent être supprimés individuellement et définitivement depuis l’historique des projets authentifié.

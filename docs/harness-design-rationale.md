@@ -1,6 +1,8 @@
-# Beyond model calls: building a creative harness
+# Creative harness design rationale
 
-These English article notes explain the engineering approach implemented in this repository. They are not a published LinkedIn post, a production case study, or evidence of measured quality/cost improvements. For exact contracts and limits, use the [creative harness guide](creative-harness.md).
+Language: **English** | [Français](harness-design-rationale.fr.md)
+
+This page explains the engineering approach implemented in this repository, its motivation, and its trade-offs. It is not a production case study or evidence of measured quality/cost improvements. For exact contracts and limits, use the [creative harness guide](creative-harness.md).
 
 ## The motivating question
 
@@ -25,7 +27,7 @@ MAI Comic Studio already used .NET, Blazor, Agent Framework chat agents, Azure q
 
 The evolution was not "replace model calls with a new orchestration framework." It was "make existing control decisions explicit, persisted, bounded and inspectable."
 
-This matters pedagogically: a credible harness story acknowledges the reliability already built into an application. Persistence, authorization and retries are not new simply because we group them under a new name.
+This matters architecturally: the harness builds on reliability already present in the application. Persistence, authorization and retries are not new simply because we group them under a new name.
 
 ## Three concerns, not a crowd of agents
 
@@ -84,7 +86,7 @@ The value is not a new prompt. It is a clearer contract around creative uncertai
 
 This turns a probabilistic creative component into something an application can operate more deliberately. It does not make the component deterministic.
 
-## The trade-offs worth explaining publicly
+## Engineering trade-offs
 
 The implementation adds persistence writes before model dispatch. That is deliberate coordination overhead, not a demonstrated latency optimization.
 
@@ -104,7 +106,7 @@ The code and tests support bounded per-execution recovery, persisted invocation 
 
 They do not support claims of improved narrative quality, perfect character consistency, monetary savings, calibrated automatic evaluation, exactly-once model billing, complete end-to-end automation or production readiness. The repository's fixed 20-brief evaluation pack still needs approved live outputs and independent human ratings.
 
-A useful closing idea for an article is:
+The governing principle is:
 
 > A creative AI harness is not primarily about making the model do more. It is about making the surrounding system explicit about what the model is allowed to change, what it must preserve, and when a human must decide.
 

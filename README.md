@@ -21,7 +21,7 @@ MAI Comic Studio turns a story idea into editable comic scenes or a chapter plan
 
 The application uses `MAI-Thinking-1` for story scaffolding, prompt rewriting, book planning, and prose, and `MAI-Image-2.5-Pro` for illustrations. Cosmos DB stores owner-scoped metadata; private Blob Storage holds reference images and generated PNGs.
 
-The comic harness surrounds those calls with frozen versioned inputs, bounded task context, persisted execution/call limits, recovery checkpoints, and explicit selection of new panel versions. Agents produce content; deterministic application code controls execution and acceptance. Read [how the harness is constructed](docs/creative-harness.md) and the [engineering narrative](docs/harness-building-story.md) for a grounded explanation of why this goes beyond LLM calls, including implemented-versus-future capabilities.
+The comic harness surrounds those calls with frozen versioned inputs, bounded task context, persisted execution/call limits, recovery checkpoints, and explicit selection of new panel versions. Agents produce content; deterministic application code controls execution and acceptance. Read [how the harness is constructed](docs/creative-harness.md) and the [engineering rationale](docs/harness-design-rationale.md) for a grounded explanation of why this goes beyond LLM calls, including implemented-versus-future capabilities.
 
 ### Solution architecture
 
@@ -119,11 +119,13 @@ These are educational scenarios, not claims of business suitability or productio
 
 [Architecture](docs/architecture.md): components, Azure topology, sequence diagrams, data ownership, queue contracts, API surfaces, configuration, and development checks.
 
-[Creative harness](docs/creative-harness.md): construction steps, control contracts, context/memory boundaries, role catalog, recovery guarantees, limits, and progressive roadmap. [Beyond model calls](docs/harness-building-story.md): English article notes grounded in the delivered code, without invented production or quality claims.
+[Creative harness](docs/creative-harness.md): construction steps, control contracts, context/memory boundaries, role catalog, recovery guarantees, limits, and progressive roadmap. [Harness design rationale](docs/harness-design-rationale.md): engineering decisions and trade-offs grounded in the delivered code, without invented production or quality claims.
 
 [Deployment](docs/deployment.md): the supported `azd` lifecycle. [Documentation index](docs/README.md): all guides, including the UX design proposal.
 
 [Developing with GitHub Copilot agents](docs/agent-development.md): specialist roles, task scoping, skills, and credential-free pull-request validation.
+
+Published documentation is available in [English](docs/README.md) and [French](docs/README.fr.md). Project issues, code/comments, commits, agent guidance, and engineering coordination use English; contributors update both documentation languages together.
 
 #### Security guidelines
 

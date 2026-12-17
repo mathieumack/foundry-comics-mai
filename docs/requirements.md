@@ -1,5 +1,7 @@
 # Requirements
 
+Language: **English** | [Français](requirements.fr.md)
+
 This environment is intended solely for training and discovery of Azure services and MAI models. Read the [educational disclaimer and transparency FAQ](responsible-ai.md) before provisioning.
 
 ## Local tools

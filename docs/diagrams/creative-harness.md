@@ -1,5 +1,7 @@
 # Creative harness control flow
 
+Language: **English** | [Français](creative-harness.fr.md)
+
 This overview shows the implemented comic path. The review branch applies to targeted candidates; initial board completion is not editorial approval. Books retain their existing flow.
 
 ```mermaid

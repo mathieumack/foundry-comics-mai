@@ -1,8 +1,9 @@
 # Creative AI harness
+Language: **English** | [Français](creative-harness.fr.md)
 
 MAI Comic Studio is an educational creative application with a reusable **control-policy foundation**, not a universal autonomous-agent platform. The integrated comic path demonstrates how to surround model calls with accepted inputs, bounded execution, persisted recovery, artifact validation, and human selection. Books retain their existing planning/prose/image flows; they do not yet use the comic execution ledger.
 
-The [construction narrative](harness-building-story.md) explains the engineering journey in article-friendly form. The [control-flow diagram](diagrams/creative-harness.md) separates deterministic control, creative work, and review.
+The [design rationale](harness-design-rationale.md) explains the engineering decisions and implementation sequence. The [control-flow diagram](diagrams/creative-harness.md) separates deterministic control, creative work, and review.
 
 ## What makes this a harness?
 

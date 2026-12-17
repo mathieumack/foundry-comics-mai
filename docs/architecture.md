@@ -1,5 +1,7 @@
 # Architecture
 
+Language: **English** | [Français](architecture.fr.md)
+
 This page describes the implemented educational application, not a production reference architecture. See the [functional guide](functional-guide.md) for user journeys and functional flows, and the [transparency FAQ](responsible-ai.md) for intended use, AI limitations, and licensing.
 
 ## Application components
@@ -14,7 +16,7 @@ This page describes the implemented educational application, not a production re
 
 The deployment packages four services: `web`, `api`, `generationjob`, and `bookplanjob`. Only board generation and book planning are queued. Azure AI Search and Foundry project/capability-host resources are provisioned, but current generation services do not perform search-grounded retrieval or use hosted-agent orchestration.
 
-The [creative harness](creative-harness.md) builds on these components instead of replacing their stack: deterministic execution controls surround creative adapters and human selection. Its [construction narrative](harness-building-story.md) and [control-flow diagram](diagrams/creative-harness.md) explain the reusable foundation and its intentionally limited first integration in comics.
+The [creative harness](creative-harness.md) builds on these components instead of replacing their stack: deterministic execution controls surround creative adapters and human selection. Its [construction narrative](harness-design-rationale.md) and [control-flow diagram](diagrams/creative-harness.md) explain the reusable foundation and its intentionally limited first integration in comics.
 
 GitHub Actions deploys the same `azd` resource graph using a federated deployment identity, separate from the application's runtime identity. Branch-scoped OIDC credentials authenticate both azd and Azure CLI; environment-variable mappings in `infra/main.parameters.json` support pipeline configuration while `infra/main.bicepparam` remains the provisioning parameter source. Runs targeting the same environment are serialized. See [deployment](deployment.md#configure-github-actions) for setup and permission boundaries.
 

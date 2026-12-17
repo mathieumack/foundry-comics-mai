@@ -1,5 +1,7 @@
 # Deploy with Azure Developer CLI
 
+Language: **English** | [Français](deployment.fr.md)
+
 This workflow provisions a billable educational environment solely for discovering Azure services and MAI models. It is not a production deployment recommendation. Read [requirements](requirements.md) and the [responsible AI FAQ](responsible-ai.md) first.
 
 ## 1. Authenticate

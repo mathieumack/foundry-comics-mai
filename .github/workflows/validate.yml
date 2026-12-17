@@ -58,6 +58,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Check local Markdown links
+      - name: Check local documentation links and language parity
         shell: pwsh
         run: ./scripts/validate-doc-links.ps1
