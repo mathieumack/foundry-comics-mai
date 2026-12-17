@@ -94,6 +94,7 @@ builder.Services.AddScoped<ReferenceService>();
 builder.Services.AddScoped<ImageComposer>();
 builder.Services.AddScoped<GenerationService>();
 builder.Services.AddScoped<ProjectService>();
+builder.Services.AddScoped<ComicScriptReviewService>();
 builder.Services.AddScoped<ScaffoldTraceStore>();
 builder.Services.AddScoped<IProjectDeletionRepository, CosmosProjectDeletionRepository>();
 builder.Services.AddScoped<IProjectArtifactStore, BlobProjectArtifactStore>();
@@ -104,6 +105,12 @@ builder.Services.AddSingleton(serviceProvider =>
     var options = serviceProvider.GetRequiredService<IOptions<FoundryOptions>>().Value;
     var client = CreateFoundryClient(serviceProvider, new ClientRetryPolicy(maxRetries: 0));
     return new ComicScriptCreator(client.GetChatClient(options.PromptModel), options.PromptModel);
+});
+builder.Services.AddSingleton(serviceProvider =>
+{
+    var options = serviceProvider.GetRequiredService<IOptions<FoundryOptions>>().Value;
+    var client = CreateFoundryClient(serviceProvider, new ClientRetryPolicy(maxRetries: 0));
+    return new ComicScriptReviewer(client.GetChatClient(options.PromptModel), options.PromptModel);
 });
 builder.Services.AddScoped<BookService>();
 builder.Services.AddScoped<IEpubExportSource, EpubExportSource>();
