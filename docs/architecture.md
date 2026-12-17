@@ -24,9 +24,13 @@ The [editable Excalidraw source](images/solution-architecture.excalidraw) accomp
 
 ## Frontend workshop
 
-The authenticated root route and `/projects` show the creative workshop/library. Each comic or book can be permanently deleted there after explicit confirmation. `/new` is a three-step story wizard that creates a real owner-scoped project. Comic scaffolding is prepared before project creation and passed to the editor through a scoped, in-memory draft store; it is not a persisted board until generation is submitted. Book creation submits a durable plan job. A failed plan submission can be retried without creating another project.
+The authenticated root route and `/projects` show the creative workshop/library. Each comic or book can be permanently deleted there after explicit confirmation. `/new` is a three-step story wizard that creates a real owner-scoped project. Comic creation can open a manual script editor without calling a model. Optional prompt-only scaffolding is passed to the editor through a scoped, in-memory draft store; it is not a persisted board until generation is submitted. Book creation submits a durable plan job. A failed plan submission can be retried without creating another project.
 
-The comic workspace retains project and board routes, displays one selected scene beside a template-aware preview, and manages shared characters/references through project endpoints. Generated versions, per-panel SignalR progress, bounded status refresh retries, partial failures, effective prompt inspection, and PNG downloads remain available. `/boards/new` preserves free-form generation; legacy `/?generationId=...` links redirect there.
+The comic workspace retains its project and board routes. Story holds the project script and character management; Storyboard displays one selected panel beside a template-aware preview; Result displays the composed board. Generated versions, per-panel SignalR progress, bounded status refresh retries, partial failures, effective prompt inspection, and PNG downloads remain available. `/boards/new` preserves free-form generation; legacy `/?generationId=...` links redirect there.
+
+The authenticated `GET` and `PUT /api/projects/{projectId}/comic-script` resource reads and saves one draft per comic project in its existing owner partition. The optional `comicScriptJson` project property contains a separately versioned contract (schema 1) and a server-incremented draft revision. A legacy project without the property has no script (`204`); no migration is required. Tracked EF Cosmos updates preserve unmodeled top-level properties, so older project writers can continue to update their fields. Saves check the submitted draft revision and the project ETag; conflicts return `409` without replacing the stored draft. Validation requires unique IDs, consecutive scene/panel/dialogue order, format-compatible panel counts, and project-owned speakers and visible characters. Text may be unspecified; `null` dialogue means unknown and an empty list means deliberately silent. The script is removed with the project document.
+
+Script saves do not queue work or modify a generation snapshot. Existing board submissions still freeze the submitted storyboard prompts, not the mutable script, and do not read dialogue as image prompts. Legacy adaptation is an explicit browser action using the board's saved prompt fields, not its effective prompts; it does not infer narrative details or update the original board.
 
 Each panel-completion notification refreshes saved progress and explicitly triggers a Blazor render as soon as an individual image is downloaded. The scenes tab updates both the selected illustration and the layout thumbnails without waiting for other image downloads or final board composition; the selected scene remains unchanged.
 
@@ -110,6 +114,11 @@ sequenceDiagram
     Web->>API: Create project, characters and references
     API->>DB: Save owner-scoped metadata
     API->>Blob: Save uploaded references
+    opt Save an editable script
+        Web->>API: Save script with expected revision
+        API->>DB: Validate and save project draft
+        API-->>Web: Return saved revision
+    end
     User->>Web: Review layout, prompts and selected characters
     Web->>API: Submit board within project
     API->>DB: Persist Pending generation as cleanup anchor
