@@ -7,18 +7,13 @@ public static class ComicScriptValidator
         if (draft.SchemaVersion != ComicScriptDraft.CurrentSchemaVersion || draft.Revision < 0)
             return "Unsupported script schema or invalid draft revision.";
 
-        var brief = draft.Brief;
-        if (brief is null || string.IsNullOrWhiteSpace(brief.Audience) || string.IsNullOrWhiteSpace(brief.GenreTone) ||
-            !Enum.IsDefined(brief.ReadingDirection))
-            return "The brief needs an audience, genre/tone, and valid reading direction.";
-        if (!Enum.IsDefined(brief.Format) || brief.TargetPanelCount is < 1 or > 8 ||
-            brief.Format != ComicScriptFormat.Custom && brief.TargetPanelCount != (int)brief.Format)
-            return "The target panel count is incompatible with the selected format.";
+        if (FindBriefError(draft.Brief) is { } error)
+            return error;
 
         if (!HasValidOrder(draft.Scenes, scene => scene.Order))
             return "Scene order must be consecutive and match the listed order.";
         if (draft.Scenes.Count == 0 || draft.Scenes.Any(scene => scene.Panels is null || scene.Panels.Count == 0) ||
-            draft.Scenes.Sum(scene => scene.Panels.Count) != brief.TargetPanelCount)
+            draft.Scenes.Sum(scene => scene.Panels.Count) != draft.Brief.TargetPanelCount)
             return "Every scene needs a panel, and the total panel count must match the selected format and length.";
 
         var ids = new HashSet<Guid>();
@@ -52,6 +47,18 @@ public static class ComicScriptValidator
                     return $"{position}: dialogue lines must not be blank.";
             }
         }
+
+        return null;
+    }
+
+    public static string? FindBriefError(ComicScriptBrief? brief)
+    {
+        if (brief is null || string.IsNullOrWhiteSpace(brief.Audience) || string.IsNullOrWhiteSpace(brief.GenreTone) ||
+            !Enum.IsDefined(brief.ReadingDirection))
+            return "The brief needs an audience, genre/tone, and valid reading direction.";
+        if (!Enum.IsDefined(brief.Format) || brief.TargetPanelCount is < 1 or > 8 ||
+            brief.Format != ComicScriptFormat.Custom && brief.TargetPanelCount != (int)brief.Format)
+            return "The target panel count is incompatible with the selected format.";
 
         return null;
     }

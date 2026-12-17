@@ -112,6 +112,8 @@ These are educational scenarios, not claims of business suitability or productio
 
 [User journeys and functional flows](docs/functional-guide.md): creating projects, generating boards and chapter images, saving, resuming, and handling failures.
 
+[Comic-script creator](docs/comic-script-creator.md): generate, compare, and save structured story proposals before making images.
+
 #### Technical guide
 
 [Architecture](docs/architecture.md): components, Azure topology, sequence diagrams, data ownership, queue contracts, API surfaces, configuration, and development checks.

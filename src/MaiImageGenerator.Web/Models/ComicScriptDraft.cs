@@ -47,6 +47,15 @@ public sealed record ComicScriptDraft
     }
 }
 
+public sealed record ComicScriptProposalRequest(
+    int SchemaVersion,
+    int Revision,
+    ComicScriptBrief Brief,
+    IReadOnlyList<string> CharacterIds,
+    ComicScriptProposalSummary? AlternativeTo = null);
+
+public sealed record ComicScriptProposalSummary(string StoryPromise, string Ending);
+
 public sealed class ComicScriptBrief
 {
     public string? Idea { get; set; }
