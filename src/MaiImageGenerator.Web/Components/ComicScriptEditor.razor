@@ -217,7 +217,10 @@
         catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
         catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or System.Text.Json.JsonException)
         { error = exception.Message; }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (OperationCanceledException)
+        {
+            if (!token.IsCancellationRequested) error = "L’ouverture du scénario a expiré. Réessayez.";
+        }
         finally { loading = false; }
     }
 
@@ -238,7 +241,10 @@
         catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
         catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or System.Text.Json.JsonException)
         { error = exception.Message; }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (OperationCanceledException)
+        {
+            if (!token.IsCancellationRequested) error = "L’enregistrement n’a pas été confirmé. Réessayez.";
+        }
         finally { saving = false; }
     }
 
