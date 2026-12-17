@@ -87,6 +87,15 @@ public sealed class ProjectsController(
         if (result.Project!.Type != ProjectType.Comic)
             return NotFound();
 
+        if (BoardSubmissionLease.IsActive(result.Project, DateTimeOffset.UtcNow))
+        {
+            return Conflict(new ProblemDetails
+            {
+                Title = "Board submission in progress",
+                Detail = "Wait for the board submission to finish, then retry saving the script."
+            });
+        }
+
         try
         {
             return Ok(await projectService.SaveComicScriptAsync(result.Project, draft, cancellationToken));

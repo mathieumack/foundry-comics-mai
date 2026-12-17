@@ -56,13 +56,13 @@ public sealed class ProjectService(MaiImageGeneratorDbContext dbContext, Scaffol
         ComicScriptDraft draft,
         CancellationToken cancellationToken)
     {
-        if (ComicScriptValidator.FindError(draft, project.Characters.Select(character => character.Id)) is { } error)
-            throw new ArgumentException(error);
-
         var current = ReadComicScript(project);
         if ((current?.Revision ?? 0) != draft.Revision ||
             current is not null && current.SchemaVersion != ComicScriptDraft.CurrentSchemaVersion)
             throw new DbUpdateConcurrencyException();
+
+        if (ComicScriptValidator.FindError(draft, project.Characters.Select(character => character.Id)) is { } error)
+            throw new ArgumentException(error);
 
         var saved = draft with { Revision = checked(draft.Revision + 1) };
         var json = JsonSerializer.Serialize(saved, JsonSerializerOptions.Web);

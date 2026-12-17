@@ -65,6 +65,7 @@ public sealed class ComicScriptEditorTests
         Assert.Contains("Version 1", await RenderAsync(client, projectId));
 
         var stale = JsonSerializer.Deserialize<ScriptContract>(JsonSerializer.Serialize(input, JsonSerializerOptions.Web), JsonSerializerOptions.Web)!;
+        stale.Scenes[0].Panels[0].Dialogue = [new() { Order = 1, SpeakerId = "deleted", Text = "Hello" }];
         await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => service.SaveComicScriptAsync(project, stale, default));
         Assert.Equal(1, ProjectService.ReadComicScript(project)!.Revision);
     }
@@ -115,6 +116,20 @@ public sealed class ComicScriptEditorTests
 
         Assert.IsType<UnauthorizedResult>((await controller.GetComicScript(Guid.NewGuid(), default)).Result);
         Assert.IsType<UnauthorizedResult>((await controller.SaveComicScript(Guid.NewGuid(), new(), default)).Result);
+    }
+
+    [Fact]
+    public async Task ScriptLoadTimeout_ShowsRetryWithoutStartingAnEmptyDraft()
+    {
+        using var http = new HttpClient(new ScriptHandler((_, _) => throw new TaskCanceledException()))
+            { BaseAddress = new Uri("https://studio.test") };
+
+        var html = WebUtility.HtmlDecode(await RenderAsync(new GenerationApiClient(http), Guid.NewGuid()));
+
+        Assert.Contains("role=\"alert\"", html);
+        Assert.Contains("L’ouverture du scénario a expiré.", html);
+        Assert.Contains("Réessayer l’ouverture", html);
+        Assert.DoesNotContain("Écrire un scénario", html);
     }
 
     private static async Task<string> RenderAsync(GenerationApiClient client, Guid projectId, GenerationResponse? board = null)
