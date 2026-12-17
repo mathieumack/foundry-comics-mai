@@ -56,23 +56,33 @@ public sealed class ProjectService(MaiImageGeneratorDbContext dbContext, Scaffol
         ComicScriptDraft draft,
         CancellationToken cancellationToken)
     {
-        var current = ReadComicScript(project);
-        if ((current?.Revision ?? 0) != draft.Revision ||
-            current is not null && current.SchemaVersion != ComicScriptDraft.CurrentSchemaVersion)
-            throw new DbUpdateConcurrencyException();
+        EnsureComicScriptRevision(project, draft.Revision);
 
         if (ComicScriptValidator.FindError(draft, project.Characters.Select(character => character.Id)) is { } error)
             throw new ArgumentException(error);
 
         var saved = draft with { Revision = checked(draft.Revision + 1) };
-        var json = JsonSerializer.Serialize(saved, JsonSerializerOptions.Web);
-        if (Encoding.UTF8.GetByteCount(json) > 128 * 1024)
-            throw new ArgumentException("The comic script is too long. Shorten it before saving.");
-
-        project.ComicScriptJson = json;
+        project.ComicScriptJson = SerializeComicScript(saved);
         project.UpdatedAt = DateTimeOffset.UtcNow;
         await dbContext.SaveChangesAsync(cancellationToken);
         return saved;
+    }
+
+    internal static void EnsureComicScriptRevision(ProjectDocument project, int revision)
+    {
+        var current = ReadComicScript(project);
+        if ((current?.Revision ?? 0) != revision ||
+            current is not null && current.SchemaVersion != ComicScriptDraft.CurrentSchemaVersion)
+            throw new DbUpdateConcurrencyException();
+    }
+
+    internal static string SerializeComicScript(ComicScriptDraft draft)
+    {
+        var json = JsonSerializer.Serialize(draft, JsonSerializerOptions.Web);
+        if (Encoding.UTF8.GetByteCount(json) > 128 * 1024)
+            throw new ArgumentException("The comic script is too long. Shorten it before saving.");
+
+        return json;
     }
 
     public async Task<IReadOnlyList<ProjectResponse>> ListAsync(

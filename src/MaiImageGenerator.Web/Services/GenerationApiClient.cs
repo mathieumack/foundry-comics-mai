@@ -51,6 +51,20 @@ public sealed class GenerationApiClient(HttpClient httpClient)
             ?? throw new GenerationApiException("The API returned no saved comic script.");
     }
 
+    public async Task<ComicScriptDraft[]> CreateComicScriptProposalsAsync(
+        Guid projectId, ComicScriptProposalRequest request, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsJsonAsync($"api/projects/{projectId:D}/comic-script/proposals", request, cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
+        var proposals = await response.Content.ReadFromJsonAsync<ComicScriptDraft[]>(cancellationToken);
+        if (proposals is null || proposals.Length != (request.AlternativeTo is null ? 1 : 2) ||
+            proposals.Any(proposal => proposal is null || proposal.SchemaVersion != request.SchemaVersion ||
+                proposal.Revision != request.Revision || string.IsNullOrWhiteSpace(proposal.StoryPromise) ||
+                string.IsNullOrWhiteSpace(proposal.Ending)))
+            throw new GenerationApiException("The API returned invalid comic-script proposals.");
+        return proposals;
+    }
+
     public async Task<ProjectResponse> UpdateProjectAsync(
         Guid projectId,
         CreateProjectRequest request,

@@ -1,5 +1,6 @@
 @implements IDisposable
 @inject GenerationApiClient GenerationClient
+@using System.Text.Json
 
 <section class="surface" aria-label="Scénario">
     <h2>Scénario</h2>
@@ -21,9 +22,9 @@
     }
     else
     {
-        <fieldset disabled="@(saving || Locked)">
+        <fieldset disabled="@DraftLocked">
             <legend>Brief</legend>
-            <label class="field">Idée<textarea class="text" rows="2" placeholder="Non renseignée" @bind="draft.Brief.Idea" @bind:event="oninput" @bind:after="ChangedAsync"></textarea></label>
+            <label class="field">Idée<textarea class="text" rows="2" placeholder="Non renseignée" @bind="draft.Brief.Idea" @bind:event="oninput" @bind:after="BriefChangedAsync"></textarea></label>
             <label class="field">Format
                 <select class="text" @bind="draft.Brief.Format" @bind:after="FormatChangedAsync">
                     <option value="@ComicScriptFormat.Page">Planche · 6 cases</option>
@@ -34,15 +35,15 @@
             </label>
             @if (draft.Brief.Format == ComicScriptFormat.Custom)
             {
-                <label class="field">Nombre de cases<input class="text" type="number" min="1" max="8" @bind="draft.Brief.TargetPanelCount" @bind:after="ChangedAsync" /></label>
+                <label class="field">Nombre de cases<input class="text" type="number" min="1" max="8" @bind="draft.Brief.TargetPanelCount" @bind:after="BriefChangedAsync" /></label>
             }
             <p class="hint">@PanelCount / @draft.Brief.TargetPanelCount cases. Ajoutez, retirez ou déplacez les cases sans modifier leurs consignes.</p>
             <details>
                 <summary>Public, genre et sens de lecture</summary>
-                <label class="field">Public<input class="text" @bind="draft.Brief.Audience" @bind:event="oninput" @bind:after="ChangedAsync" /></label>
-                <label class="field">Genre et ton<input class="text" @bind="draft.Brief.GenreTone" @bind:event="oninput" @bind:after="ChangedAsync" /></label>
+                <label class="field">Public<input class="text" @bind="draft.Brief.Audience" @bind:event="oninput" @bind:after="BriefChangedAsync" /></label>
+                <label class="field">Genre et ton<input class="text" @bind="draft.Brief.GenreTone" @bind:event="oninput" @bind:after="BriefChangedAsync" /></label>
                 <label class="field">Sens de lecture
-                    <select class="text" @bind="draft.Brief.ReadingDirection" @bind:after="ChangedAsync">
+                    <select class="text" @bind="draft.Brief.ReadingDirection" @bind:after="BriefChangedAsync">
                         <option value="@ComicReadingDirection.LeftToRight">Gauche à droite</option>
                         <option value="@ComicReadingDirection.RightToLeft">Droite à gauche</option>
                     </select>
@@ -52,7 +53,51 @@
             <label class="field">Fin<textarea class="text" rows="2" placeholder="Non renseignée" @bind="draft.Ending" @bind:event="oninput" @bind:after="ChangedAsync"></textarea></label>
         </fieldset>
 
-        <fieldset disabled="@(saving || Locked)">
+        <fieldset disabled="@DraftLocked">
+            <legend>Propositions de scénario</legend>
+            <p class="hint">MAI propose une histoire sans lancer d’images. Vos textes ne changent pas avant votre choix.</p>
+            @if (Characters.Count > 0)
+            {
+                <details>
+                    <summary>Personnages à inclure (@creatorCharacterIds.Count)</summary>
+                    @foreach (var character in Characters)
+                    {
+                        <label class="field" @key="character.Id">
+                            <input type="checkbox" checked="@creatorCharacterIds.Contains(character.Id)"
+                                   @onchange="args => SelectCreatorCharacter(character.Id, args.Value is true)" /> @character.Name
+                        </label>
+                    }
+                </details>
+            }
+            <button type="button" class="btn" disabled="@(reloadRequired || string.IsNullOrWhiteSpace(draft.Brief.Idea))"
+                    @onclick="() => CreateProposalsAsync(false)">Proposer un scénario</button>
+            @if (proposals.Count == 1)
+            {
+                <button type="button" class="btn" disabled="@reloadRequired" @onclick="() => CreateProposalsAsync(true)">Demander deux variantes</button>
+            }
+            @if (generating) { <p role="status">Création de propositions en cours…</p> }
+            @if (proposals.Count > 0)
+            {
+                <p class="hint">Utiliser une proposition remplace le brouillon affiché. Elle ne remplace la version enregistrée qu’après un enregistrement.</p>
+                @foreach (var (proposal, index) in proposals.Select((proposal, index) => (proposal, index + 1)))
+                {
+                    <details @key="proposal">
+                        <summary>@(index == 1 ? "Proposition principale" : $"Variante {index - 1}")</summary>
+                        <p><strong>Promesse :</strong> @proposal.StoryPromise</p>
+                        <p><strong>Fin :</strong> @proposal.Ending</p>
+                        <ol>
+                            @foreach (var panel in proposal.Scenes.SelectMany(scene => scene.Panels))
+                            {
+                                <li>@panel.VisibleAction</li>
+                            }
+                        </ol>
+                        <button type="button" class="btn" disabled="@reloadRequired" @onclick="() => UseProposalAsync(proposal)">Remplacer le brouillon par cette proposition</button>
+                    </details>
+                }
+            }
+        </fieldset>
+
+        <fieldset disabled="@DraftLocked">
             <legend>Scènes</legend>
             @foreach (var scene in draft.Scenes)
             {
@@ -163,10 +208,12 @@
             }
             <button type="button" class="btn" disabled="@(draft.Scenes.Count >= 8)" @onclick="AddSceneAsync">Ajouter une scène</button>
         </fieldset>
-        <button type="button" class="btn primary" disabled="@(!dirty || saving || Locked)" @onclick="SaveAsync">Enregistrer le scénario</button>
-        @if (dirty)
+        <button type="button" class="btn primary" disabled="@(!dirty || DraftLocked)" @onclick="SaveAsync">Enregistrer le scénario</button>
+        @if (dirty || reloadRequired)
         {
-            <button type="button" class="btn quiet" disabled="@(saving || Locked)" @onclick="LoadAsync">Recharger et abandonner les modifications</button>
+            <button type="button" class="btn quiet" disabled="@DraftLocked" @onclick="LoadAsync">
+                @(dirty ? "Recharger et abandonner les modifications" : "Recharger le scénario enregistré")
+            </button>
         }
         @if (saving) { <p role="status">Enregistrement…</p> }
         else if (!dirty && draft.Revision > 0)
@@ -189,16 +236,25 @@
     [Parameter] public EventCallback ContinueToStoryboard { get; set; }
 
     private readonly CancellationTokenSource lifetime = new();
+    private readonly HashSet<string> creatorCharacterIds = new(StringComparer.Ordinal);
     private ComicScriptDraft? draft;
+    private IReadOnlyList<ComicScriptDraft> proposals = [];
     private string? error;
-    private bool loading, loaded, attempted, dirty, saving;
+    private int proposalInputVersion;
+    private bool loading, loaded, attempted, dirty, saving, generating, reloadRequired;
+    private bool DraftLocked => Locked || saving || generating;
     private int PanelCount => draft?.Scenes.Sum(scene => scene.Panels.Count) ?? 0;
 
-    protected override Task OnParametersSetAsync() => Active && !attempted ? LoadAsync() : Task.CompletedTask;
+    protected override Task OnParametersSetAsync()
+    {
+        if (creatorCharacterIds.RemoveWhere(id => Characters.All(character => character.Id != id)) > 0)
+            ClearProposals();
+        return Active && !attempted ? LoadAsync() : Task.CompletedTask;
+    }
 
     private async Task LoadAsync()
     {
-        if (loading || saving) return;
+        if (loading || saving || generating) return;
         attempted = loading = true;
         error = null;
         var token = lifetime.Token;
@@ -207,6 +263,8 @@
             var result = await GenerationClient.GetComicScriptAsync(ProjectId, token);
             token.ThrowIfCancellationRequested();
             draft = result;
+            ClearProposals();
+            reloadRequired = false;
             loaded = true;
             if (dirty)
             {
@@ -226,7 +284,7 @@
 
     private async Task SaveAsync()
     {
-        if (draft is null || saving || Locked || !dirty) return;
+        if (draft is null || DraftLocked || !dirty) return;
         saving = true;
         error = null;
         var token = lifetime.Token;
@@ -235,6 +293,8 @@
             var saved = await GenerationClient.SaveComicScriptAsync(ProjectId, draft, token);
             token.ThrowIfCancellationRequested();
             draft = saved;
+            ClearProposals();
+            reloadRequired = false;
             dirty = false;
             await DirtyChanged.InvokeAsync(false);
         }
@@ -259,6 +319,71 @@
     {
         if (draft!.Brief.Format != ComicScriptFormat.Custom)
             draft.Brief.TargetPanelCount = (int)draft.Brief.Format;
+        return BriefChangedAsync();
+    }
+
+    private Task BriefChangedAsync()
+    {
+        ClearProposals();
+        return ChangedAsync();
+    }
+
+    private void ClearProposals()
+    {
+        proposals = [];
+        proposalInputVersion++;
+    }
+
+    private void SelectCreatorCharacter(string characterId, bool selected)
+    {
+        if (selected ? creatorCharacterIds.Add(characterId) : creatorCharacterIds.Remove(characterId))
+            ClearProposals();
+    }
+
+    private async Task CreateProposalsAsync(bool alternatives)
+    {
+        if (draft is null || DraftLocked || reloadRequired || string.IsNullOrWhiteSpace(draft.Brief.Idea) ||
+            alternatives && proposals.Count != 1) return;
+
+        generating = true;
+        error = null;
+        var token = lifetime.Token;
+        var inputVersion = proposalInputVersion;
+        var characterIds = creatorCharacterIds.ToArray();
+        var primary = alternatives ? new ComicScriptProposalSummary(proposals[0].StoryPromise!, proposals[0].Ending!) : null;
+        try
+        {
+            var result = await GenerationClient.CreateComicScriptProposalsAsync(ProjectId,
+                new(draft.SchemaVersion, draft.Revision, draft.Brief, characterIds, primary), token);
+            token.ThrowIfCancellationRequested();
+            if (inputVersion != proposalInputVersion)
+            {
+                error = "Le brief ou les personnages ont changé. Demandez une nouvelle proposition.";
+                return;
+            }
+            proposals = alternatives ? [proposals[0], .. result] : result;
+        }
+        catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
+        catch (GenerationApiException exception) when (exception.StatusCode == System.Net.HttpStatusCode.Conflict)
+        {
+            reloadRequired = true;
+            error = "Le scénario enregistré a changé ou sa version n’est pas prise en charge. Rechargez-le avant de demander une proposition.";
+        }
+        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or JsonException)
+        { error = exception.Message; }
+        catch (OperationCanceledException)
+        {
+            if (!token.IsCancellationRequested) error = "La création des propositions a expiré. Réessayez.";
+        }
+        finally { generating = false; }
+    }
+
+    private Task UseProposalAsync(ComicScriptDraft proposal)
+    {
+        if (DraftLocked || reloadRequired || !proposals.Contains(proposal)) return Task.CompletedTask;
+        var snapshot = JsonSerializer.SerializeToElement(proposal, JsonSerializerOptions.Web);
+        draft = snapshot.Deserialize<ComicScriptDraft>(JsonSerializerOptions.Web)!;
+        error = null;
         return ChangedAsync();
     }
 

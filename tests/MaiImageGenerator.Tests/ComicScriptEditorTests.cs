@@ -116,6 +116,7 @@ public sealed class ComicScriptEditorTests
 
         Assert.IsType<UnauthorizedResult>((await controller.GetComicScript(Guid.NewGuid(), default)).Result);
         Assert.IsType<UnauthorizedResult>((await controller.SaveComicScript(Guid.NewGuid(), new(), default)).Result);
+        Assert.IsType<UnauthorizedResult>((await controller.CreateComicScriptProposals(Guid.NewGuid(), null!, null!, default)).Result);
     }
 
     [Fact]
