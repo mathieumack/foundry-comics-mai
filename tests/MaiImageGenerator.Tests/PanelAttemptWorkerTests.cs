@@ -21,8 +21,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using OpenAI;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
+using SkiaSharp;
 using Worker = MaiImageGenerator.Jobs.BoardGeneration.Services;
 
 namespace MaiImageGenerator.Tests;
@@ -953,10 +952,10 @@ public sealed class PanelAttemptWorkerTests
     private static T Copy<T>(T value) => JsonSerializer.Deserialize<T>(Serialize(value), JsonOptions)!;
     private static byte[] Png(byte red = 1)
     {
-        using var image = new Image<Rgba32>(2, 2, new Rgba32(red, 2, 3));
-        using var stream = new MemoryStream();
-        image.SaveAsPng(stream);
-        return stream.ToArray();
+        using var image = new SKBitmap(2, 2);
+        image.Erase(new SKColor(red, 2, 3));
+        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+        return data.ToArray();
     }
     private static string ImageResponse(string? usage = null) =>
         $$"""{"data":[{"b64_json":"{{Convert.ToBase64String(Png())}}"}]{{(usage is null ? "" : ",\"usage\":" + usage)}}}""";
