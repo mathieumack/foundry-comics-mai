@@ -1,12 +1,12 @@
 using Azure;
 using Azure.Storage.Blobs.Models;
+using MaiImageGenerator.Imaging;
 using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Generation;
 using MaiImageGenerator.Shared.Messages;
 using MaiImageGenerator.Shared.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
-using SixLabors.ImageSharp;
 
 namespace MaiImageGenerator.Jobs.BoardGeneration.Services;
 
@@ -66,7 +66,7 @@ public sealed partial class GenerationService
                         ValidateArtifactOwner(panel.ImageBlobName);
                         var bytes = (await _container.GetBlobClient(panel.ImageBlobName)
                             .DownloadContentAsync(token)).Value.Content.ToArray();
-                        await ValidateImageAsync(bytes, token);
+                        ValidateImage(bytes, token);
                         images.Add(bytes);
                     }
                     board = await guard.StageAsync($"compose-{request.CommandId}", "compose", executionId,
@@ -149,7 +149,7 @@ public sealed partial class GenerationService
                         if (IsThrottled(exception))
                             await CheckpointAsync(() => version.Issue = PanelGenerationIssue.ProviderThrottled, retryToken);
                     });
-                await ValidateImageAsync(bytes, token);
+                ValidateImage(bytes, token);
                 EnsureOwnership();
                 await UploadCommandArtifactAsync(artifactName, bytes, token);
             }
@@ -273,7 +273,7 @@ public sealed partial class GenerationService
         try
         {
             var bytes = (await _container.GetBlobClient(name).DownloadContentAsync(cancellationToken)).Value.Content.ToArray();
-            await ValidateImageAsync(bytes, cancellationToken);
+            ValidateImage(bytes, cancellationToken);
             return bytes;
         }
         catch (RequestFailedException exception) when (exception.Status == 404)
@@ -300,10 +300,9 @@ public sealed partial class GenerationService
         }
     }
 
-    private static async Task ValidateImageAsync(byte[] bytes, CancellationToken cancellationToken)
+    private static void ValidateImage(byte[] bytes, CancellationToken cancellationToken)
     {
-        using var stream = new MemoryStream(bytes, writable: false);
-        using var image = await Image.LoadAsync(stream, cancellationToken);
+        using var image = SkiaImageComposer.Decode(bytes, cancellationToken);
     }
 }
 

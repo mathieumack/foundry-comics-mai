@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using MaiImageGenerator.Shared.Data.Entities;
-using SixLabors.ImageSharp;
+using SkiaSharp;
 
 namespace MaiImageGenerator.Tests;
 
@@ -24,7 +24,8 @@ public sealed class ComicBaselineTests : IDisposable
         {
             var bytes = Convert.FromBase64String(reference!["pngBase64"]!.GetValue<string>());
             Assert.Equal(reference["sha256"]!.GetValue<string>(), Convert.ToHexStringLower(SHA256.HashData(bytes)));
-            using var image = Image.Load(bytes);
+            using var image = SKBitmap.Decode(bytes);
+            Assert.NotNull(image);
             Assert.Equal(96, image.Width);
             Assert.Equal(96, image.Height);
         }
