@@ -118,7 +118,7 @@ These are educational scenarios, not claims of business suitability or productio
 
 [Deployment](docs/deployment.md): the supported `azd` lifecycle. [Documentation index](docs/README.md): all guides, including the UX design proposal.
 
-[Developing with GitHub Copilot agents](docs/agent-development.md): specialist roles, task scoping, skills, and credential-free pull-request validation.
+[Developing with GitHub Copilot agents](docs/agent-development.md): specialist roles, task scoping, skills, and pull-request validation.
 
 #### Security guidelines
 

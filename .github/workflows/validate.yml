@@ -5,6 +5,10 @@ on:
   merge_group:
   workflow_dispatch:
   workflow_call:
+    secrets:
+      SIXLABORS_LICENSE_KEY:
+        description: Complete contents of the issued Six Labors license file
+        required: false
 
 permissions:
   contents: read
@@ -28,6 +32,8 @@ jobs:
       - name: Restore
         run: dotnet restore src/MaiImageGenerator.slnx
       - name: Build
+        env:
+          SixLaborsLicenseKey: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.SIXLABORS_LICENSE_KEY || '' }}
         run: dotnet build src/MaiImageGenerator.slnx --configuration Release --no-restore
       - name: Test both projects
         run: dotnet test src/MaiImageGenerator.slnx --configuration Release --no-build --logger trx --results-directory TestResults

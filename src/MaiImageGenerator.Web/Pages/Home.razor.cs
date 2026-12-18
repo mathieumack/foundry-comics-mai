@@ -47,8 +47,9 @@ public partial class Home : IAsyncDisposable
     private StudioTab activeTab;
     private bool initialized, rewritePrompt = true, isGenerating, isSubmitting, isRefreshing, isScaffolding, isProjectLoading, isBoardLoading = true, isCharacterSaving;
     private bool refreshRequested, allowNavigation, viewerOpening;
+    private bool isScriptDirty;
     private bool EditingLocked => isGenerating || isSubmitting || isScaffolding || isCharacterSaving || isBoardLoading || isPanelCommandSubmitting;
-    private bool HasUnsavedChanges => !allowNavigation && initialized && (isScaffolding || isCharacterSaving || !string.IsNullOrWhiteSpace(newCharacterName) || revisedPanelPrompts.Values.Any(value => !string.IsNullOrWhiteSpace(value)) || CaptureDraft() != baseline || CaptureCharacters() != characterBaseline);
+    private bool HasUnsavedChanges => !allowNavigation && initialized && (isScriptDirty || isScaffolding || isCharacterSaving || !string.IsNullOrWhiteSpace(newCharacterName) || revisedPanelPrompts.Values.Any(value => !string.IsNullOrWhiteSpace(value)) || CaptureDraft() != baseline || CaptureCharacters() != characterBaseline);
     private BoardTemplateDefinition DisplayTemplateDefinition => BoardTemplateDefinitions.Resolve(selectedTemplate, panels.Count);
     private string BoardGridStyle => $"grid-template-columns:repeat({DisplayTemplateDefinition.Columns},minmax(0,1fr));";
     private bool HasPendingArtifacts => generationResult is { } result &&
@@ -164,8 +165,18 @@ public partial class Home : IAsyncDisposable
             else if (ProjectId is Guid draftProjectId && Drafts.Take(draftProjectId) is { } prepared)
             {
                 selectedTemplate = prepared.Template;
-                ApplyScaffold(prepared.Scaffold, preserveTitle: true);
+                if (prepared.Scaffold is { } scaffold)
+                    ApplyScaffold(scaffold, preserveTitle: true);
+                else
+                {
+                    panels.Clear();
+                    panels.AddRange(Enumerable.Range(0, BoardTemplateDefinitions.Get(selectedTemplate).Slots.Count).Select(_ => new ComicPanelDraft()));
+                    activeTab = StudioTab.Story;
+                    baseline = CaptureDraft();
+                }
             }
+            else if (project is not null && projectBoards.Count == 0)
+                activeTab = StudioTab.Story;
             loadedProjectId = ProjectId;
             loadedGenerationId = requestedId;
             savedCharacterNames.Clear();
@@ -199,6 +210,7 @@ public partial class Home : IAsyncDisposable
         selectedTemplate = BoardTemplate.Standard;
         rewritePrompt = true;
         isGenerating = isSubmitting = isRefreshing = false;
+        isScriptDirty = false;
         activeTab = StudioTab.Scenes;
         characters.Clear();
         panels.Clear();
@@ -267,6 +279,12 @@ public partial class Home : IAsyncDisposable
     {
         if (EditingLocked || isRefreshing) return;
         workspaceError = null;
+        if (isScriptDirty)
+        {
+            activeTab = StudioTab.Story;
+            workspaceError = "Enregistrez le scénario avant de lancer la planche.";
+            return;
+        }
         var emptyPanel = panels.FindIndex(p => string.IsNullOrWhiteSpace(p.Prompt));
         if (string.IsNullOrWhiteSpace(boardTitle)) { workspaceError = "Donnez un titre à votre planche."; return; }
         if (emptyPanel >= 0) { selectedPanel = emptyPanel; activeTab = StudioTab.Scenes; workspaceError = $"Décrivez la case {emptyPanel + 1} avant de lancer les images."; return; }
@@ -284,7 +302,7 @@ public partial class Home : IAsyncDisposable
         }
         if (revisedPanelPrompts.Values.Any(value => !string.IsNullOrWhiteSpace(value)) &&
             !await ConfirmAsync("Les consignes révisées des versions de cases ne font pas partie de cette nouvelle planche et seront effacées du brouillon. Continuer ?")) return;
-        if (EditingLocked || isRefreshing) return;
+        if (EditingLocked || isRefreshing || isScriptDirty) return;
         isSubmitting = true;
         try
         {
@@ -653,7 +671,7 @@ public partial class Home : IAsyncDisposable
         _ when panel.Status == PanelGenerationStatus.Failed => "Échec technique de cette image. Vous pouvez générer une nouvelle version.",
         _ => null
     };
-    private enum StudioTab { Scenes, Characters, Preview }
+    private enum StudioTab { Scenes, Characters, Preview, Story }
     private sealed record PanelNotification(string BoardId, int PanelNumber);
     public async ValueTask DisposeAsync()
     {

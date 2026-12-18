@@ -53,7 +53,7 @@
         {
             <span class="eyebrow">@(type == ProjectType.Comic ? "Bande dessinée" : "Livre illustré") · @artStyle</span><h2 style="margin-top:12px">@title</h2><p style="margin-top:16px;white-space:pre-wrap">@idea</p>
             <p class="hint">@(type == ProjectType.Comic ? $"{BoardTemplateDefinitions.Get(template).Slots.Count} cases à personnaliser" : $"{chapterCount} chapitres à imaginer")</p>
-            <p class="hint">@(type == ProjectType.Comic ? "MAI prépare vos scènes. Vous pourrez tout modifier avant de générer les images. Le projet sera sauvegardé ; les scènes restent un brouillon jusqu'à la génération." : "Votre projet est sauvegardé, puis MAI prépare un plan en arrière-plan. Vous pourrez modifier chaque chapitre avant de lancer le texte ou l'image.")</p>
+            <p class="hint">@(type == ProjectType.Comic ? "Écrivez et enregistrez votre scénario avant de lancer les images. Vous pouvez aussi demander des propositions pour le storyboard." : "Votre projet est sauvegardé, puis MAI prépare un plan en arrière-plan. Vous pourrez modifier chaque chapitre avant de lancer le texte ou l'image.")</p>
             <AiTraceMetadata Traces="preparedScaffold?.Traces" Label="Story scaffold requests" />
         }
         @if (error is not null) { <div class="error" role="alert">@error</div> }
@@ -61,10 +61,14 @@
         {
             <p class="hint">Le projet est déjà créé. Réessayez pour préparer son plan, sans créer de doublon, ou <a href="@($"/projects/{createdProject.ProjectId:D}/book")">ouvrez le livre</a>.</p>
         }
-        @if (isBusy) { <div class="loading-state" role="status"><RadzenProgressBarCircular ShowValue="false" /><span>@(type == ProjectType.Comic ? "MAI imagine vos premières scènes…" : "Préparation du livre…")</span></div> }
+        @if (isBusy) { <div class="loading-state" role="status"><RadzenProgressBarCircular ShowValue="false" /><span>@(type == ProjectType.Comic ? "Préparation du projet…" : "Préparation du livre…")</span></div> }
         <div class="wizard-footer">
             <button class="btn quiet" disabled="@isBusy" @onclick="Back">@(step == 1 ? "Annuler" : "← Retour")</button>
-            <button class="btn primary" disabled="@isBusy" @onclick="NextAsync">@(step == 1 ? "Choisir mon univers" : step == 2 ? "Voir mon récapitulatif" : type == ProjectType.Comic ? "Préparer mes scènes" : "Préparer mon plan")<RadzenIcon Icon="arrow_forward" /></button>
+            @if (step == 3 && type == ProjectType.Comic)
+            {
+                <button class="btn" disabled="@isBusy" @onclick="() => NextAsync(prepareComic: true)">Préparer mes scènes avec MAI</button>
+            }
+            <button class="btn primary" disabled="@isBusy" @onclick="() => NextAsync()">@(step == 1 ? "Choisir mon univers" : step == 2 ? "Voir mon récapitulatif" : type == ProjectType.Comic ? "Ouvrir mon scénario" : "Préparer mon plan")<RadzenIcon Icon="arrow_forward" /></button>
         </div>
         <p class="hint">Vous préférez tout composer vous-même ? <a href="/boards/new">Ouvrir une planche libre</a>.</p>
     </section>
@@ -106,7 +110,7 @@
         else if (createdProject is null) step--;
         else error = "Le projet est déjà créé. Ouvrez-le ou réessayez la préparation de son plan.";
     }
-    private async Task NextAsync()
+    private async Task NextAsync(bool prepareComic = false)
     {
         error = null;
         if (step == 1)
@@ -124,7 +128,7 @@
         try
         {
             var context = $"{artStyle}. {artNotes}".Trim();
-            if (type == ProjectType.Comic)
+            if (type == ProjectType.Comic && prepareComic)
             {
                 preparedScaffold = await GenerationClient.CreateScaffoldAsync(new CreateProjectScaffoldRequest(
                     $"{idea.Trim()}\nDirection artistique : {context}", BoardTemplateDefinitions.Get(template).Slots.Count), cancellation.Token);
@@ -134,7 +138,7 @@
             if (type == ProjectType.Book)
                 await GenerationClient.GenerateBookPlanAsync(createdProject.ProjectId, new GenerateBookPlanRequest(chapterCount), cancellation.Token);
             else
-                Drafts.Store(createdProject.ProjectId, new PreparedComic(template, preparedScaffold!));
+                Drafts.Store(createdProject.ProjectId, new PreparedComic(template, prepareComic ? preparedScaffold : null));
             allowNavigation = true;
             Navigation.NavigateTo(type == ProjectType.Book ? $"/projects/{createdProject.ProjectId:D}/book" : $"/projects/{createdProject.ProjectId:D}");
         }

@@ -11,7 +11,7 @@ This repository keeps agent guidance in source control so GitHub coding sessions
 | [Custom agents](../.github/agents) | Bounded specialist roles with explicit tool access. |
 | [Skills](../.github/skills) | On-demand procedures reused by ordinary Copilot and specialists. |
 | [Coding task template](../.github/ISSUE_TEMPLATE/coding-task.yml) | Observable outcomes, acceptance criteria, scope, dependencies, checks, documentation, and constraints. |
-| [Validation workflow](../.github/workflows/validate.yml) | Credential-free build, tests, Bicep compilation, and local documentation-link checks. |
+| [Validation workflow](../.github/workflows/validate.yml) | Build, tests, Bicep compilation, and local documentation-link checks without Azure login. |
 | [Copilot setup](../.github/workflows/copilot-setup-steps.yml) | Tool preparation and dependency restoration for GitHub Actions-based agent sessions. |
 
 Keep mandatory rules in instructions, procedures in skills, and role boundaries in agent profiles. Avoid copying architecture prose into each profile.
@@ -82,9 +82,17 @@ The validation workflow runs for pull requests, merge groups, manual requests, a
 - **Compile Bicep:** compile the active `infra/main.bicep` graph without login or a generated checked-in ARM artifact.
 - **Documentation links:** check inline local Markdown link/image targets across repository Markdown files.
 
-Checks are not path-filtered, so required checks are not left waiting because a workflow was skipped. The deployment job depends on successful validation for both main-branch and manual deployment runs. Its existing Azure/OIDC provisioning behavior remains separate from credential-free checks.
+Checks are not path-filtered, so required checks are not left waiting because a workflow was skipped. The deployment job depends on successful validation for both main-branch and manual deployment runs. Its existing Azure/OIDC provisioning behavior remains separate from validation.
 
 A repository administrator must enable the three validation checks as required checks in the default branch's ruleset/protection after they have run and GitHub offers their names. Preserve existing protections, restrict direct pushes/bypasses as appropriate, and require human review. Workflow files alone do not configure repository rules. Do not require the path-filtered Copilot setup workflow for every PR. Merge-group support here does not itself enable a merge queue.
+
+### Six Labors build license
+
+The Release build requires a valid [Six Labors license](https://docs.sixlabors.com/articles/imagesharp/index.html#how-to-use-the-license-file). For a [Community key](https://licensing.sixlabors.com/), list both direct-reference assembly names: `MaiImageGenerator.Api` and `MaiImageGenerator.Jobs.BoardGeneration`.
+
+In the repository's **Settings > Secrets and variables > Actions**, add `SIXLABORS_LICENSE_KEY` with the complete contents of the issued `sixlabors.lic`, not just its `Key` field. Validation exposes it only to the Build step. Upstream PRs from forks cannot use the repository secret; contributors can run validation in their own fork using its own Actions secret. The upstream Release build still requires a license.
+
+For local builds, place the issued `sixlabors.lic` beside `MaiImageGenerator.Api.csproj`, or set `SixLaborsLicenseKey` in the build environment to the complete file contents. License files are gitignored; do not commit a key or include a private license file in a Docker build context.
 
 Run local equivalents from the repository root:
 
