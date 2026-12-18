@@ -75,6 +75,41 @@ public sealed class ProjectsController(
         return Ok(draft);
     }
 
+    [HttpPost("{projectId:guid}/comic-script/proposals")]
+    [RequestSizeLimit(64 * 1024)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<IReadOnlyList<ComicScriptDraft>>> CreateComicScriptProposals(
+        Guid projectId, ComicScriptProposalRequest request, [FromServices] ComicScriptCreator creator,
+        CancellationToken cancellationToken)
+    {
+        var result = await GetProjectAsync(projectId, cancellationToken);
+        if (result.Result is not null)
+            return result.Result;
+        if (result.Project!.Type != ProjectType.Comic)
+            return NotFound();
+
+        try
+        {
+            return Ok(await creator.CreateAsync(result.Project, request, cancellationToken));
+        }
+        catch (ArgumentException exception)
+        {
+            return BadRequest(new ProblemDetails { Title = "Invalid comic-script proposal request", Detail = exception.Message });
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict(new ProblemDetails
+            {
+                Title = "Comic script revision conflict",
+                Detail = "The saved script changed or uses an unsupported schema. Reload it before requesting proposals."
+            });
+        }
+        catch (FoundryGenerationException exception)
+        {
+            return Problem(statusCode: StatusCodes.Status502BadGateway, title: "Comic-script creation failed", detail: exception.Message);
+        }
+    }
+
     [HttpPut("{projectId:guid}/comic-script")]
     [RequestSizeLimit(256 * 1024)]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
