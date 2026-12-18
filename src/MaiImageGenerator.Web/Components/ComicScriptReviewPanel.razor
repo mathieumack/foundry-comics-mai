@@ -1,0 +1,152 @@
+@implements IDisposable
+@inject GenerationApiClient GenerationClient
+@using System.Net
+@using System.Text.Json
+
+<fieldset disabled="@Locked">
+    <legend>Relecture éditoriale facultative</legend>
+    <p class="hint">L’IA relit la version enregistrée dans un contexte distinct. Ses conseils peuvent être erronés et ne valident pas le scénario. Aucune image ni modification du texte n’est générée.</p>
+    @if (error is not null) { <p class="error" role="alert">@error</p> }
+    @if (busy) { <p role="status">Relecture ou enregistrement de votre décision en cours…</p> }
+    @if (!opened || refreshRequired)
+    {
+        <button type="button" class="btn" disabled="@busy" @onclick="LoadAsync">
+            @(refreshRequired ? "Actualiser la relecture" : "Ouvrir la relecture")
+        </button>
+        @if (refreshRequired)
+        {
+            <button type="button" class="btn quiet" disabled="@busy" @onclick="ReloadScript">Recharger le scénario enregistré</button>
+        }
+    }
+    else if (review is null)
+    {
+        <label class="field">Choix créatifs intentionnels (facultatif)
+            <textarea class="text" rows="2" maxlength="800" disabled="@busy"
+                      @bind="intentionalExceptions" @bind:event="oninput" placeholder="Ex. : la répétition de la case est volontaire."></textarea>
+        </label>
+        <button type="button" class="btn" disabled="@busy" @onclick="ReviewAsync">Demander l’avis de l’IA</button>
+    }
+    else
+    {
+        <p>Conseils pour le scénario v@(review.ScriptRevision) · Relecture v@(review.Revision)</p>
+        @if (review.IntentionalExceptions is { } notes)
+        {
+            <p><strong>Choix créatifs indiqués :</strong> @notes</p>
+        }
+        @if (review.Findings.Count == 0)
+        {
+            <p role="status">Aucun conseil proposé. Cela ne garantit pas que le scénario est sans défaut.</p>
+        }
+        else
+        {
+            <p class="hint">Accepter note votre intention, sans appliquer la suggestion. Refuser conserve votre choix créatif.</p>
+            <ol>
+                @foreach (var finding in review.Findings)
+                {
+                    var scene = Draft.Scenes.First(item => item.Id == finding.SceneId);
+                    var location = finding.PanelId is { } panelId
+                        ? $"Scène {scene.Order}, case {scene.Panels.First(panel => panel.Id == panelId).Order}"
+                        : $"Scène {scene.Order}";
+                    <li @key="finding.Id">
+                        <p><a href="#@Anchor(finding.PanelId ?? finding.SceneId)">@location</a> · @CategoryLabel(finding.Category)
+                            · @(finding.Severity == "major" ? "majeur" : "mineur") · Confiance indicative : @ConfidenceLabel(finding.Confidence)</p>
+                        <p>@finding.Rationale</p>
+                        <p><strong>Suggestion :</strong> @finding.ProposedEdit</p>
+                        @if (finding.Decision is { } decision)
+                        {
+                            <p role="status">@(decision.Disposition == "accepted" ? "Conseil accepté." : "Conseil refusé.")</p>
+                        }
+                        else
+                        {
+                            <button type="button" class="btn quiet" disabled="@busy" @onclick='() => DecideAsync(finding.Id, "accepted")'>Accepter le conseil</button>
+                            <button type="button" class="btn quiet" disabled="@busy" @onclick='() => DecideAsync(finding.Id, "rejected")'>Refuser le conseil</button>
+                        }
+                    </li>
+                }
+            </ol>
+        }
+    }
+</fieldset>
+
+@code {
+    [Parameter, EditorRequired] public Guid ProjectId { get; set; }
+    [Parameter, EditorRequired] public ComicScriptDraft Draft { get; set; } = default!;
+    [Parameter] public bool Locked { get; set; }
+    [Parameter] public EventCallback ReloadScript { get; set; }
+
+    private readonly CancellationTokenSource lifetime = new();
+    private ComicScriptReview? review;
+    private string? error, intentionalExceptions;
+    private bool opened, busy, refreshRequired;
+
+    internal static string Anchor(Guid id) => $"comic-script-{id:N}";
+
+    private Task LoadAsync() => RunAsync(token => GenerationClient.GetComicScriptReviewAsync(ProjectId, Draft.Revision, token));
+    private Task ReviewAsync() => RunAsync(async token =>
+        await GenerationClient.CreateComicScriptReviewAsync(ProjectId, Draft.Revision, intentionalExceptions, token));
+
+    private Task DecideAsync(Guid findingId, string disposition) =>
+        review is { } current
+            ? RunAsync(async token => await GenerationClient.DecideComicScriptFindingAsync(ProjectId, current, findingId, disposition, token))
+            : Task.CompletedTask;
+
+    private async Task RunAsync(Func<CancellationToken, Task<ComicScriptReview?>> request)
+    {
+        if (busy || Locked) return;
+        busy = true;
+        error = null;
+        var token = lifetime.Token;
+        try
+        {
+            var result = await request(token);
+            token.ThrowIfCancellationRequested();
+            if (result is not null && (result.SchemaVersion != ComicScriptReview.CurrentSchemaVersion ||
+                result.ScriptRevision != Draft.Revision || result.Findings is null ||
+                result.Findings.Any(finding => !Draft.Scenes.Any(scene => scene.Id == finding.SceneId &&
+                    (finding.PanelId is null || scene.Panels.Any(panel => panel.Id == finding.PanelId))))))
+                throw new GenerationApiException("La relecture ne correspond pas à cette version du scénario.");
+            review = result;
+            opened = true;
+            refreshRequired = false;
+        }
+        catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
+        catch (GenerationApiException exception) when (exception.StatusCode == HttpStatusCode.Conflict)
+        {
+            refreshRequired = true;
+            error = exception.Message;
+        }
+        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or JsonException)
+        { error = exception.Message; }
+        catch (OperationCanceledException)
+        {
+            if (!token.IsCancellationRequested)
+                error = "La demande n’a pas été confirmée. Réessayez ou rouvrez le scénario.";
+        }
+        finally { busy = false; }
+    }
+
+    private static string CategoryLabel(string category) => category switch
+    {
+        "redundant-panel" => "Case redondante",
+        "absent-scene-change" => "Scène sans évolution",
+        "skipped-action" => "Action manquante",
+        "premature-reveal" => "Révélation prématurée",
+        "explanatory-dialogue" => "Dialogue trop explicatif",
+        "reading-order-ambiguity" => "Ordre de lecture ambigu",
+        _ => category
+    };
+
+    private static string ConfidenceLabel(string confidence) => confidence switch
+    {
+        "low" => "faible",
+        "medium" => "moyenne",
+        "high" => "forte",
+        _ => confidence
+    };
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
+}
