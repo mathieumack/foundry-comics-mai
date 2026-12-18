@@ -21,6 +21,8 @@ jobs:
     uses: ./.github/workflows/validate.yml
     permissions:
       contents: read
+    secrets:
+      SIXLABORS_LICENSE_KEY: ${{ secrets.SIXLABORS_LICENSE_KEY }}
 
   build:
     needs: validate
