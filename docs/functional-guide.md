@@ -1,5 +1,7 @@
 # Functional guide
 
+Language: **English** | [Français](functional-guide.fr.md)
+
 ## Purpose and scope
 
 MAI Comic Studio is a training application for discovering Azure services and MAI models through comic and illustrated-book creation. It is not a production publishing tool. Use synthetic, non-sensitive stories and reference images you are authorized to process. Read the [responsible AI FAQ](responsible-ai.md) before a workshop.
@@ -30,17 +32,25 @@ The [editable Excalidraw source](images/functional-workflow.excalidraw) accompan
 ## Create a comic
 
 1. Start a new story, enter the idea, and select the comic format.
-2. Let the wizard prepare a title, context, style, and scene prompts, then review and edit them.
-3. Open the created project's board editor. The scaffold is an in-memory draft, not a saved board: submit generation to persist it.
-4. Add named project characters and optionally upload PNG/JPEG reference images. Select the characters appearing in each scene.
-5. Choose a layout and edit or reorder scene prompts. Changing the layout rebuilds the scene slots; review the editor before submitting.
+2. Choose **Open my script** (`Ouvrir mon scénario`) to write before generating artwork, or ask MAI to prepare scene prompts. These prompt suggestions are an in-memory draft until you submit a board.
+3. In **Story** (`Histoire`), write and save the script independently of artwork. Under **Characters** (`Personnages`), add named project characters and optionally upload PNG/JPEG reference images.
+4. Continue to **Storyboard** to prepare visual prompts and select the characters appearing in each panel. The script does not write or update those prompts automatically.
+5. Choose a layout and edit or reorder panel prompts. Changing the layout rebuilds the panel slots; review the editor before submitting.
 6. Choose whether to rewrite prompts, then generate a new board version.
-7. In **Scenes** (`1. Les scènes`), follow per-panel progress: the selected illustration and layout thumbnails update as each image becomes available, without waiting for the composed board. Changing the selected scene remains your choice.
-8. Inspect the effective prompts and any panel errors. **The board** (`3. La planche`) shows the assembled PNG after composition; download available panel PNGs and the composed board PNG.
+7. In **Storyboard**, follow per-panel progress: the selected illustration and layout thumbnails update as each image becomes available, without waiting for the composed board. Changing the selected panel remains your choice.
+8. Inspect effective prompts and any panel errors. **Result** (`Résultat`) shows the assembled PNG after composition; download available panel PNGs and the composed board PNG.
 
 Character references guide identity but do not guarantee visual consistency. New submissions freeze the reviewed prompts, context, layout, selected character names/descriptions, reference bytes, and generation settings before queueing. Later character edits or reference replacement/deletion apply only to future submissions. Saved versions display their accepted character selections. Legacy versions without a snapshot keep historical live-metadata behavior and do not claim frozen inputs.
 
 Accepted runs retain private copies of their references until permanent project deletion; removing a source character/reference does not erase those copies. Generation detail responses expose run/attempt IDs, deployment/template versions, settings, and reference content hashes for correlation, without private blob paths. Unknown actual model versions remain unknown. Reproducible inputs do not promise identical model output; provider upgrades and model nondeterminism still apply.
+
+### Save an editable script
+
+The brief starts with a general audience, adventure tone, the chosen length (six panels by default), and left-to-right reading. Edit the story promise and ending, then open each scene to describe the character's goal, obstacle, and what changes. In each panel, describe a single instant, the visible action, and what the reader should understand. Framing, character positions, continuity, transitions, and separate visual notes are optional. Add dialogue as ordered lines with speakers selected from the project's characters. An unspecified dialogue is distinct from a panel explicitly marked silent.
+
+Save the script in **Story** and reopen the project to pick up the latest saved revision. Each scene needs at least one panel, and the total must match the selected format: a three-panel strip, a five-panel dynamic page, a six-panel page, or a custom length of one to eight panels. Move panels within or between scenes without losing their dialogue or character associations. A stale save is rejected; reload to discard your unsaved changes and see the latest saved version. To delete a character used by the script, first remove their appearances and dialogue references and save.
+
+Older prompt-only boards open as before. If the project has no saved script, open one of its boards and choose **Story → Adapt this board** (`Adapter cette planche`). Adaptation copies saved prompts into the separate visual note fields and carries over available character IDs. It leaves missing positions, story facts, and dialogue unspecified; it does not modify the board. `/boards/new` remains available for free-form prompt-only generation.
 
 ### Layouts and limits
 
@@ -241,7 +251,7 @@ flowchart TD
 | Chapter prose/image failure | Retry only the affected stage after reviewing its error. |
 | Another user's project/artifact identifier | It must not grant access; the API resolves records within the authenticated owner's partition. |
 
-There is no implemented PDF/EPUB whole-book export, collaborative editing, publication workflow, or production support commitment. The persisted status type includes `Canceled`, but there is no user-facing cancellation endpoint.
+There is no PDF export, collaborative editing, publication workflow, or production support commitment. The persisted status type includes `Canceled`, but there is no user-facing cancellation endpoint.
 
 For operational diagnosis, see [deployment](deployment.md). For storage, queues, endpoints, and trust boundaries, see [architecture](architecture.md).
 
