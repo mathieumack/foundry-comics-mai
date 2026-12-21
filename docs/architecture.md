@@ -1,5 +1,7 @@
 # Architecture
 
+Language: **English** | [Français](architecture.fr.md)
+
 This page describes the implemented educational application, not a production reference architecture. See the [functional guide](functional-guide.md) for user journeys and functional flows, and the [transparency FAQ](responsible-ai.md) for intended use, AI limitations, and licensing.
 
 ## Application components
@@ -444,7 +446,13 @@ The frontend hook requires `SERVICE_API_URI`, `AZURE_TENANT_ID`, `AZURE_ENTRA_CL
 
 Chat completions retain the configured account endpoint under `/openai/v1/` with the Azure AI token scope. Text-only image generation normalizes an account host ending in `.cognitiveservices.azure.com` to `.services.ai.azure.com`, posts `model`, `prompt`, `width`, and `height` to `/mai/v1/images/generations`, and requests the `https://cognitiveservices.azure.com/.default` scope. The response image is decoded from `data[].b64_json`.
 
-All projects target .NET 10. Main integrations include Agent Framework/OpenAI, Azure Identity/Storage/Service Bus, EF Core Cosmos, Azure Monitor OpenTelemetry, Dapr/SignalR, ImageSharp, and Radzen. Exact versions are defined by project package references; MIT does not relicense dependencies.
+All projects target .NET 10. Main integrations include Agent Framework/OpenAI, Azure Identity/Storage/Service Bus, EF Core Cosmos, Azure Monitor OpenTelemetry, Dapr/SignalR, SkiaSharp, and Radzen. Exact versions are defined by project package references; MIT does not relicense dependencies.
+
+### Image composition runtime
+
+The API and board worker share a SkiaSharp renderer for PNG/JPEG references and board PNGs. Reference tiles fit and center the image without stretching; each board slot fills from a centered crop. The original slot sizes, gutters, panel order, and missing-panel placeholders are unchanged; resampling and glyph edges can differ. The worker decodes command artifacts before accepting them; EPUB export still reads the PNG header directly to set the comic page viewport.
+
+Keep the managed SkiaSharp package and its `NativeAssets.Linux.NoDependencies` package on the same version. The Alpine API uses the musl native binary; the Debian board worker uses the glibc binary. Both publish the same [DejaVu Sans 2.37](https://github.com/dejavu-fonts/dejavu-fonts/releases/tag/version_2_37) regular and bold files with their [redistribution license](../src/MaiImageGenerator.Shared/Imaging/Fonts/LICENSE.txt). The renderer opens those exact files, so it needs neither Fontconfig nor a host font installation. The chosen typeface determines Unicode glyph coverage. Validate native package changes by composing images in both runtime images, not just by compiling on the host.
 
 ## Foundry models
 

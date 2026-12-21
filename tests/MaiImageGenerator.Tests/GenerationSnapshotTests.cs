@@ -22,8 +22,7 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using OpenAI;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
+using SkiaSharp;
 using Worker = MaiImageGenerator.Jobs.BoardGeneration.Services;
 
 namespace MaiImageGenerator.Tests;
@@ -393,10 +392,10 @@ public sealed class GenerationSnapshotTests
 
     private static byte[] Png()
     {
-        using var image = new Image<Rgba32>(2, 2);
-        using var stream = new MemoryStream();
-        image.SaveAsPng(stream);
-        return stream.ToArray();
+        using var image = new SKBitmap(2, 2);
+        image.Erase(SKColors.Transparent);
+        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+        return data.ToArray();
     }
 
     private sealed class Checkpoints : SaveChangesInterceptor

@@ -15,8 +15,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
+using SkiaSharp;
 
 namespace MaiImageGenerator.Tests;
 
@@ -439,9 +438,12 @@ public sealed class EpubExportTests
 
     private static async Task<byte[]> PngAsync(int width, int height)
     {
-        using var image = new Image<Rgba32>(width, height);
+        using var image = new SKBitmap(width, height);
+        image.Erase(SKColors.Transparent);
+        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+        using var stream = data.AsStream();
         using var png = new MemoryStream();
-        await image.SaveAsPngAsync(png);
+        await stream.CopyToAsync(png);
         return png.ToArray();
     }
 
