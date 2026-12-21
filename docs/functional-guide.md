@@ -1,5 +1,7 @@
 # Functional guide
 
+Language: **English** | [Français](functional-guide.fr.md)
+
 ## Purpose and scope
 
 MAI Comic Studio is a training application for discovering Azure services and MAI models through comic and illustrated-book creation. It is not a production publishing tool. Use synthetic, non-sensitive stories and reference images you are authorized to process. Read the [responsible AI FAQ](responsible-ai.md) before a workshop.
@@ -249,7 +251,7 @@ flowchart TD
 | Chapter prose/image failure | Retry only the affected stage after reviewing its error. |
 | Another user's project/artifact identifier | It must not grant access; the API resolves records within the authenticated owner's partition. |
 
-There is no implemented PDF/EPUB whole-book export, collaborative editing, publication workflow, or production support commitment. The persisted status type includes `Canceled`, but there is no user-facing cancellation endpoint.
+There is no PDF export, collaborative editing, publication workflow, or production support commitment. The persisted status type includes `Canceled`, but there is no user-facing cancellation endpoint.
 
 For operational diagnosis, see [deployment](deployment.md). For storage, queues, endpoints, and trust boundaries, see [architecture](architecture.md).
 

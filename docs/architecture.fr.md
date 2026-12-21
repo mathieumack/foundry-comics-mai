@@ -2,7 +2,7 @@
 
 Langue : [English](architecture.md) | **Français**
 
-Cette page décrit l’application pédagogique telle qu’elle est mise en œuvre, et non une architecture de référence pour la production. Consultez le [guide fonctionnel](functional-guide.md) pour les parcours utilisateur et les flux fonctionnels, et la [FAQ sur la transparence](responsible-ai.md) pour l’usage prévu, les limites de l’IA et les licences.
+Cette page décrit l’application pédagogique telle qu’elle est mise en œuvre, et non une architecture de référence pour la production. Consultez le [guide fonctionnel](functional-guide.fr.md) pour les parcours utilisateur et les flux fonctionnels, et la [FAQ sur la transparence](responsible-ai.md) pour l’usage prévu, les limites de l’IA et les licences.
 
 ## Composants de l’application
 
@@ -26,9 +26,13 @@ La [source Excalidraw modifiable](images/solution-architecture.excalidraw) accom
 
 ## Atelier frontend
 
-La route racine authentifiée et `/projects` affichent l’atelier créatif/la bibliothèque. Chaque BD ou livre peut y être supprimé définitivement après confirmation explicite. `/new` est un assistant de création d’histoires en trois étapes qui crée un véritable projet limité au propriétaire. L’ébauche de BD est préparée avant la création du projet et transmise à l’éditeur au moyen d’un magasin de brouillons en mémoire à portée limitée ; elle ne devient une planche persistée qu’à la soumission de la génération. La création d’un livre soumet une tâche durable de planification. Une soumission de plan ayant échoué peut être retentée sans créer un autre projet.
+La route racine authentifiée et `/projects` affichent l’atelier créatif et la bibliothèque. Chaque BD ou livre peut y être supprimé définitivement après confirmation explicite. L’assistant `/new` crée en trois étapes un projet rattaché à son propriétaire. Pour une BD, il peut ouvrir l’éditeur de scénario manuel sans appeler de modèle. Les propositions de prompts sont facultatives et transmises à l’éditeur dans un brouillon en mémoire ; elles ne deviennent une planche enregistrée qu’à la soumission de la génération. La création d’un livre soumet une tâche durable de planification. En cas d’échec de la soumission, il est possible de réessayer sans créer un autre projet.
 
-L’espace de travail BD conserve les routes de projet et de planche, affiche une scène sélectionnée à côté d’un aperçu adapté au modèle de mise en page et gère les personnages/références partagés via les points de terminaison du projet. Les versions générées, la progression SignalR par case, les tentatives bornées d’actualisation de l’état, les échecs partiels, l’inspection des prompts effectifs et les téléchargements PNG restent disponibles. `/boards/new` conserve la génération libre ; les anciens liens `/?generationId=...` y redirigent.
+L’espace BD conserve les routes de projet et de planche. **Histoire** regroupe le scénario et la gestion des personnages ; **Storyboard** présente la case sélectionnée et l’aperçu de la mise en page ; **Résultat** affiche la planche composée. Les versions générées, la progression SignalR par case, les tentatives bornées d’actualisation de l’état, les échecs partiels, l’inspection des prompts effectifs et les téléchargements PNG restent disponibles. `/boards/new` conserve la génération libre ; les anciens liens `/?generationId=...` y redirigent.
+
+La ressource authentifiée `GET` et `PUT /api/projects/{projectId}/comic-script` lit et enregistre un brouillon par projet de BD dans la partition du propriétaire. La propriété facultative `comicScriptJson` contient un contrat versionné séparément (schéma 1) et une révision incrémentée par le serveur. Un ancien projet sans cette propriété n’a pas de scénario (`204`) et ne nécessite aucune migration. Les mises à jour suivies par EF Cosmos préservent les propriétés de premier niveau non modélisées : les anciennes versions de l’application peuvent continuer à mettre à jour leurs propres champs. L’enregistrement vérifie la révision soumise et l’ETag du projet ; un conflit renvoie `409` sans remplacer le brouillon. La validation exige des identifiants uniques, un ordre consécutif pour les scènes, cases et dialogues, un nombre de cases compatible avec le format, et des personnages visibles et des locuteurs appartenant au projet. Le texte peut ne pas être renseigné ; un dialogue `null` est inconnu, tandis qu’une liste vide indique une case volontairement muette. Le scénario est supprimé avec le document du projet.
+
+L’enregistrement du scénario ne met aucun travail en file et ne modifie aucun instantané de génération. La soumission d’une planche continue de figer les prompts du storyboard transmis, et non le scénario modifiable ; le dialogue n’est pas utilisé comme prompt d’image. L’adaptation d’une ancienne planche est une action explicite du navigateur. Elle utilise les prompts saisis et enregistrés, pas les prompts effectifs, sans inventer de détails narratifs ni modifier la planche d’origine.
 
 Chaque notification de fin de case actualise la progression enregistrée et déclenche explicitement un rendu Blazor dès qu’une image individuelle est téléchargée. L’onglet des scènes met à jour à la fois l’illustration sélectionnée et les miniatures de mise en page sans attendre les autres téléchargements d’images ni la composition finale de la planche ; la scène sélectionnée reste inchangée.
 
@@ -113,6 +117,11 @@ sequenceDiagram
     Web->>API: Créer projet, personnages et références
     API->>DB: Enregistrer les métadonnées limitées au propriétaire
     API->>Blob: Enregistrer les références téléversées
+    opt Enregistrer un scénario modifiable
+        Web->>API: Soumettre le scénario avec la révision attendue
+        API->>DB: Valider et enregistrer le brouillon du projet
+        API-->>Web: Renvoyer la révision enregistrée
+    end
     User->>Web: Examiner mise en page, prompts et personnages sélectionnés
     Web->>API: Soumettre une planche dans le projet
     API->>DB: Persister la génération Pending comme point d’ancrage du nettoyage
