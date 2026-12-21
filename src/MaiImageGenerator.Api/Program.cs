@@ -63,17 +63,7 @@ builder.Services.AddSingleton(serviceProvider =>
     serviceProvider.GetRequiredService<ServiceBusClient>().CreateSender(jobsQueueName));
 builder.Services.AddSingleton(serviceProvider => new BookPlanGenerationQueue(
     serviceProvider.GetRequiredService<ServiceBusClient>().CreateSender(bookPlanJobsQueueName)));
-builder.Services.AddSingleton(serviceProvider =>
-{
-    var options = serviceProvider.GetRequiredService<IOptions<FoundryOptions>>().Value;
-    var endpoint = new Uri($"{options.Endpoint.TrimEnd('/')}/openai/v1/");
-    var authenticationPolicy = new BearerTokenPolicy(
-        serviceProvider.GetRequiredService<TokenCredential>(),
-        "https://ai.azure.com/.default");
-#pragma warning disable OPENAI001 // Required for Entra ID token authentication with the OpenAI v1 endpoint.
-    return new OpenAIClient(authenticationPolicy, new OpenAIClientOptions { Endpoint = endpoint });
-#pragma warning restore OPENAI001
-});
+builder.Services.AddSingleton(serviceProvider => CreateFoundryClient(serviceProvider));
 builder.Services.AddSingleton<AIAgent>(serviceProvider =>
 {
     var options = serviceProvider.GetRequiredService<IOptions<FoundryOptions>>().Value;
@@ -109,6 +99,12 @@ builder.Services.AddScoped<IProjectDeletionRepository, CosmosProjectDeletionRepo
 builder.Services.AddScoped<IProjectArtifactStore, BlobProjectArtifactStore>();
 builder.Services.AddScoped<ProjectDeletionService>();
 builder.Services.AddScoped<ProjectScaffolder>();
+builder.Services.AddSingleton(serviceProvider =>
+{
+    var options = serviceProvider.GetRequiredService<IOptions<FoundryOptions>>().Value;
+    var client = CreateFoundryClient(serviceProvider, new ClientRetryPolicy(maxRetries: 0));
+    return new ComicScriptCreator(client.GetChatClient(options.PromptModel), options.PromptModel);
+});
 builder.Services.AddScoped<BookService>();
 builder.Services.AddScoped<IEpubExportSource, EpubExportSource>();
 builder.Services.AddScoped<EpubExportService>();
@@ -162,3 +158,17 @@ app.MapControllers();
 app.MapHub<NotificationHub>("/hubs/notifications");
 
 app.Run();
+
+static OpenAIClient CreateFoundryClient(IServiceProvider services, ClientRetryPolicy? retryPolicy = null)
+{
+    var options = services.GetRequiredService<IOptions<FoundryOptions>>().Value;
+    var clientOptions = new OpenAIClientOptions { Endpoint = new Uri($"{options.Endpoint.TrimEnd('/')}/openai/v1/") };
+    if (retryPolicy is not null)
+        clientOptions.RetryPolicy = retryPolicy;
+
+    var authenticationPolicy = new BearerTokenPolicy(
+        services.GetRequiredService<TokenCredential>(), "https://ai.azure.com/.default");
+#pragma warning disable OPENAI001 // Required for Entra ID token authentication with the OpenAI v1 endpoint.
+    return new OpenAIClient(authenticationPolicy, clientOptions);
+#pragma warning restore OPENAI001
+}
