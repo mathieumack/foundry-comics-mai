@@ -5,11 +5,14 @@ using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Generation;
 using MaiImageGenerator.Shared.Messages;
 using MaiImageGenerator.Shared.Services;
+using MaiImageGenerator.Shared.Telemetry;
 using Microsoft.Agents.AI;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using OpenAI;
 using OpenAI.Chat;
+using System.ClientModel;
 
 namespace MaiImageGenerator.Jobs.BookPlanGeneration.Services;
 
@@ -23,15 +26,18 @@ public sealed class BookPlanGenerationService
     private readonly ChatClient _client;
     private readonly MaiImageGeneratorDbContext _dbContext;
     private readonly string _model;
+    private readonly ILogger<BookPlanGenerationService> _logger;
 
     public BookPlanGenerationService(
         OpenAIClient client,
         IOptions<FoundryOptions> options,
-        MaiImageGeneratorDbContext dbContext)
+        MaiImageGeneratorDbContext dbContext,
+        ILogger<BookPlanGenerationService> logger)
     {
         _client = client.GetChatClient(options.Value.PromptModel);
         _dbContext = dbContext;
         _model = options.Value.PromptModel;
+        _logger = logger;
     }
 
     public async Task ProcessAsync(
@@ -39,11 +45,12 @@ public sealed class BookPlanGenerationService
         CancellationToken cancellationToken)
     {
         Validate(request);
-        var project = await _dbContext.Projects
+        var project = await OperationTelemetry.TrackAsync(_logger, "GenerateBookPlan", "LoadProject", "Database",
+            () => _dbContext.Projects
             .WithPartitionKey(request.OwnerId)
             .SingleOrDefaultAsync(
                 item => item.Id == request.ProjectId && item.OwnerId == request.OwnerId,
-                cancellationToken)
+                cancellationToken), cancellationToken)
             ?? throw new InvalidOperationException($"Project '{request.ProjectId}' was not found.");
 
         if (project.DeletionRequestedAt is not null)
@@ -80,8 +87,12 @@ public sealed class BookPlanGenerationService
         };
         plan.Traces.Add(trace);
         project.UpdatedAt = DateTimeOffset.UtcNow;
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        await OperationTelemetry.TrackAsync(_logger, "GenerateBookPlan", "PersistProcessing", "Database",
+            () => _dbContext.SaveChangesAsync(cancellationToken), cancellationToken);
 
+        using var provider = _logger.BeginScope("Provider:{Provider} Model:{Model}",
+            "AzureFoundry", OperationTelemetry.Token(_model));
+        var operation = new OperationTelemetry(_logger, "GenerateBookPlan", "WritePlan", "AI");
         try
         {
             using (var capture = AiTraceCapture.Begin(trace, "book-plan", _model))
@@ -99,10 +110,14 @@ public sealed class BookPlanGenerationService
 
                     plan.Chapters = generatedChapters;
                     capture.Complete();
+                    operation.Complete();
                 }
-                catch (OperationCanceledException)
+                catch (Exception exception)
                 {
-                    capture.Cancel();
+                    if (exception is OperationCanceledException)
+                        capture.Cancel();
+                    operation.Fail(exception, cancellationToken, status: (exception as ClientResultException)?.Status,
+                        requestId: trace.RequestId);
                     throw;
                 }
             }
@@ -110,14 +125,16 @@ public sealed class BookPlanGenerationService
             plan.Status = GenerationStatus.Completed;
             plan.Error = null;
             project.UpdatedAt = DateTimeOffset.UtcNow;
-            await _dbContext.SaveChangesAsync(CancellationToken.None);
+            await OperationTelemetry.TrackAsync(_logger, "GenerateBookPlan", "PersistResult", "Database",
+                () => _dbContext.SaveChangesAsync(CancellationToken.None), CancellationToken.None);
         }
         catch (Exception)
         {
             plan.Status = GenerationStatus.Failed;
             plan.Error = "The book plan could not be generated. Retry planning to try again.";
             project.UpdatedAt = DateTimeOffset.UtcNow;
-            await _dbContext.SaveChangesAsync(CancellationToken.None);
+            await OperationTelemetry.TrackAsync(_logger, "GenerateBookPlan", "PersistFailure", "Database",
+                () => _dbContext.SaveChangesAsync(CancellationToken.None), CancellationToken.None);
             throw;
         }
     }

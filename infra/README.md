@@ -8,6 +8,8 @@ The deployment creates monitoring, a user-assigned managed identity, virtual net
 
 Application-only `azd deploy` does not apply Bicep environment-variable or Dapr-component changes. Follow the [Storage Queues upgrade sequence](../docs/deployment.md#upgrade-from-storage-queues) when updating an older environment.
 
+The active graph includes the shared **Comics operations** Azure Monitor Workbook, linked to Application Insights. See the [telemetry and access guidance](../docs/architecture.md#async-telemetry) ([Français](../docs/architecture.fr.md#télémétrie-asynchrone)).
+
 Do not call modules directly for normal deployments. Use the root `azd` workflow described in [the deployment guide](../docs/deployment.md). See [the architecture guide](../docs/architecture.md) for resource relationships and security boundaries.
 
 Validate the active graph with:

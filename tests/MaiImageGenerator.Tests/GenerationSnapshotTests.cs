@@ -16,6 +16,7 @@ using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Generation;
 using MaiImageGenerator.Shared.Messages;
+using System.Diagnostics;
 using MaiImageGenerator.Shared.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -43,6 +44,7 @@ public sealed class GenerationSnapshotTests
     [Fact]
     public async Task Submission_PersistsSnapshotBeforeQueue_AndReadsFrozenCharacters()
     {
+        using var activity = new Activity("Submit").SetIdFormat(ActivityIdFormat.W3C).Start();
         var checkpoints = new Checkpoints();
         await using var db = CreateContext(checkpoints);
         var blobs = new MemoryBlobs();
@@ -63,6 +65,7 @@ public sealed class GenerationSnapshotTests
         Assert.Null(response.Run.Settings.ImageModelVersion);
         Assert.Equal(BoardInputVersions.PromptTemplate, response.Run.PromptTemplateVersion);
         var message = Assert.Single(queue.Messages).Body.ToObjectFromJson<BoardGenerationRequestMessage>()!;
+        Assert.Equal(activity.Id, message.TraceParent);
         Assert.Equal(3, message.SchemaVersion);
         Assert.Equal(document.Id, message.RunId);
         Assert.NotNull(checkpoints.Saved.Last().InputSnapshot);

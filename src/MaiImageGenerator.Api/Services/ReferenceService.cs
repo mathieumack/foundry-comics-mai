@@ -2,13 +2,16 @@ using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Data.Entities;
+using MaiImageGenerator.Shared.Telemetry;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace MaiImageGenerator.Api.Services;
 
 public sealed class ReferenceService(
     MaiImageGeneratorDbContext dbContext,
-    BlobServiceClient blobServiceClient)
+    BlobServiceClient blobServiceClient,
+    ILogger<ReferenceService>? logger = null)
 {
     public const long MaximumFileLength = 10 * 1024 * 1024;
 
@@ -20,6 +23,7 @@ public sealed class ReferenceService(
         };
 
     private readonly BlobContainerClient _container = blobServiceClient.GetBlobContainerClient("references");
+    private readonly ILogger _logger = logger ?? NullLogger<ReferenceService>.Instance;
 
     public async Task<ReferenceDocument> UploadAsync(
         string ownerId,
@@ -41,10 +45,11 @@ public sealed class ReferenceService(
         var blob = _container.GetBlobClient(blobName);
         await using var content = file.OpenReadStream();
 
-        await blob.UploadAsync(content, new BlobUploadOptions
-        {
-            HttpHeaders = new BlobHttpHeaders { ContentType = file.ContentType }
-        }, cancellationToken);
+        await OperationTelemetry.TrackAsync(_logger, "UploadReference", "Upload", "Storage",
+            () => blob.UploadAsync(content, new BlobUploadOptions
+            {
+                HttpHeaders = new BlobHttpHeaders { ContentType = file.ContentType }
+            }, cancellationToken), cancellationToken);
 
         var now = DateTimeOffset.UtcNow;
         var document = new ReferenceDocument
@@ -62,12 +67,14 @@ public sealed class ReferenceService(
         try
         {
             dbContext.References.Add(document);
-            await dbContext.SaveChangesAsync(cancellationToken);
+            await OperationTelemetry.TrackAsync(_logger, "UploadReference", "Checkpoint", "Database",
+                () => dbContext.SaveChangesAsync(cancellationToken), cancellationToken);
             return document;
         }
         catch
         {
-            await blob.DeleteIfExistsAsync(cancellationToken: cancellationToken);
+            await OperationTelemetry.TrackAsync(_logger, "UploadReference", "DeleteUncommittedBlob", "Storage",
+                () => blob.DeleteIfExistsAsync(cancellationToken: cancellationToken), cancellationToken);
             throw;
         }
     }
@@ -85,6 +92,8 @@ public sealed class ReferenceService(
         var document = await GetAsync(ownerId, referenceId, cancellationToken);
         return document is null
             ? null
-            : await _container.GetBlobClient(document.BlobName).OpenReadAsync(cancellationToken: cancellationToken);
+            : await OperationTelemetry.TrackAsync(_logger, "ReadReference", "Open", "Storage",
+                () => _container.GetBlobClient(document.BlobName).OpenReadAsync(cancellationToken: cancellationToken),
+                cancellationToken);
     }
 }

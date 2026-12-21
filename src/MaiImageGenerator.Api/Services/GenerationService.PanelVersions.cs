@@ -2,6 +2,7 @@ using Azure.Messaging.ServiceBus;
 using MaiImageGenerator.Api.Contracts;
 using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Messages;
+using MaiImageGenerator.Shared.Telemetry;
 using MaiImageGenerator.Shared.Services;
 using Microsoft.EntityFrameworkCore;
 
@@ -84,7 +85,8 @@ public sealed partial class GenerationService
                 }
                 catch (Exception exception)
                 {
-                    logger.LogWarning(exception, "Could not release the panel submission lease; it will expire.");
+                    logger.LogWarning("Could not release the panel submission lease; it will expire ({SafeErrorCode}).",
+                        exception.GetType().Name);
                 }
             }
         }
@@ -99,15 +101,20 @@ public sealed partial class GenerationService
             SchemaVersion = 4, BoardId = document.Id, RunId = document.Id, OwnerId = document.OwnerId,
             ProjectId = document.ProjectId, Operation = document.PendingCommandKind,
             CommandId = document.PendingCommandId, PanelNumber = document.PendingPanelNumber,
-            Revision = document.Revision
+            Revision = document.Revision, TraceParent = OperationTelemetry.CurrentTraceParent
         };
+        using var operationScope = logger.BeginScope(
+            "OperationId:{OperationId} GenerationId:{GenerationId} ProjectId:{ProjectId} PanelNumber:{PanelNumber}",
+            commandId.ToString("D"), OperationTelemetry.Id(document.Id),
+            OperationTelemetry.Id(document.ProjectId), document.PendingPanelNumber);
         try
         {
-            await jobsQueue.SendMessageAsync(new ServiceBusMessage(BinaryData.FromObjectAsJson(message))
+            await OperationTelemetry.TrackAsync(logger, "SubmitPanelCommand", "Enqueue", "Queue",
+                () => jobsQueue.SendMessageAsync(new ServiceBusMessage(BinaryData.FromObjectAsJson(message))
             {
                 MessageId = $"{document.Id}:{commandId:D}",
                 ContentType = "application/json"
-            }, cancellationToken);
+            }, cancellationToken), cancellationToken);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {

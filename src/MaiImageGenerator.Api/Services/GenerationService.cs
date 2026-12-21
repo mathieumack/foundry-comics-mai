@@ -4,6 +4,7 @@ using MaiImageGenerator.Api.Contracts;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Messages;
+using MaiImageGenerator.Shared.Telemetry;
 using MaiImageGenerator.Shared.Services;
 using Microsoft.EntityFrameworkCore;
 
@@ -244,15 +245,19 @@ public sealed partial class GenerationService(
         {
             throw new ArgumentException("The generation does not belong to this owner.");
         }
+        using var operationScope = logger.BeginScope("OperationId:{OperationId} GenerationId:{GenerationId} ProjectId:{ProjectId}",
+            OperationTelemetry.Id(document.Id), OperationTelemetry.Id(document.Id), OperationTelemetry.Id(project.Id));
         var submissionId = BoardSubmissionLease.Acquire(project, DateTimeOffset.UtcNow);
-        await dbContext.SaveChangesAsync(cancellationToken);
+        await OperationTelemetry.TrackAsync(logger, "SubmitBoard", "AcquireSubmissionLease", "Database",
+            () => dbContext.SaveChangesAsync(cancellationToken), cancellationToken);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(BoardSubmissionLease.SubmissionTimeout);
         try
         {
             document.Budget = (budgetOptions?.Value ?? new GenerationBudgetOptions()).Create(DateTimeOffset.UtcNow);
             dbContext.Generations.Add(document);
-            await dbContext.SaveChangesAsync(timeout.Token);
+            await OperationTelemetry.TrackAsync(logger, "SubmitBoard", "PersistPendingBoard", "Database",
+                () => dbContext.SaveChangesAsync(timeout.Token), cancellationToken);
             var selectedIds = document.Panels.SelectMany(panel => panel.CharacterIds).ToHashSet(StringComparer.Ordinal);
             var references = new Dictionary<string, ReferenceDocument>(StringComparer.Ordinal);
             foreach (var referenceId in project.Characters.Where(character => selectedIds.Contains(character.Id))
@@ -261,8 +266,10 @@ public sealed partial class GenerationService(
                 references[referenceId] = await referenceService.GetAsync(document.OwnerId, referenceId, timeout.Token)
                     ?? throw new ArgumentException("A selected reference was not found.");
             }
-            document.InputSnapshot = await snapshotStore.CaptureAsync(document, project, references, timeout.Token);
-            await dbContext.SaveChangesAsync(timeout.Token);
+            document.InputSnapshot = await OperationTelemetry.TrackAsync(logger, "SubmitBoard", "RetainInputs", "Storage",
+                () => snapshotStore.CaptureAsync(document, project, references, timeout.Token), cancellationToken);
+            await OperationTelemetry.TrackAsync(logger, "SubmitBoard", "PersistRetainedInputs", "Database",
+                () => dbContext.SaveChangesAsync(timeout.Token), cancellationToken);
             var message = new BoardGenerationRequestMessage
             {
                 SchemaVersion = 3,
@@ -270,24 +277,27 @@ public sealed partial class GenerationService(
                 OwnerId = document.OwnerId,
                 ProjectId = project.Id,
                 RewritePrompt = document.InputSnapshot.RewritePrompt,
-                RunId = document.InputSnapshot.RunId
+                RunId = document.InputSnapshot.RunId,
+                TraceParent = OperationTelemetry.CurrentTraceParent
             };
-            await jobsQueue.SendMessageAsync(
+            await OperationTelemetry.TrackAsync(logger, "SubmitBoard", "Enqueue", "Queue", () => jobsQueue.SendMessageAsync(
                 new ServiceBusMessage(BinaryData.FromObjectAsJson(message))
                 {
                     MessageId = document.Id,
                     ContentType = "application/json"
                 },
-                timeout.Token);
+                timeout.Token), cancellationToken);
         }
-        catch
+        catch (Exception exception)
         {
+            logger.LogWarning("Persisting board submission failure: {SafeErrorCode}.", exception.GetType().Name);
             document.Status = GenerationStatus.Failed;
             document.Error = document.InputSnapshot is null
                 ? "The generation inputs could not be retained."
                 : "The generation could not be queued.";
             document.UpdatedAt = DateTimeOffset.UtcNow;
-            await dbContext.SaveChangesAsync(CancellationToken.None);
+            await OperationTelemetry.TrackAsync(logger, "SubmitBoard", "PersistFailure", "Database",
+                () => dbContext.SaveChangesAsync(CancellationToken.None), CancellationToken.None);
             throw;
         }
         finally
@@ -300,7 +310,8 @@ public sealed partial class GenerationService(
             catch (Exception exception)
             {
                 // Never overwrite concurrent project edits to clear a lease; it will expire.
-                logger.LogWarning(exception, "Could not release the board submission lease; deletion remains protected until expiry.");
+                logger.LogWarning("Could not release the board submission lease; deletion remains protected until expiry ({SafeErrorCode}).",
+                    exception.GetType().Name);
             }
         }
     }

@@ -5,6 +5,7 @@ using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Messages;
 using MaiImageGenerator.Shared.Services;
+using MaiImageGenerator.Shared.Telemetry;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using System.Security.Cryptography;
@@ -134,7 +135,7 @@ public sealed partial class GenerationService(
                     throw new InvalidDataException("The generation input snapshot is unsupported or invalid.");
                 }
                 client = foundryClient.ForSnapshot(snapshot);
-                coordinator = new ImageGenerationCoordinator(snapshot.Settings.ToOptions(string.Empty));
+                coordinator = new ImageGenerationCoordinator(snapshot.Settings.ToOptions(string.Empty), logger);
                 composer = new ImageComposer(Options.Create(snapshot.Settings.ToOptions(string.Empty)));
                 retainedReferences = await guard.StageAsync(
                     "references", "prepare-references", attempt.Id,
@@ -239,6 +240,7 @@ public sealed partial class GenerationService(
                 "comic-panel",
                 async (workItem, token) =>
                 {
+                    using var panelScope = logger.BeginScope("PanelNumber:{PanelNumber}", workItem.Panel.Number);
                     await NotifyStartedAsync(request, workItem.Panel.Number, token);
                     byte[]? image = null;
                     PanelGenerationIssue? issue = null;
@@ -273,7 +275,8 @@ public sealed partial class GenerationService(
                             request.OwnerId,
                             Guid.Parse(document.Id),
                             $"initial-panel-{workItem.Panel.Number:00}-{Guid.Parse(attempt.Id):N}.png");
-                        await UploadPngAsync(blobName, image, token);
+                        await OperationTelemetry.TrackAsync(logger, "PersistPanelImage", "Upload", "Storage",
+                            () => UploadPngAsync(blobName, image, token), token);
                     }
                     catch (Exception exception) when (
                         exception is not (DbUpdateConcurrencyException or GenerationBudgetExceededException or GenerationBudgetCheckpointException) &&
@@ -305,7 +308,8 @@ public sealed partial class GenerationService(
                         }
 
                         document.UpdatedAt = DateTimeOffset.UtcNow;
-                        await dbContext.SaveChangesAsync(CancellationToken.None);
+                        await OperationTelemetry.TrackAsync(logger, "PersistPanelImage", "Checkpoint", "Database",
+                            () => dbContext.SaveChangesAsync(CancellationToken.None), CancellationToken.None);
                     }
                     finally
                     {
@@ -515,14 +519,18 @@ public sealed partial class GenerationService(
         int panelNumber,
         CancellationToken cancellationToken)
     {
+        using var scope = logger.BeginScope("PanelNumber:{PanelNumber}", panelNumber);
+        var operation = new OperationTelemetry(logger, "PublishPanelStarted", "Send", "Notification");
         try
         {
             await notifier.NotifyStartedAsync(request.OwnerId, request.BoardId, panelNumber, cancellationToken, request.CommandId);
+            operation.Complete();
         }
-        catch (Exception exception) when (
-            exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        catch (Exception exception)
         {
-            logger.LogWarning(exception, "Could not publish the started notification for panel {PanelNumber}.", panelNumber);
+            operation.Fail(exception, cancellationToken);
+            if (exception is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                throw;
         }
     }
 
@@ -531,14 +539,18 @@ public sealed partial class GenerationService(
         int panelNumber,
         CancellationToken cancellationToken)
     {
+        using var scope = logger.BeginScope("PanelNumber:{PanelNumber}", panelNumber);
+        var operation = new OperationTelemetry(logger, "PublishPanelCompleted", "Send", "Notification");
         try
         {
             await notifier.NotifyCompletedAsync(request.OwnerId, request.BoardId, panelNumber, cancellationToken, request.CommandId);
+            operation.Complete();
         }
-        catch (Exception exception) when (
-            exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        catch (Exception exception)
         {
-            logger.LogWarning(exception, "Could not publish the completed notification for panel {PanelNumber}.", panelNumber);
+            operation.Fail(exception, cancellationToken);
+            if (exception is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                throw;
         }
     }
 

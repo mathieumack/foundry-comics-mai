@@ -7,6 +7,7 @@ using MaiImageGenerator.Api.Services;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Services;
 using MaiImageGenerator.Shared.Generation;
+using MaiImageGenerator.Shared.Telemetry;
 using MDev.Dotnet.AspNetCore.Apis.Extensions;
 using MDev.Dotnet.AspNetCore.OpenTelemetry.Apis.Extensions;
 using MDev.Dotnet.Azure.CosmosDb.Startup;
@@ -18,6 +19,8 @@ using Microsoft.Azure.SignalR;
 using Microsoft.Extensions.Options;
 using OpenAI;
 using OpenAI.Chat;
+using OpenTelemetry.Logs;
+using OpenTelemetry.Trace;
 using ServiceCollectionHelpers.AssemblyFinder;
 using System.ClientModel.Primitives;
 using System.Security.Claims;
@@ -43,6 +46,9 @@ builder.RegisterConfiguration()
         .RegisterCosmosDb<MaiImageGeneratorDbContext>(credential)
         .BindConfiguration<FoundryOptions>(FoundryOptions.SectionName)
         .BindConfiguration<GenerationBudgetOptions>(GenerationBudgetOptions.SectionName);
+
+builder.Services.AddOpenTelemetry().WithTracing(tracing => tracing.AddSource(OperationTelemetry.SourceName));
+builder.Services.Configure<OpenTelemetryLoggerOptions>(options => options.IncludeScopes = true);
 
 var serviceBusNamespace = builder.Configuration["ServiceBus:FullyQualifiedNamespace"]
     ?? throw new InvalidOperationException("Configuration 'ServiceBus:FullyQualifiedNamespace' is required.");
@@ -86,11 +92,13 @@ builder.Services.AddScoped<IPromptRewriter, MafPromptRewriter>();
 builder.Services.AddScoped<GenerationSnapshotStore>();
 builder.Services.AddScoped<IImageGenerator, FoundryImageGenerator>();
 builder.Services.AddSingleton(serviceProvider =>
-    new ImageGenerationCoordinator(serviceProvider.GetRequiredService<IOptions<FoundryOptions>>().Value));
+    new ImageGenerationCoordinator(serviceProvider.GetRequiredService<IOptions<FoundryOptions>>().Value,
+        serviceProvider.GetRequiredService<ILogger<ImageGenerationCoordinator>>()));
 builder.Services.AddHttpClient();
 builder.Services.AddHttpClient(
     FoundryImageGenerator.HttpClientName,
     client => client.Timeout = TimeSpan.FromMinutes(9));
+builder.Services.AddHttpClient(FoundryImageGenerator.DownloadClientName).RemoveAllLoggers();
 builder.Services.AddDaprClient();
 builder.Services.AddScoped<ReferenceService>();
 builder.Services.AddScoped<ImageComposer>();

@@ -5,6 +5,7 @@ using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Generation;
 using MaiImageGenerator.Shared.Messages;
 using MaiImageGenerator.Shared.Services;
+using MaiImageGenerator.Shared.Telemetry;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -37,6 +38,7 @@ public sealed partial class GenerationService
         // Claim and its ETag must be committed before any provider or artifact side effects.
         await CheckpointAsync(null, token);
         PanelVersion? version = null;
+        var operation = new OperationTelemetry(logger, "ProcessPanelCommand", "ExecuteCommand", "Worker");
         try
         {
             if (request.Operation == "panel")
@@ -81,6 +83,7 @@ public sealed partial class GenerationService
                     Finish(GenerationStatus.Completed, "completed");
                 }, token);
                 await NotifyCompletedAsync(request, request.PanelNumber!.Value, CancellationToken.None);
+                operation.Complete();
                 return;
             }
 
@@ -91,7 +94,7 @@ public sealed partial class GenerationService
             if (recovered is null)
             {
                 var client = foundryClient.ForSnapshot(snapshot);
-                var coordinator = new ImageGenerationCoordinator(settings);
+                var coordinator = new ImageGenerationCoordinator(settings, logger);
                 await CheckpointAsync(() =>
                 {
                     version.Status = PanelGenerationStatus.Processing;
@@ -162,16 +165,19 @@ public sealed partial class GenerationService
                 Finish(GenerationStatus.Completed, "completed");
             }, token);
             await NotifyCompletedAsync(request, target.Number, CancellationToken.None);
+            operation.Complete();
         }
         catch (Exception exception) when (exception is DbUpdateConcurrencyException or
                                         PanelCommandCheckpointException or PanelCommandLostException or
                                         GenerationBudgetExceededException or GenerationBudgetCheckpointException)
         {
             // In particular, do not attempt a failure checkpoint with a stale ETag/claim.
+            operation.Fail(exception, cancellationToken);
             throw;
         }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        catch (OperationCanceledException exception) when (deadline.IsCancellationRequested)
         {
+            operation.Fail(exception, cancellationToken);
             await CheckpointAsync(() =>
             {
                 if (version is not null)
@@ -189,6 +195,7 @@ public sealed partial class GenerationService
         }
         catch (Exception exception)
         {
+            operation.Fail(exception, cancellationToken, exception is FoundryContentSafetyException ? "ContentSafetyRejected" : null);
             await CheckpointAsync(() =>
             {
                 if (version is not null)

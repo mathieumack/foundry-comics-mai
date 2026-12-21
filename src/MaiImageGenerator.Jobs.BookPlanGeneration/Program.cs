@@ -5,6 +5,7 @@ using MaiImageGenerator.Jobs.BoardGeneration.Hosting;
 using MaiImageGenerator.Jobs.BookPlanGeneration.Services;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Messages;
+using MaiImageGenerator.Shared.Telemetry;
 using MDev.Dotnet.AspNetCore.Apis.Extensions;
 using MDev.Dotnet.Azure.CosmosDb.Startup;
 using MDev.Dotnet.Azure.StorageAccount.Startup;
@@ -47,14 +48,15 @@ builder.Services.AddScoped<BookPlanGenerationService>();
 using var host = builder.Build();
 
 await host.StartAsync();
-var logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("BookPlanGenerationJob");
+var logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("MaiImageGenerator.BookPlanGenerationJob");
 var jobsQueueName = builder.Configuration["ServiceBus:JobsQueueName"] ?? "book-plan-jobs";
 await using var jobsQueue = serviceBusClient.CreateReceiver(
     jobsQueueName,
     new ServiceBusReceiverOptions { ReceiveMode = ServiceBusReceiveMode.PeekLock });
 
 var stopping = host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
-var queueMessage = await jobsQueue.ReceiveMessageAsync(TimeSpan.FromSeconds(30), stopping);
+var queueMessage = await OperationTelemetry.TrackAsync(logger, "ReceiveBookPlan", "Receive", "Queue",
+    () => jobsQueue.ReceiveMessageAsync(TimeSpan.FromSeconds(30), stopping), stopping);
 if (queueMessage is null)
 {
     logger.LogInformation("No book plan generation message is available.");
@@ -64,67 +66,69 @@ if (queueMessage is null)
 
 using var processingCancellation = CancellationTokenSource.CreateLinkedTokenSource(stopping);
 using var renewalCancellation = CancellationTokenSource.CreateLinkedTokenSource(stopping);
-var renewalTask = RenewMessageLockAsync(
-    jobsQueue,
-    queueMessage,
-    processingCancellation,
-    renewalCancellation.Token,
-    logger);
+using var deliveryScope = logger.BeginScope("QueueSequenceNumber:{QueueSequenceNumber} DeliveryCount:{DeliveryCount}",
+    queueMessage.SequenceNumber, queueMessage.DeliveryCount);
+Task renewalTask = Task.CompletedTask;
+System.Diagnostics.Activity? activity = null;
+IDisposable? operationScope = null;
+OperationTelemetry? processing = null;
 try
 {
     var request = queueMessage.Body.ToObjectFromJson<BookPlanGenerationRequestMessage>()
         ?? throw new InvalidDataException("The queue message body is empty.");
+    activity = OperationTelemetry.StartConsumerActivity("Process book plan generation message", request.TraceParent);
+    operationScope = logger.BeginScope("OperationId:{OperationId} ProjectId:{ProjectId}",
+        OperationTelemetry.Id(request.RequestId), OperationTelemetry.Id(request.ProjectId));
+    processing = new OperationTelemetry(logger, "ProcessBookPlanMessage", "Dispatch", "Queue");
+    renewalTask = RenewMessageLockAsync(jobsQueue, queueMessage, processingCancellation, renewalCancellation.Token, logger);
     using var scope = host.Services.CreateScope();
     await scope.ServiceProvider.GetRequiredService<BookPlanGenerationService>()
         .ProcessAsync(request, processingCancellation.Token);
     renewalCancellation.Cancel();
     await ObserveRenewalAsync(renewalTask);
-    await jobsQueue.CompleteMessageAsync(queueMessage, CancellationToken.None);
-    logger.LogInformation(
-        "Generated book plan for project {ProjectId} and owner {OwnerId}.",
-        request.ProjectId,
-        request.OwnerId);
-    await host.StopAsync();
-    return 0;
+    await OperationTelemetry.TrackAsync(logger, "SettleBookPlanDelivery", "Complete", "Queue",
+        () => jobsQueue.CompleteMessageAsync(queueMessage, CancellationToken.None), CancellationToken.None);
+    processing.Complete("Acknowledged");
 }
-catch (OperationCanceledException) when (stopping.IsCancellationRequested)
+catch (OperationCanceledException exception) when (stopping.IsCancellationRequested)
 {
     renewalCancellation.Cancel();
     await ObserveRenewalAsync(renewalTask);
-    await jobsQueue.AbandonMessageAsync(queueMessage, cancellationToken: CancellationToken.None);
-    logger.LogInformation("Book plan generation was cancelled; message {MessageId} was released for retry.", queueMessage.MessageId);
-    await host.StopAsync(CancellationToken.None);
+    processing?.Fail(exception, stopping);
+    await OperationTelemetry.TrackAsync(logger, "SettleBookPlanDelivery", "Abandon", "Queue",
+        () => jobsQueue.AbandonMessageAsync(queueMessage, cancellationToken: CancellationToken.None), CancellationToken.None);
     return 0;
 }
 catch (Exception exception)
 {
     renewalCancellation.Cancel();
     await ObserveRenewalAsync(renewalTask);
-    logger.LogError(
-        exception,
-        "Book plan generation failed for queue message {MessageId} on delivery {DeliveryCount}.",
-        queueMessage.MessageId,
-        queueMessage.DeliveryCount);
-    if (queueMessage.DeliveryCount >= maximumDeliveryCount)
+    var deadLetter = queueMessage.DeliveryCount >= maximumDeliveryCount;
+    processing ??= new OperationTelemetry(logger, "ProcessBookPlanMessage", "Decode", "Queue");
+    processing.Fail(exception, processingCancellation.Token, deadLetter ? "TerminalFailure" : "RetryScheduled",
+        errorCode: exception is OperationCanceledException
+            ? OperationTelemetry.FailureOutcome(exception, processingCancellation.Token) : null);
+    if (deadLetter)
     {
-        await jobsQueue.DeadLetterMessageAsync(
-            queueMessage,
-            "MaximumDeliveryCountExceeded",
-            exception.Message,
-            CancellationToken.None);
-        logger.LogError(
-            "Dead-lettered message {MessageId} after {DeliveryCount} deliveries.",
-            queueMessage.MessageId,
-            queueMessage.DeliveryCount);
+        await OperationTelemetry.TrackAsync(logger, "SettleBookPlanDelivery", "DeadLetter", "Queue",
+            () => jobsQueue.DeadLetterMessageAsync(queueMessage, "MaximumDeliveryCountExceeded",
+                exception.GetType().Name, CancellationToken.None), CancellationToken.None);
     }
     else
     {
-        await jobsQueue.AbandonMessageAsync(queueMessage, cancellationToken: CancellationToken.None);
+        await OperationTelemetry.TrackAsync(logger, "SettleBookPlanDelivery", "Abandon", "Queue",
+            () => jobsQueue.AbandonMessageAsync(queueMessage, cancellationToken: CancellationToken.None), CancellationToken.None);
     }
 
-    await host.StopAsync(CancellationToken.None);
     return 1;
 }
+finally
+{
+    operationScope?.Dispose();
+    activity?.Dispose();
+    await host.StopAsync(CancellationToken.None);
+}
+return 0;
 
 static async Task RenewMessageLockAsync(
     ServiceBusReceiver receiver,
@@ -150,12 +154,14 @@ static async Task RenewMessageLockAsync(
             exception.IsTransient &&
             message.LockedUntil > DateTimeOffset.UtcNow.AddSeconds(15))
         {
-            logger.LogWarning(exception, "Transient failure renewing the lock for message {MessageId}.", message.MessageId);
+            logger.LogWarning("Transient failure renewing the lock for delivery {QueueSequenceNumber}: {SafeErrorCode}.",
+                message.SequenceNumber, exception.Reason);
             delay = TimeSpan.FromSeconds(5);
         }
         catch (Exception exception)
         {
-            logger.LogError(exception, "Lost the lock for message {MessageId}; cancelling generation.", message.MessageId);
+            logger.LogError("Lost the lock for delivery {QueueSequenceNumber}; cancelling generation ({SafeErrorCode}).",
+                message.SequenceNumber, exception.GetType().Name);
             processingCancellation.Cancel();
             return;
         }

@@ -12,4 +12,5 @@ public sealed record BoardGenerationRequestMessage
     public string? CommandId { get; init; }
     public int? PanelNumber { get; init; }
     public long? Revision { get; init; }
+    public string? TraceParent { get; init; }
 }

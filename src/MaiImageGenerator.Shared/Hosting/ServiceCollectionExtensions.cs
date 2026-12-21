@@ -12,6 +12,7 @@ using MaiImageGenerator.Jobs.BoardGeneration.Hosting;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Services;
 using MaiImageGenerator.Shared.Generation;
+using MaiImageGenerator.Shared.Telemetry;
 using MDev.Dotnet.Azure.CosmosDb.Startup;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion.Internal;
 using Microsoft.Extensions.Configuration;
@@ -65,6 +66,7 @@ public static class ServiceCollectionExtensions
             logging.AddConsole();
             logging.SetMinimumLevel(LogLevel.Warning);
             logging.AddFilter(serviceName, LogLevel.Information);
+            logging.AddFilter("MaiImageGenerator", LogLevel.Information);
         });
 
         // TracerProvider and MeterProvider are always registered in DI so ForceFlush() can be called
@@ -77,7 +79,7 @@ public static class ServiceCollectionExtensions
             .WithTracing(tracing =>
             {
                 tracing
-                    .AddSource(serviceName)
+                    .AddSource(serviceName, OperationTelemetry.SourceName)
                     .SetResourceBuilder(resourceBuilder);
 
                 if (!string.IsNullOrWhiteSpace(appInsightsConnectionString))
@@ -86,7 +88,6 @@ public static class ServiceCollectionExtensions
             .WithMetrics(metrics =>
             {
                 metrics.SetResourceBuilder(resourceBuilder)
-                       .AddMeter(ImageGenerationCoordinator.MeterName)
                        .AddMeter(ImageGenerationCoordinator.MeterName)
                        .AddMeter(AiTraceCapture.MeterName)
                        .AddRuntimeInstrumentation();
@@ -99,6 +100,7 @@ public static class ServiceCollectionExtensions
         // Wiring it with an empty connection string intercepts ILogger calls but drops them silently.
         if (!string.IsNullOrWhiteSpace(appInsightsConnectionString))
         {
+            services.Configure<OpenTelemetryLoggerOptions>(options => options.IncludeScopes = true);
             otelBuilder.WithLogging(logging =>
                 logging.SetResourceBuilder(resourceBuilder)
                        .AddAzureMonitorLogExporter(o => o.ConnectionString = appInsightsConnectionString));

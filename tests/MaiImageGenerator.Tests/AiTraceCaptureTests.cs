@@ -519,7 +519,8 @@ public sealed class AiTraceCaptureTests
 
     private static FoundryImageGenerator CreateImageGenerator(HttpClient httpClient) =>
         new(CreateOpenAIClient(httpClient).GetImageClient("configured-image"),
-            new FakeHttpClientFactory(httpClient), new FakeCredential(), FoundryOptions());
+            new FakeHttpClientFactory(httpClient), new FakeCredential(), FoundryOptions(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<FoundryImageGenerator>.Instance);
 
     private static HttpResponseMessage JsonResponse(string json, HttpStatusCode status = HttpStatusCode.OK)
     {
