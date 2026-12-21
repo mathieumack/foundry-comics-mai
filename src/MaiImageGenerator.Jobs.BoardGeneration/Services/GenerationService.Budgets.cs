@@ -45,6 +45,11 @@ public sealed partial class GenerationService
             document.Budget.StopReason ??= reason;
             document.Error = GenerationRunGuard.DescribeStop(document.Budget.StopReason);
             document.Status = GenerationStatus.Failed;
+            var execution = document.Executions.SingleOrDefault(item =>
+                item.Id == (request.CommandId ?? document.Id));
+            if (execution?.State is CreativeExecutionState.Ready or CreativeExecutionState.Running or CreativeExecutionState.Suspended)
+                CreativeExecutionControl.RequireIntervention(execution,
+                    _commandTime.GetUtcNow(), $"run-{document.Budget.StopReason}");
             document.PendingCommandId = null;
             document.PendingCommandKind = null;
             document.PendingPanelNumber = null;
@@ -97,6 +102,12 @@ public sealed partial class GenerationService
             foreach (var version in panel.Versions.Where(item => item.Id != panel.SelectedVersionId))
                 Import(version.Traces, $"panel-{panel.Number}/version-{version.Id}");
         }
+        // A pre-E05 harness may retain reservations for calls with no surviving trace.
+        // These are overlapping lower bounds, not independent consumption to add together.
+        budget.ReservedModelCalls = Math.Max(budget.ReservedModelCalls,
+            document.Executions.Sum(item => item.ReservedInvocations));
+        budget.ReservedAttempts = Math.Max(budget.ReservedAttempts,
+            document.Executions.Where(item => item.Operation != "compose").Sum(item => item.StartedAttempts));
         return budget;
 
         void Import(IEnumerable<AiGenerationTrace> traces, string prefix)

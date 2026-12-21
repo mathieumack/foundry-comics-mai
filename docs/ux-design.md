@@ -1,12 +1,14 @@
 # UX redesign
 
+Language: **English** | [Français](ux-design.fr.md)
+
 ## Scope and preview
 
 ### Approved palette
 
 The approved palette is applied to both the mockup and the Blazor frontend, reusing the existing light/dark comic background images. The light palette uses pale-blue primary buttons, slate-grey labels and cool paper surfaces. The dark palette uses electric-blue primary buttons, violet secondary labels and borders, and navy surfaces. Primary-action fills are separate from link and focus colors to preserve readable contrast. Radzen controls share the same semantic theme variables.
 
-Open [the interactive HTML prototype](ux-prototype.html) directly in a modern browser. It is a French-language UI proposal, with embedded original SVG illustrations and relative links to the two background images under the Web project's assets. Keep the repository folder structure when opening it; there are no external dependencies, network calls, or authentication. Use `?scoutTheme=light` or `?scoutTheme=dark` to select the initial theme.
+Open [the English interactive HTML prototype](ux-prototype.html) or its [French counterpart](ux-prototype.fr.html) directly in a modern browser. Both UI proposals embed original SVG illustrations and relative links to the two background images under the Web project's assets. Keep the repository folder structure when opening them; there are no external dependencies, network calls, or authentication. Use `?scoutTheme=light` or `?scoutTheme=dark` to select the initial theme.
 
 The prototype covers the project library, guided creation, comic scene editing, project characters and references, board preview and simulated generation, and a separate illustrated-book workspace. It is not a replacement for the production Blazor frontend. All edits are held in memory and disappear on reload. Reference selection only retains the filename; it does not read or upload the file.
 

@@ -128,8 +128,33 @@ public sealed record GenerationResponse(
     long Revision = 0,
     bool CanEditPanels = false,
     string? PendingCommandId = null,
+    IReadOnlyList<CreativeExecutionResponse>? Executions = null,
     GenerationRunBudget? Budget = null);
 
+public sealed record CreativeExecutionResponse(
+    string Id,
+    int Version,
+    string Operation,
+    string ContextVersion,
+    CreativeExecutionState State,
+    int MaxInvocations,
+    int MaxAttempts,
+    int ReservedInvocations,
+    int StartedAttempts,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt,
+    string? StopReason);
+
+public enum CreativeExecutionState
+{
+    Ready,
+    Running,
+    Suspended,
+    AwaitingReview,
+    Accepted,
+    Completed,
+    NeedsIntervention
+}
 public sealed record GenerationRunBudget(
     int Version,
     int MaxModelCalls,

@@ -6,7 +6,7 @@ Language: **English** | [Français](functional-guide.fr.md)
 
 MAI Comic Studio is a training application for discovering Azure services and MAI models through comic and illustrated-book creation. It is not a production publishing tool. Use synthetic, non-sensitive stories and reference images you are authorized to process. Read the [responsible AI FAQ](responsible-ai.md) before a workshop.
 
-The interface currently uses French labels. This guide uses English descriptions of the implemented actions.
+Most interface labels are currently French; the harness execution disclosure uses English. This guide uses English descriptions of the implemented actions.
 
 ## Navigate the workshop
 
@@ -52,6 +52,22 @@ Save the script in **Story** and reopen the project to pick up the latest saved 
 
 Older prompt-only boards open as before. If the project has no saved script, open one of its boards and choose **Story → Adapt this board** (`Adapter cette planche`). Adaptation copies saved prompts into the separate visual note fields and carries over available character IDs. It leaves missing positions, story facts, and dialogue unspecified; it does not modify the board. `/boards/new` remains available for free-form prompt-only generation.
 
+### Request script proposals
+
+In the script editor, enter the idea, format/length, audience, tone, and reading direction, then select any project characters to include. **Propose a script** (`Proposer un scénario`) requests one structured proposal with a story promise, ending, scenes, panels, and dialogue. **Request two variants** (`Demander deux variantes`) explicitly requests two alternatives to the first proposal. This uses the text model, not image generation or the older prompt-only scaffold.
+
+Inspect the proposal before choosing **Replace the draft with this proposal**. That action replaces only the displayed draft; save explicitly to replace the saved script. No proposal silently overwrites your work, submits a board, or updates storyboard prompts. Invalid output gets at most one format-repair request; a refusal or persistent failure leaves the existing draft available. A stale revision requires reloading. These foreground calls are outside the comic board run budget and execution ledger; they are not evidence of calibrated story quality.
+
+See [script creator and reviewer](comic-script-creator.md) for request contracts, preview lifetime, and the separate offline reviewer-evaluation procedure.
+
+### Request optional editorial advice
+
+Save your script, then open **Optional editorial review** (`Relecture éditoriale facultative`) and choose **Ask AI for advice** (`Demander l’avis de l’IA`). You may supply up to 800 characters describing intentional creative choices. Review is an explicit, foreground text-model call on the saved revision in separate context, not an automatic illustration gate or an image inspection.
+
+Up to eight located findings can address redundant panels, scenes without change, skipped action, premature reveals, explanatory dialogue, or ambiguous reading order. Each gives a rationale, optional local edit, severity, and indicative confidence. Confidence is an uncalibrated model judgment, not a measured probability. Intentional silence, repetition, ambiguity, flashbacks, and delayed information are not automatically defects; unspecified fields are unknown.
+
+Accepting or rejecting advice records your decision without applying edits, approving the story, or generating images. Make any desired changes yourself and save. No findings does not certify quality; an unavailable/failed review is not an empty successful review. You can continue without advice. A saved review is reused for the same script revision and exception notes; changed notes or stale script/review revisions can return a conflict. The project keeps at most 20 reviews; reaching that limit does not block editing or generation. This advisory history is separate from the harness's explicit panel-candidate selection and is outside the board budget/ledger. No automatic correction or autonomous quality approval is implemented.
+
 ### Layouts and limits
 
 | Layout | Panels | Arrangement |
@@ -73,9 +89,9 @@ flowchart TD
     Validate -->|No| Correct[Show error and correct inputs]
     Correct --> Edit
     Validate -->|Yes| Queue[Save Pending board and enqueue work]
-    Queue --> Worker[Background job starts Processing]
+    Queue --> Worker[Budgeted background job starts Processing]
     Worker --> Prepare[Prepare effective prompts and character references]
-    Prepare --> Panel[Generate independent panels within the concurrency limit]
+    Prepare --> Panel[Generate panels within run and operation budgets and concurrency limit]
     Panel --> Result{Panel outcome}
     Result -->|Generated| Save[Save PNG and panel status]
     Result -->|Transient provider failure| Retry{Image retries remaining?}
@@ -95,16 +111,16 @@ flowchart TD
     Worker -->|Uncaught job or persistence failure| Failed[Save board failure and allow queue redelivery]
 ```
 
-Processing and output completeness are separate. The existing processing states (`Pending`, `Processing`, `Completed`, `Failed`, `Canceled`) retain their meaning: a board can be `Completed` while individual panels are `Failed`. Those slots contain placeholders; completion does not mean every scene produced an image. An isolated panel failure does not cancel other panels.
+Processing and output completeness are separate. The existing processing states (`Pending`, `Processing`, `Completed`, `Failed`, `Canceled`) retain their meaning: a board can be `Completed` while individual panels are `Failed`. Those slots contain placeholders; completion does not mean every scene produced an image. An isolated panel failure does not cancel other panels. The separate [creative harness](creative-harness.md) records execution limits, candidate review and intervention without changing these processing states.
 
-The saved result diagnosis appears in every board tab and in the board navigator. It shows completed, failed, and total panel counts, with **Complete**, **Partial**, or **No usable image** output. For example, four generated images and two failures in a six-panel board appear as **Partial**, **4 completed / 2 failed / 6 total**, even after processing finishes. A composed PNG with placeholders does not count as successful panel images. Completeness describes artifact availability, not image quality or editorial approval; editorial review is a separate future concept.
+The saved result diagnosis appears in every board tab and in the board navigator. It shows completed, failed, and total panel counts, with **Complete**, **Partial**, or **No usable image** output. For example, four generated images and two failures in a six-panel board appear as **Partial**, **4 completed / 2 failed / 6 total**, even after processing finishes. A composed PNG with placeholders does not count as successful panel images. Completeness describes artifact availability, not image quality or editorial approval. Explicit selection of a panel candidate is tracked separately; whole-story editorial approval is not implemented.
 
 - **Queue waiting:** the API has saved `Pending`; processing has not started.
 - **Provider throttling:** a panel's saved diagnosis indicates the provider request limit, including automatic retry waiting. After retry exhaustion, it suggests trying a new version later.
 - **Technical failure:** a fixed, safe explanation suggests generating a new version.
 - **Content-safety rejection:** the affected panel explicitly asks you to review the scene and references before creating a new version. Safety controls are not bypassed.
 
-Available illustrations remain visible in Scenes, with an individual **Download panel** action, even when other panels or board composition fail. The assembled PNG remains downloadable when available, but may contain placeholders. Failed panels have actionable guidance in the result diagnosis and beside the selected scene. Historical records without a saved issue category use a generic technical-failure explanation rather than exposing old provider details.
+Available illustrations remain visible in Storyboard, with an individual **Download panel** action, even when other panels or board composition fail. The assembled PNG remains downloadable when available, but may contain placeholders. Failed panels have actionable guidance in the result diagnosis and beside the selected scene. Historical records without a saved issue category use a generic technical-failure explanation rather than exposing old provider details.
 
 Board generation continues if the page closes. Reopen the project or generation to retrieve the same durable completeness, counts, and panel diagnoses. Both started and completed progress events only request an API refresh; they cannot change the diagnosis themselves. A notification can arrive before the latest image/status is visible, so the frontend performs bounded refresh retries and explicitly renders each downloaded image. While a board is pending or processing, a five-second status refresh also recovers missed events and detects final composition. Failed artifact downloads do not change saved panel counts or prevent other images from loading; periodic refresh keeps retrying missing downloads. Normal progress does not require a manual refresh.
 
@@ -125,13 +141,23 @@ Legacy saved boards without retained inputs remain readable and downloadable. Cr
 
 Stable attempt IDs and durable checkpoints avoid additional artifacts for committed duplicate work and reuse saved PNGs after interruption. They do **not** guarantee exactly-once provider requests or billing: a timeout after the provider accepted a request but before its image was saved can have an uncertain outcome, and retrying may incur another request.
 
-#### Run limits and stage diagnostics
+### Run limits and stage diagnostics
 
 Automatic comic generation has server-controlled model-call, execution-attempt, per-stage retry, and time limits. The same saved budget covers queue redelivery and later candidate-panel corrections; neither retrying a delivery nor reopening the editor replenishes it. The time limit includes queue/backoff time. When exhausted, the board saves a plain-language stop reason and keeps already-created artwork rather than retrying indefinitely. Create a new board run if more model work is needed. You can still select and compose successfully saved panel versions without spending model-call budget.
 
 Expand **Étapes et limites de génération** in the result diagnostic to see reserved calls, execution attempts, the absolute deadline, and each stage's status and last update. A stage left processing with an old timestamp may indicate interrupted work; its persisted metadata and run/stage/attempt correlation let an operator investigate without reading your story or model prompts. Legacy runs disclose unknown historical consumption.
 
 A reservation may correspond to a failed or uncertain provider request, not an available image. Trace details retain **unknown** provider outcomes and unavailable token usage explicitly. Cost remains unavailable: no configured, versioned pricing source backs a monetary estimate. See [durable comic run budgets](architecture.md#durable-comic-run-budgets) for operator settings, rollout, and accounting limits.
+
+### Inspect creative harness execution
+
+Saved comic boards expose **Creative harness execution** above the result diagnosis. Expand it to see each initial-board, panel-candidate and composition execution, including reserved model calls, started attempts and safe stop guidance. Older boards may have no ledger until new work executes; no historical approval or spending facts are invented.
+
+This additional per-execution ledger does not replace or replenish the shared run budget above; both controls apply. Initial boards permit up to 64 reserved application model calls, targeted candidates 8, and composition 0. Each permits at most 5 started executions across recovery, with a 25-minute deadline per started execution, also bounded by the run's absolute deadline for model work. Counts remain consumed after interruption; they do not represent invoices, token usage, or a project-wide budget. Provider retries reserve another call. Starting a new explicit candidate creates a new bounded execution within the remaining run budget, not a reset of either control.
+
+**Awaiting your selection** means a usable candidate was saved, not that it has replaced the selected image or passed a creative-quality evaluation. Explicit selection records **Explicitly selected** and queues model-free composition. **Needs intervention** asks you to inspect the saved issue and versions, then retry/revise only the affected scene. Persistent failure or exhausted limits cannot silently loop forever. Closing the page does not cancel queued work; worker interruption/deadline recovery retains saved progress.
+
+Snapshot-backed board inputs are bounded: 16,000 characters of shared context, 4,000 per scene/effective prompt, 16 selected identities of up to 2,000 characters each, and 16 distinct references per scene. Oversized new input is rejected rather than truncated. The system does not yet have locked visual-attribute bibles, independent dialogue overlays, an automatic quality gate, an owner stop button, or these execution-ledger limits for book stages. The optional script advice above does not fill those gaps.
 
 ## Export as an EPUB eBook
 
@@ -175,7 +201,7 @@ flowchart TD
     Input[Scene prompt and project context] --> Rewrite{Prompt rewriting enabled?}
     Rewrite -->|Yes| Thinking[MAI-Thinking-1 prepares the effective prompt]
     Rewrite -->|No| Original[Keep the original prompt]
-    Thinking --> Characters[Resolve selected project characters]
+    Thinking --> Characters[Resolve accepted snapshot characters or legacy live metadata]
     Original --> Characters
     Characters --> References{Reference images available?}
     References -->|Yes| Sheet[Build a reference sheet and identity guidance]
@@ -190,7 +216,7 @@ flowchart TD
     Delay --> MAI
     Retry -->|No| Error[Store Failed status and visible error]
     Outcome -->|Permanent failure or content safety rejection| Error
-    Store --> Progress[Notify owner and display this image in Scenes]
+    Store --> Progress[Notify owner and display this image in Storyboard]
     Store --> Board[Crop to the board slot without distortion]
     Error --> Blank[Use a placeholder in the board]
 ```
@@ -251,7 +277,7 @@ flowchart TD
 | Chapter prose/image failure | Retry only the affected stage after reviewing its error. |
 | Another user's project/artifact identifier | It must not grant access; the API resolves records within the authenticated owner's partition. |
 
-There is no PDF export, collaborative editing, publication workflow, or production support commitment. The persisted status type includes `Canceled`, but there is no user-facing cancellation endpoint.
+There is no implemented PDF export, collaborative editing, publication workflow, or production support commitment. The persisted status type includes `Canceled`, but there is no user-facing cancellation endpoint.
 
 For operational diagnosis, see [deployment](deployment.md). For storage, queues, endpoints, and trust boundaries, see [architecture](architecture.md).
 

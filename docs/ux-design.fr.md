@@ -1,0 +1,96 @@
+# Refonte UX
+
+Langue : [English](ux-design.md) | **Français**
+
+## Périmètre et aperçu
+
+### Palette approuvée
+
+La palette approuvée est appliquée à la maquette et au frontend Blazor en réutilisant les fonds BD clair/sombre existants. La palette claire utilise des boutons principaux bleu pâle, des libellés gris ardoise et des surfaces papier froides. La palette sombre associe boutons principaux bleu électrique, libellés et bordures secondaires violets et surfaces bleu marine. Les fonds des actions principales sont distincts des couleurs de lien et de focus pour préserver un contraste lisible. Les contrôles Radzen partagent les mêmes variables sémantiques de thème.
+
+Ouvrez directement le [prototype HTML interactif anglais](ux-prototype.html) ou sa [version française](ux-prototype.fr.html) dans un navigateur moderne. Les deux propositions intègrent des illustrations SVG originales et des liens relatifs vers les deux images de fond des ressources du projet Web. Conservez l'arborescence du dépôt à l'ouverture ; il n'y a aucune dépendance externe, appel réseau ou authentification. Utilisez `?scoutTheme=light` ou `?scoutTheme=dark` pour choisir le thème initial.
+
+Le prototype couvre la bibliothèque de projets, la création guidée, l'édition de scènes BD, les personnages et références du projet, l'aperçu des planches avec génération simulée et un espace livre illustré distinct. Il ne remplace pas le frontend Blazor de production. Les modifications restent en mémoire et disparaissent au rechargement. Le choix d'une référence ne conserve que son nom de fichier ; il ne lit ni ne téléverse le fichier.
+
+## État de l'implémentation
+
+Le frontend Blazor implémente désormais l'atelier et la bibliothèque adaptatifs, la création en trois étapes, l'éditeur BD centré sur une scène, la gestion des personnages, l'éditeur de livre centré sur un chapitre, l'aide et le changement de thème. Les routes API, l'historique des planches, les références privées, l'export PNG et les opérations de génération existants sont préservés. Le prototype reste une simulation autonome, pas un client de production.
+
+Les brouillons ne sont pas sauvegardés automatiquement. Des gardes de navigation protègent les modifications non enregistrées et les libellés de sauvegarde/génération reflètent la réussite des opérations API. L'éditeur de livre conserve les actions texte/image distinctes par chapitre, la génération des contenus manquants, la régénération du plan et les erreurs explicites. Voir [l'architecture frontend](architecture.fr.md#atelier-frontend) pour les routes et frontières de persistance.
+
+L'espace BD conserve ses trois boutons d'étape sur une ligne au-delà de 650 px et les empile sur petit écran. Dans **Scenes**, les sélecteurs numérotés et l'aperçu compact de disposition choisissent la case active ; son image générée apparaît sur toute la largeur de l'éditeur, au-dessus de sa description, et s'ouvre dans la visionneuse plein écran. Les images absentes conservent un état explicite d'attente, de génération ou d'erreur. Les images réussies restent accessibles après un échec partiel. **The board** affiche seulement la planche assemblée, ou un message d'attente/d'indisponibilité avec un retour aux scènes ; les images individuelles n'y sont pas répétées.
+
+Les scènes et leurs vignettes de disposition s'actualisent après chaque téléchargement d'image, avant la composition finale et sans déplacer la sélection active. Les callbacks SignalR de fin déclenchent explicitement le rendu ; pendant la génération, une actualisation de l'état persistant toutes les cinq secondes complète le push et récupère la planche finale. L'utilisateur ne devrait pas avoir à cliquer sur une scène ou à actualiser manuellement pour voir une image terminée.
+
+La validation comprend la compilation Web, la syntaxe du script de thème et des scénarios navigateur avec authentification/réponses API simulées : création, persistance des personnages, gardes de navigation, échecs partiels de planche et reprise manuelle, édition de livre/échecs de sauvegarde, actions des chapitres, validation des entiers et petits écrans. Les régressions automatisées de rendu Razor vérifient aussi l'apparition d'une image alors que sa planche est `Processing` et qu'un autre téléchargement reste en attente. Entra réel, reconnexion SignalR et génération Azure exigent encore des contrôles d'intégration par environnement ; aucun audit complet d'utilisabilité ou d'accessibilité n'est revendiqué.
+
+## Constats avant la refonte
+
+| Surface existante | Observation | Besoin utilisateur | Traitement proposé |
+| --- | --- | --- | --- |
+| `MainLayout.razor` | L'entrée principale est « New board » ; la navigation projet est séparée et l'en-tête souligne la connectivité technique. | Comprendre où démarrer et reprendre son travail. | Faire de l'atelier personnel l'entrée ; mettre les histoires et une seule action de création au premier plan. Retirer les diagnostics techniques de l'en-tête principal. |
+| `Projects.razor` | Les projets Comic et Book ont des vignettes génériques ; la création expose immédiatement type et métadonnées. | Reconnaître visuellement une histoire et comprendre les formats. | Cartes illustrées, formats explicites, recherche par titre et filtres par type. Décrire le résultat avant les métadonnées. |
+| `Home.razor` | Ébauche narrative, métadonnées, disposition, consignes, références et génération partagent une longue colonne. L'aperçu offre déjà une seconde colonne utile. | Obtenir un premier résultat sans formulaire intimidant. | Idée → univers → vérification. Puis éditer une scène sélectionnée à côté de la planche. Conserver l'édition manuelle complète ; replier les paramètres avancés du modèle. |
+| Édition de cases BD | Réorganisation et attribution de personnages existent, mais les consignes dominent. | Relier la description à sa position visuelle. | Sélecteurs de scènes numérotés, cellules cliquables, ordre précédent/suivant et personnages explicites. |
+| Références de personnages | Les références sont partagées par projet, mais l'UI limite les ajouts à la création initiale. | Établir des personnages reconnaissables sans perdre le contexte. | Onglet de personnages du projet. Les ajouts sur des projets existants nécessitent une implémentation Blazor distincte. |
+| Génération et export | Progression par case, erreurs, consignes finales et téléchargement PNG existent. | Savoir ce qui se passe, ce qui a échoué et quoi faire ensuite. | Progression persistante près de l'action principale ; cases réussies visibles après un échec partiel ; régénération complète correctement libellée. Préserver l'inspection technique des consignes en production. |
+| `Book.razor` | Chaque chapitre expose résumé, continuité, prose, consigne et actions sur une longue page. | Naviguer dans le plan, se concentrer sur un chapitre et distinguer texte/image. | Navigateur de chapitres et éditeur actif unique. Actions et états d'écriture/illustration distincts. Replier la continuité. |
+| Authentification / page introuvable | Authentification déléguée à `RemoteAuthenticatorView` ; aide minimale en cas de page absente. | Se réorienter sans se perdre. | Conserver Entra. Ajouter plus tard un accueil déconnecté cohérent et un retour à l'atelier ; ce ne sont pas des fonctionnalités d'authentification simulées. |
+
+Ce sont des observations du code, pas des résultats d'entretiens, de mesures analytiques ou d'étude d'utilisabilité réelle.
+
+## Principes de conception
+
+- **L'histoire d'abord :** privilégier le langage créatif simple au vocabulaire d'implémentation comme scaffolding.
+- **Une prochaine action :** guider la création initiale, puis permettre aux utilisateurs expérimentés d'ajuster chaque scène.
+- **Rendre l'artefact tangible :** illustrations éditoriales originales, fonds BD, pages numérotées, accents bleus adaptés au thème et espace généreux. Les accents violets relient l'interface sombre à son décor.
+- **Dévoilement progressif :** montrer d'abord les décisions créatives, puis les consignes et contrôles techniques à la demande.
+- **Formats distincts, cadre commun :** une BD contient des planches et cases ; un livre contient un plan, des chapitres, de la prose et une illustration par chapitre.
+- **La confiance plutôt que la magie :** distinguer simulation, état sauvegardé, génération, échec partiel et export. Ne jamais suggérer la réussite d'une action non implémentée.
+- **Accessibilité par défaut :** boutons/dialogues natifs, focus visible, fermeture par Échap, champs libellés, retours dynamiques, états textuels, mouvement réduit et navigation adaptative. Un audit complet reste nécessaire.
+
+## Parcours à essayer dans le prototype
+
+1. Filtrez les cartes, recherchez un titre et réinitialisez une recherche vide.
+2. Créez une histoire ; soumettez une idée vide pour voir la validation, choisissez une inspiration, un format et un style, puis vérifiez.
+3. Dans une BD, sélectionnez une cellule d'aperçu, modifiez sa description, réorganisez-la et attribuez des personnages.
+4. Ajoutez un personnage et choisissez une référence PNG/JPEG locale. Seul le nom du fichier est conservé.
+5. Simulez la génération d'une planche. Retournez à la bibliothèque et rouvrez le projet pendant le traitement.
+6. Activez le scénario d'incident de la case 2, générez, examinez le résultat partiel puis relancez sans incident.
+7. Exportez un exemple terminé. Le SVG téléchargé contient la disposition choisie et un libellé explicite de démonstration. L'export PNG de production reste inchangé.
+8. Ouvrez le livre, choisissez un chapitre, modifiez son résumé, générez une prose d'exemple et affichez séparément l'illustration d'exemple.
+9. Basculez entre thèmes clair et sombre ; essayez un petit écran/mobile et une navigation au clavier.
+
+## Correspondance d'implémentation Blazor et Radzen
+
+| Responsabilité UI | Composants suggérés | Notes d'intégration |
+| --- | --- | --- |
+| Cadre partagé | `RadzenLayout`, `RadzenSidebar`, `RadzenPanelMenu`, `RadzenButton` | Remplacer ensemble cadre et navigation ; conserver les frontières d'autorisation et Entra/MSAL. |
+| Bibliothèque | `RadzenCard`, `RadzenTextBox`, boutons de filtre, CSS Grid | Conserver les routes par type. Réutiliser les listes propres au propriétaire ; une vraie vignette peut exiger une réponse API supplémentaire revue séparément. |
+| Création guidée | `RadzenDialog`, `RadzenSteps`, `RadzenTemplateForm`, validateurs | BD : réutiliser l'ébauche et son brouillon modifiable. Livre : créer le projet puis demander le plan asynchrone. Préserver les brouillons entre étapes et en cas d'échec API. |
+| Espace scène | `RadzenTabs`, `RadzenTextArea`, `RadzenDropDown` multiple | Lier aux brouillons et opérations de réorganisation existants. L'aperçu suit la définition d'emplacements sélectionnée, pas un modèle de disposition indépendant. |
+| Choix de disposition | `BoardTemplateDefinitions` existant | Standard : 6 cases ; Storyline : 3 ; Dynamic1 et Dynamic2 : 5, avec la case pleine largeur au milieu ou en première ligne. Le prototype respecte ces nombres et placements. |
+| Personnages | `RadzenCard`, `RadzenTextBox`, parcours `InputFile` existant | Réutiliser les endpoints authentifiés de personnages/références. Préserver l'isolation propriétaire et les artefacts privés. |
+| Progression et erreurs | `RadzenProgressBar`, `RadzenAlert`, `NotificationService` | Réutiliser SignalR et l'état persistant des planches. Préserver les reprises d'actualisation bornées, les échecs de sécurité par case, l'inspection des consignes effectives et le streaming PNG. Ne pas déduire une durée fiable du minuteur du prototype. |
+| Espace livre | Navigation des chapitres, `RadzenTextArea`, `RadzenAccordion`, boutons distincts | Préserver interrogation du plan, sauvegarde explicite, avertissements de régénération, erreurs prose/image indépendantes et coordination du contenu restant. Ne pas promettre des chapitres en arrière-plan : ils sont coordonnés par l'API, contrairement aux jobs persistants de plans/planches. |
+
+Réutilisez le paquet Radzen installé ; cette proposition n'ajoute pas de dépendance. Les contrôles HTML natifs de la maquette illustrent les interactions, pas une obligation de remplacer Radzen.
+
+## Limites volontaires du prototype
+
+- Scènes, plans, prose et illustrations sont des exemples locaux fixes ; ils n'interprètent pas l'idée saisie.
+- Une seule planche active est simulée par BD. En créer une autre exige une confirmation de remplacement. La production doit conserver toutes les routes et l'historique existants.
+- Les exemples de style sont illustratifs, pas des sorties garanties du modèle.
+- L'incident BD est synthétique. La reprise régénère toute la planche, pas une seule case ; la reprise par case demanderait un travail backend distinct.
+- Le prototype livre omet la régénération du plan, l'ensemble des états d'erreur indépendants et la génération des chapitres restants. Ces capacités existantes ne doivent pas disparaître dans la refonte.
+- La mémoire de session n'est pas une sauvegarde automatique. La production doit afficher l'état réel enregistré/non enregistré et protéger les modifications ; elle ne doit pas afficher un badge de sauvegarde avant la réussite de la persistance.
+- Aucun tarif, délai garanti de génération, partage public, édition collaborative, export PDF ou autre format de production n'est introduit.
+
+## Ordre de livraison et critères suggérés
+
+1. Introduire cadre, bibliothèque, cartes adaptatives et états vide/chargement/erreur accessibles sans changer les contrats API.
+2. Ajouter création guidée et édition contextuelle ; préserver modèles actuels, saisie manuelle, option de reformulation, associations aux projets et téléversement des références.
+3. Ajouter le navigateur de chapitres en préservant chaque opération livre et chaque reprise existante.
+4. Valider clavier et lecteur d'écran, petits écrans, véritables échecs de génération, reconnexions, échecs de sauvegarde et réouverture des jobs persistants.
+
+Mesurez la réussite auprès d'utilisateurs nouveaux et habituels représentatifs : distinguent-ils BD et livres, atteignent-ils un storyboard modifiable sans aide, retrouvent-ils une histoire et récupèrent-ils après un échec d'image ? Relevez taux de réussite, durée des tâches et points de confusion avant de fixer des objectifs d'amélioration. Aucune amélioration mesurée d'utilisabilité n'est revendiquée par cette maquette.

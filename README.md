@@ -1,6 +1,6 @@
 # MAI Comic Studio
 
-An educational application for discovering Azure services, Microsoft Foundry, and MAI text and image models by creating comic boards and illustrated books.
+An educational creative AI application and harness foundation built with Azure services, Microsoft Foundry, and MAI text and image models for comic boards and illustrated books.
 
 [![.NET 10](https://img.shields.io/badge/.NET-10-512BD4)](https://dotnet.microsoft.com/)
 [![Azure Developer CLI](https://img.shields.io/badge/Azure%20Developer%20CLI-azd-0078D4)](https://learn.microsoft.com/azure/developer/azure-developer-cli/)
@@ -20,6 +20,8 @@ An educational application for discovering Azure services, Microsoft Foundry, an
 MAI Comic Studio turns a story idea into editable comic scenes or a chapter plan. Users sign in with Microsoft Entra ID, refine their content, generate images, and reopen saved projects in a Blazor WebAssembly workshop.
 
 The application uses `MAI-Thinking-1` for story scaffolding, prompt rewriting, book planning, and prose, and `MAI-Image-2.5-Pro` for illustrations. Cosmos DB stores owner-scoped metadata; private Blob Storage holds reference images and generated PNGs.
+
+The comic harness surrounds those calls with frozen versioned inputs, bounded task context, persisted execution/call limits, recovery checkpoints, and explicit selection of new panel versions. Agents produce content; deterministic application code controls execution and acceptance. Read [how the harness is constructed](docs/creative-harness.md) and the [engineering rationale](docs/harness-design-rationale.md) for a grounded explanation of why this goes beyond LLM calls, including implemented-versus-future capabilities.
 
 ### Solution architecture
 
@@ -48,6 +50,7 @@ Board generation and book planning run in separate queue-driven Container Apps J
 - **Asynchronous boards:** generate panels in a background job, see each scene and thumbnail as its image arrives, inspect effective prompts, and download panels and composed boards. Owner-targeted SignalR updates are backed by active-generation status polling.
 - **Illustrated books:** generate an editable plan of 1 to 30 chapters, write prose with prior-chapter context, and generate one illustration per chapter.
 - **Selective retries:** retry book stages independently and preserve saved work; board workers reuse available completed panels on queue redelivery.
+- **Creative harness controls:** inspect comic execution states, cumulative invocation reservations and recovery limits; generate one panel candidate without replacing selected artwork, then explicitly select it for model-free recomposition. Per-execution controls operate inside the existing run-wide budgets; neither is a monetary or per-user budget.
 - **Azure integration:** explore managed identities, RBAC, private endpoints, Service Bus, Dapr, SignalR, telemetry, and Bicep.
 
 </details>
@@ -118,9 +121,13 @@ These are educational scenarios, not claims of business suitability or productio
 
 [Architecture](docs/architecture.md): components, Azure topology, sequence diagrams, data ownership, queue contracts, API surfaces, configuration, and development checks.
 
+[Creative harness](docs/creative-harness.md): construction steps, control contracts, context/memory boundaries, role catalog, recovery guarantees, limits, and progressive roadmap. [Harness design rationale](docs/harness-design-rationale.md): engineering decisions and trade-offs grounded in the delivered code, without invented production or quality claims.
+
 [Deployment](docs/deployment.md): the supported `azd` lifecycle. [Documentation index](docs/README.md): all guides, including the UX design proposal.
 
 [Developing with GitHub Copilot agents](docs/agent-development.md): specialist roles, task scoping, skills, and credential-free pull-request validation.
+
+Published documentation is available in [English](docs/README.md) and [French](docs/README.fr.md). Project issues, code/comments, commits, agent guidance, and engineering coordination use English; contributors update both documentation languages together.
 
 #### Security guidelines
 

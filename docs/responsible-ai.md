@@ -1,5 +1,7 @@
 # Responsible AI and transparency FAQ
 
+Language: **English** | [Français](responsible-ai.fr.md)
+
 ## What is the intended use?
 
 This repository exists solely for training, experimentation, and discovery of Azure services, Microsoft Foundry, and MAI models. Comic boards and illustrated books provide a practical learning scenario, not a production publishing service or a commercial product.

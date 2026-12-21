@@ -147,7 +147,7 @@ try
     {
         await using var sender = serviceBusClient.CreateSender(jobsQueueName);
         await OperationTelemetry.TrackAsync(logger, "SchedulePanelWakeup", "Schedule", "Queue",
-            () => PanelCommandWakeup.ScheduleAsync(sender, queueMessage, request.CommandId!,
+            () => PanelCommandWakeup.ScheduleAsync(sender, queueMessage, request.CommandId ?? request.BoardId,
                 exception.RetryAt, processingCancellation.Token), processingCancellation.Token);
         wakeupScheduled = true;
         // Complete below only after scheduling succeeds. Scheduling failures take the normal

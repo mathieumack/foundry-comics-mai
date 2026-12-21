@@ -67,9 +67,14 @@ public sealed class PanelAttemptWorkerTests
         Assert.Equal(2, h.Saved.Budget!.ReservedModelCalls);
         Assert.Equal("call-limit", h.Saved.Budget.StopReason);
         Assert.Equal(GenerationStatus.Failed, h.Saved.Status);
+        var execution = Assert.Single(h.Saved.Executions);
+        Assert.Equal(2, execution.ReservedInvocations);
+        Assert.Equal(CreativeExecutionState.NeedsIntervention, execution.State);
+        Assert.Equal("run-call-limit", execution.StopReason);
         await h.RunAsync();
         Assert.Equal(2, calls);
         Assert.Equal(2, h.Saved.Budget.ReservedModelCalls);
+        Assert.Equal(2, Assert.Single(h.Saved.Executions).ReservedInvocations);
     }
 
     [Theory]
@@ -95,6 +100,10 @@ public sealed class PanelAttemptWorkerTests
         Assert.Equal(GenerationRunGuard.DescribeStop(reason), h.Saved.Error);
         Assert.Equal(PanelGenerationStatus.Failed, h.Candidate.Status);
         Assert.Equal(projection, h.Projection());
+        var execution = Assert.Single(h.Saved.Executions);
+        Assert.Equal(CreativeExecutionState.NeedsIntervention, execution.State);
+        Assert.Equal($"run-{reason}", execution.StopReason);
+        Assert.Equal(0, execution.ReservedInvocations);
         var saved = Serialize(h.Saved.Budget);
         await h.RunAsync();
         Assert.Equal(saved, Serialize(h.Saved.Budget));
@@ -120,6 +129,9 @@ public sealed class PanelAttemptWorkerTests
         Assert.Equal("deadline", h.Saved.Budget.StopReason);
         Assert.Equal(GenerationStatus.Failed, h.Saved.Status);
         Assert.Null(h.Saved.PendingCommandId);
+        Assert.Equal(CreativeExecutionState.NeedsIntervention, Assert.Single(h.Saved.Executions).State);
+        Assert.Equal("run-deadline", Assert.Single(h.Saved.Executions).StopReason);
+        Assert.Equal(1, Assert.Single(h.Saved.Executions).ReservedInvocations);
         var trace = Assert.Single(h.Candidate.Traces);
         Assert.Equal("unknown", trace.ProviderOutcome);
         Assert.Equal("deadline", trace.StopReason);
@@ -147,6 +159,70 @@ public sealed class PanelAttemptWorkerTests
         Assert.Equal(1, h.Saved.Budget.ReservedModelCalls);
         Assert.Equal(GenerationStatus.Completed, h.Saved.Status);
         Assert.Equal(h.CommandPath("board"), h.Saved.BoardBlobName);
+        Assert.Equal(CreativeExecutionState.Accepted, h.Saved.Executions[0].State);
+        Assert.Equal(1, h.Saved.Executions[0].ReservedInvocations);
+        Assert.Equal(CreativeExecutionState.Completed, h.Saved.Executions[1].State);
+        Assert.Equal(0, h.Saved.Executions[1].ReservedInvocations);
+        Assert.Equal(1, h.Saved.Budget.ReservedAttempts);
+    }
+
+    [Fact]
+    public async Task LegacyBudget_ImportsHistoryOnceWithoutDuplicatingSelectedVersionTraces()
+    {
+        var h = new Harness();
+        h.Saved.Panels[2].Traces.Add(new() { Operation = "panel-image", Status = "completed" });
+        h.Attempt();
+        h.Saved.Panels[2].Versions.Add(new()
+        {
+            Id = Guid.NewGuid().ToString("D"), Prompt = "Historical unselected scene",
+            Status = PanelGenerationStatus.Failed,
+            Traces = [new() { Operation = "panel-image", Status = "failed" }]
+        });
+        h.Saved.Attempts.Add(new() { Id = Guid.NewGuid().ToString("D"), Status = "failed" });
+
+        await h.RunAsync();
+
+        Assert.False(h.Saved.Budget!.HistoricalConsumptionKnown);
+        Assert.Equal(3, h.Saved.Budget.ReservedModelCalls);
+        Assert.Equal(2, h.Saved.Budget.ReservedAttempts);
+        Assert.Equal(1, Assert.Single(h.Saved.Executions).ReservedInvocations);
+        var savedBudget = Serialize(h.Saved.Budget);
+        await h.RunAsync();
+        Assert.Equal(savedBudget, Serialize(h.Saved.Budget));
+        Assert.Equal(1, h.Provider.ImageCalls);
+    }
+
+    [Fact]
+    public async Task LegacyHarnessWithUnknownConsumption_RecoversArtifactWithoutResettingEitherLedger()
+    {
+        var h = new Harness();
+        h.Attempt();
+        var execution = Assert.Single(h.Saved.Executions);
+        execution.State = CreativeExecutionState.Suspended;
+        execution.StartedAttempts = 1;
+        execution.ReservedInvocations = 3; // Includes calls whose outcome was never checkpointed.
+        h.Saved.Attempts.Add(new() { Id = Guid.NewGuid().ToString("D"), ExecutionId = execution.Id, Status = "canceled" });
+        h.Candidate.Traces.Add(new() { Operation = "panel-image", Status = "canceled", ProviderOutcome = "unknown" });
+        h.FailSave = document => document.PendingCommandId is null;
+
+        await Assert.ThrowsAsync<Worker.PanelCommandCheckpointException>(() => h.RunAsync());
+
+        Assert.False(h.Saved.Budget!.HistoricalConsumptionKnown);
+        Assert.Equal(4, h.Saved.Budget.ReservedModelCalls);
+        Assert.Equal(4, Assert.Single(h.Saved.Executions).ReservedInvocations);
+        var deadline = h.Saved.Budget.Deadline;
+        h.FailSave = null;
+        h.ExpireClaim();
+        await h.RunAsync();
+
+        Assert.Equal(1, h.Provider.ImageCalls);
+        Assert.Equal(4, h.Saved.Budget.ReservedModelCalls);
+        Assert.Equal(3, h.Saved.Budget.ReservedAttempts);
+        Assert.Equal(deadline, h.Saved.Budget.Deadline);
+        execution = Assert.Single(h.Saved.Executions);
+        Assert.Equal(4, execution.ReservedInvocations);
+        Assert.Equal(3, execution.StartedAttempts);
+        Assert.Equal(CreativeExecutionState.AwaitingReview, execution.State);
     }
 
     [Fact]
@@ -176,6 +252,12 @@ public sealed class PanelAttemptWorkerTests
         Assert.EndsWith($":{h.Message.CommandId}:completed", Assert.Single(h.Completed.Messages).MessageId);
         Assert.Equal("image/png", h.Blobs.LastUpload!.HttpHeaders.ContentType);
         Assert.Equal(ETag.All, h.Blobs.LastUpload.Conditions.IfNoneMatch);
+        var execution = Assert.Single(h.Saved.Executions);
+        Assert.Equal(CreativeExecutionState.AwaitingReview, execution.State);
+        Assert.Equal(1, execution.ReservedInvocations);
+        Assert.Equal(execution.Id, h.Saved.Attempts[0].ExecutionId);
+        Assert.Contains(h.Checkpoints, item => item.Executions.Single().ReservedInvocations == 1 &&
+                                              h.CandidateIn(item).Traces.Single().CompletedAt is null);
     }
 
     [Fact]
@@ -187,6 +269,7 @@ public sealed class PanelAttemptWorkerTests
         var originalBoard = h.Saved.BoardBlobName;
         Assert.Equal(PanelVersionCommands.OriginalVersionId, h.Saved.Panels[2].SelectedVersionId);
         h.Select();
+        Assert.Equal(CreativeExecutionState.Accepted, h.Saved.Executions[0].State);
         var expected = h.Projection(includeBoard: false);
         await h.RunAsync();
 
@@ -197,6 +280,150 @@ public sealed class PanelAttemptWorkerTests
         Assert.Equal(h.CommandPath("board"), h.Saved.BoardBlobName);
         Assert.NotEqual(originalBoard, h.Saved.BoardBlobName);
         Assert.True(h.Blobs.Content.ContainsKey(originalBoard!));
+        Assert.Equal(CreativeExecutionState.Completed, h.Saved.Executions[1].State);
+        Assert.Equal(0, h.Saved.Executions[1].ReservedInvocations);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PersistedLimits_StopBeforeProvider_AndPreserveSelectedArtwork(bool invocationLimit)
+    {
+        var h = new Harness();
+        h.Attempt();
+        var execution = Assert.Single(h.Saved.Executions);
+        if (invocationLimit)
+        {
+            execution.MaxInvocations = 1;
+            execution.ReservedInvocations = 1;
+        }
+        else
+            execution.StartedAttempts = execution.MaxAttempts;
+        var projection = h.Projection();
+        await h.RunAsync();
+        Assert.Equal(0, h.Provider.ImageCalls);
+        Assert.Equal(0, h.Provider.RewriteCalls);
+        Assert.Equal(projection, h.Projection());
+        Assert.Equal(PanelGenerationStatus.Failed, h.Candidate.Status);
+        Assert.Equal(CreativeExecutionState.NeedsIntervention, h.Saved.Executions[0].State);
+        Assert.Equal(invocationLimit ? "invocation-limit" : "attempt-limit", h.Saved.Executions[0].StopReason);
+        await h.RunAsync();
+        Assert.Equal(0, h.Provider.ImageCalls);
+    }
+
+    [Fact]
+    public async Task OversizedCandidateContext_FailsBeforeAnyProviderCall()
+    {
+        var h = new Harness();
+        h.Attempt();
+        h.Candidate.Prompt = new string('p', BoardContextBuilder.MaxPromptCharacters + 1);
+        await h.RunAsync();
+        Assert.Equal(0, h.Provider.ImageCalls);
+        Assert.Equal(0, h.Provider.RewriteCalls);
+        Assert.Equal(CreativeExecutionState.NeedsIntervention, Assert.Single(h.Saved.Executions).State);
+        Assert.Equal(PanelGenerationStatus.Failed, h.Candidate.Status);
+    }
+
+    [Fact]
+    public async Task InitialBoardActiveClaim_DefersDuplicateWithoutInvokingProvider()
+    {
+        var h = new Harness();
+        h.Saved.Status = GenerationStatus.Pending;
+        h.Message = new()
+        {
+            SchemaVersion = 3, BoardId = h.Saved.Id, RunId = h.Saved.Id,
+            OwnerId = h.Saved.OwnerId, ProjectId = h.Saved.ProjectId
+        };
+        PanelVersionCommands.Claim(h.Saved, h.Clock.GetUtcNow());
+        await Assert.ThrowsAsync<Worker.PanelCommandBusyException>(() => h.RunAsync());
+        Assert.Equal(0, h.Provider.ImageCalls);
+        Assert.Empty(h.Checkpoints);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InitialBoardLimits_SurviveRecovery_AndStopExtraProviderCalls(bool invocationLimit)
+    {
+        var h = new Harness();
+        h.Saved.Status = GenerationStatus.Pending;
+        h.Saved.Panels[2].Status = PanelGenerationStatus.Pending;
+        h.Message = new()
+        {
+            SchemaVersion = 3, BoardId = h.Saved.Id, RunId = h.Saved.Id,
+            OwnerId = h.Saved.OwnerId, ProjectId = h.Saved.ProjectId
+        };
+        var execution = CreativeExecutionControl.GetOrCreate(h.Saved, h.Saved.Id, "board", h.Clock.GetUtcNow());
+        execution.State = CreativeExecutionState.Suspended;
+        if (invocationLimit)
+        {
+            execution.MaxInvocations = 1;
+            execution.ReservedInvocations = 1;
+        }
+        else
+            execution.StartedAttempts = execution.MaxAttempts;
+        var siblings = Serialize(h.Saved.Panels.Where(panel => panel.Number != 3));
+        await h.RunAsync();
+        Assert.Equal(0, h.Provider.ImageCalls);
+        Assert.Equal(0, h.Provider.RewriteCalls);
+        Assert.Equal(siblings, Serialize(h.Saved.Panels.Where(panel => panel.Number != 3)));
+        Assert.Equal(CreativeExecutionState.NeedsIntervention, Assert.Single(h.Saved.Executions).State);
+        Assert.Null(h.Saved.CommandExecutionId);
+        await h.RunAsync();
+        Assert.Equal(0, h.Provider.ImageCalls);
+        Assert.Equal(0, h.Provider.RewriteCalls);
+    }
+
+    [Fact]
+    public async Task InitialBoardUnconfirmedCompletion_DoesNotPersistAnInventedFailureOrClosedLedger()
+    {
+        var h = new Harness();
+        h.Saved.Status = GenerationStatus.Pending;
+        h.Message = new()
+        {
+            SchemaVersion = 3, BoardId = h.Saved.Id, RunId = h.Saved.Id,
+            OwnerId = h.Saved.OwnerId, ProjectId = h.Saved.ProjectId
+        };
+        var board = h.Saved.BoardBlobName;
+        h.FailSave = document => document.Status == GenerationStatus.Completed;
+        await Assert.ThrowsAsync<Worker.BoardExecutionCheckpointException>(() => h.RunAsync());
+        Assert.Equal(GenerationStatus.Processing, h.Saved.Status);
+        Assert.Equal(CreativeExecutionState.Running, Assert.Single(h.Saved.Executions).State);
+        Assert.NotNull(h.Saved.CommandExecutionId);
+        Assert.Equal(board, h.Saved.BoardBlobName);
+        h.FailSave = null;
+        h.ExpireClaim();
+        await h.RunAsync();
+        Assert.Equal(0, h.Provider.ImageCalls);
+        Assert.Equal(GenerationStatus.Completed, h.Saved.Status);
+        Assert.Equal(CreativeExecutionState.Completed, Assert.Single(h.Saved.Executions).State);
+    }
+
+    [Fact]
+    public async Task InitialBoardDeadline_PersistsSuspendedExecution_AndRetainsCallReservation()
+    {
+        var h = new Harness();
+        h.Saved.Status = GenerationStatus.Pending;
+        h.Saved.Panels[2].Status = PanelGenerationStatus.Pending;
+        h.Message = new()
+        {
+            SchemaVersion = 3, BoardId = h.Saved.Id, RunId = h.Saved.Id,
+            OwnerId = h.Saved.OwnerId, ProjectId = h.Saved.ProjectId
+        };
+        h.Provider.BeforeResponseAsync = token =>
+        {
+            Assert.Equal(1, Assert.Single(h.Saved.Executions).ReservedInvocations);
+            h.Clock.Advance(PanelVersionCommands.ExecutionTimeout);
+            token.ThrowIfCancellationRequested();
+            return Task.CompletedTask;
+        };
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => h.RunAsync());
+        var execution = Assert.Single(h.Saved.Executions);
+        Assert.Equal(CreativeExecutionState.Suspended, execution.State);
+        Assert.Equal("deadline", execution.StopReason);
+        Assert.Equal(1, execution.ReservedInvocations);
+        Assert.Null(h.Saved.CommandExecutionId);
+        Assert.Equal(GenerationStatus.Pending, h.Saved.Status);
     }
 
     [Theory]

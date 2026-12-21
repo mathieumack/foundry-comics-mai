@@ -6,6 +6,7 @@ body:
     attributes:
       value: |
         Select the relevant custom agent when assigning the task. Labels do not route agents automatically.
+        Write the issue and all engineering coordination in English. Published documentation under docs/ must be maintained in both English and French.
         Use synthetic examples only; do not include credentials, private prompts, or tenant-specific configuration.
   - type: textarea
     id: outcome
@@ -43,7 +44,7 @@ body:
     id: documentation
     attributes:
       label: Documentation
-      description: Which canonical guides may change? State why none are needed if applicable.
+      description: Which canonical guides and their French counterparts must change? Update both languages with reciprocal navigation; state why no documentation change is needed if applicable.
     validations:
       required: true
   - type: textarea

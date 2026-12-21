@@ -25,6 +25,29 @@ public sealed class PanelVersionEditorTests
     private static readonly DateTimeOffset Created = DateTimeOffset.Parse("2026-01-01T12:00:00Z");
 
     [Fact]
+    public async Task HarnessSummary_SeparatesReviewAndLimitsFromCompletionAndCost()
+    {
+        var response = Board() with
+        {
+            Executions =
+            [
+                new("candidate", 1, "panel", "board-context/1", CreativeExecutionState.AwaitingReview,
+                    8, 5, 1, 1, Created, Created, null),
+                new("stopped", 1, "panel", "board-context/1", CreativeExecutionState.NeedsIntervention,
+                    8, 5, 8, 2, Created, Created, "invocation-limit")
+            ]
+        };
+        await using var harness = await Harness.OpenAsync(response);
+        var html = await harness.HtmlAsync();
+        Assert.Contains("Creative harness execution", html);
+        Assert.Contains("Awaiting your selection", html);
+        Assert.Contains("Needs intervention", html);
+        Assert.Contains("8 / 8 reserved model calls", html);
+        Assert.Contains("not billed requests or a cost estimate", html);
+        Assert.Contains("will not spend more model calls", html);
+    }
+
+    [Fact]
     public async Task DurableBudgetStop_RendersSafeStageProgressAndUnknownCost()
     {
         var response = Board() with

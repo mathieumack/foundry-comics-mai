@@ -231,6 +231,8 @@ public sealed class GenerationSnapshotTests
         Assert.All(document.Panels[0].Traces, trace => Assert.Equal(document.Attempts[0].Id, trace.AttemptId));
         Assert.All(provider.Requests, request => Assert.Contains("Previously prepared approved prompt", request));
         document.Status = GenerationStatus.Pending;
+        // Simulate recovery of an unfinished execution, not reopening a terminal run.
+        Assert.Single(document.Executions).State = CreativeExecutionState.Suspended;
         blobs.Content.Remove("generations/" + document.Panels[0].ImageBlobName);
         await ProcessAsync(worker, Message(document), document, project);
         Assert.Equal(2, document.Attempts.Count);
@@ -422,7 +424,16 @@ public sealed class GenerationSnapshotTests
         public override Task SendMessageAsync(ServiceBusMessage message, CancellationToken cancellationToken = default)
         {
             BeforeSend?.Invoke(message);
-            if (checkpoints is not null) Assert.NotNull(checkpoints.Saved.Last().InputSnapshot);
+            if (checkpoints is not null)
+            {
+                var accepted = checkpoints.Saved.Last();
+                Assert.NotNull(accepted.InputSnapshot);
+                Assert.NotNull(accepted.Budget);
+                Assert.Equal(0, accepted.Budget.ReservedModelCalls);
+                var execution = Assert.Single(accepted.Executions);
+                Assert.Equal(CreativeExecutionState.Ready, execution.State);
+                Assert.Equal(0, execution.ReservedInvocations);
+            }
             if (Fail) throw new InvalidOperationException("Queue unavailable");
             Messages.Add(message);
             return Task.CompletedTask;

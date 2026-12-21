@@ -12,6 +12,9 @@ public sealed class GenerationRunGuard(
 {
     public SemaphoreSlim Gate { get; } = new(1, 1);
     public Action? Fence { get; set; }
+    // Both ledgers are reserved under the same gate and persisted by the same checkpoint.
+    // A conservative reservation is retained even when provider completion is unknown.
+    public CreativeExecution? Execution { get; set; }
     public GenerationRunBudget Budget => document.Budget
         ?? throw new InvalidOperationException("The run budget has not been initialized.");
 
@@ -55,6 +58,8 @@ public sealed class GenerationRunGuard(
             }
             if (stage.ReservedCalls >= 1 + Math.Min(maxRetries, Budget.MaxRetriesPerStage))
                 Stop("retry-limit");
+            if (Execution is not null)
+                CreativeExecutionControl.ReserveInvocation(Execution, timeProvider.GetUtcNow());
             trace = new AiGenerationTrace
             {
                 Operation = operation,

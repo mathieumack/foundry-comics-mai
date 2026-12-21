@@ -58,6 +58,9 @@ public sealed class PanelVersionCommandsTests
         candidate.Status = PanelGenerationStatus.Completed;
         candidate.ImageBlobName = "new-image.png";
         candidate.Traces.Add(new() { Operation = "panel-image", AttemptId = id.ToString("D") });
+        var execution = Assert.Single(document.Executions);
+        CreativeExecutionControl.Start(execution, Now);
+        CreativeExecutionControl.Finish(execution, CreativeExecutionState.AwaitingReview, Now);
         Assert.Equal("panel-2.png", panel.ImageBlobName);
         Assert.NotSame(originalTrace, panel.Versions[0].Traces[0]);
         document.Status = GenerationStatus.Completed;

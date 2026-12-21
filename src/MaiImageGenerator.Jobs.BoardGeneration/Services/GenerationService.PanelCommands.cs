@@ -29,14 +29,15 @@ public sealed partial class GenerationService
             throw new PanelCommandBusyException(document.CommandLeaseExpiresAt!.Value);
 
         var executionId = PanelVersionCommands.Claim(document, _commandTime.GetUtcNow());
+        var execution = CreativeExecutionControl.GetOrCreate(
+            document, request.CommandId!, request.Operation!, _commandTime.GetUtcNow());
+        guard.Execution = execution;
         guard.Fence = EnsureOwnership;
-        var attempt = new GenerationAttempt { Id = executionId, StartedAt = _commandTime.GetUtcNow() };
+        var attempt = new GenerationAttempt { Id = executionId, ExecutionId = execution.Id, StartedAt = _commandTime.GetUtcNow() };
         document.Attempts.Add(attempt);
         using var executionTimeout = new CancellationTokenSource(PanelVersionCommands.ExecutionTimeout, _commandTime);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, executionTimeout.Token);
         var token = deadline.Token;
-        // Claim and its ETag must be committed before any provider or artifact side effects.
-        await CheckpointAsync(null, token);
         PanelVersion? version = null;
         var operation = new OperationTelemetry(logger, "ProcessPanelCommand", "ExecuteCommand", "Worker");
         try
@@ -44,7 +45,12 @@ public sealed partial class GenerationService
             if (request.Operation == "panel")
                 version = document.Panels.Single(panel => panel.Number == request.PanelNumber)
                     .Versions.Single(item => item.Id == request.CommandId);
+            CreativeExecutionControl.Start(execution, _commandTime.GetUtcNow());
+            // Claim, recovery count and ETag commit together before any side effects.
+            await CheckpointAsync(null, token);
             var snapshot = ValidateCommandSnapshot(document);
+            var taskContext = version is null ? null :
+                BoardContextBuilder.Build(snapshot, request.PanelNumber!.Value, version.Prompt);
             var settings = snapshot.Settings.ToOptions(string.Empty);
             var composer = new ImageComposer(Options.Create(settings));
             if (request.Operation == "compose")
@@ -105,7 +111,7 @@ public sealed partial class GenerationService
                     if (!version.IsRetry)
                     {
                         // A revised prompt is literal, not a request for another rewrite.
-                        version.EffectivePrompt = version.Prompt;
+                        version.EffectivePrompt = taskContext!.Prompt;
                     }
                     else
                     {
@@ -118,7 +124,7 @@ public sealed partial class GenerationService
                                 $"panel-{target.Number}/version-{version.Id}/prompt-rewrite",
                                 "prompt-rewrite", executionId, 0, version.Traces,
                                 (trace, callToken) => client.RewritePromptAsync(
-                                    snapshot.Context, version.Prompt, callToken, trace), token);
+                                    taskContext!.StoryContext, taskContext.Prompt, callToken, trace), token);
                         }
                         else
                             version.EffectivePrompt = version.Prompt;
@@ -130,6 +136,7 @@ public sealed partial class GenerationService
                     request.OwnerId, snapshot, references, composer, project, target, token);
                 var prompt = characters.Length == 0 ? version.EffectivePrompt :
                     $"Use the reference sheet only as identity guidance for {string.Join(", ", characters)}. Preserve their identity and create this new scene: {version.EffectivePrompt}";
+                _ = BoardContextBuilder.Build(snapshot, target.Number, version.EffectivePrompt);
                 var layout = BoardTemplateDefinitions.Resolve(snapshot.Template, document.Panels.Count);
                 var slot = layout.Slots[document.Panels.IndexOf(target)];
                 await NotifyStartedAsync(request, target.Number, token);
@@ -190,6 +197,8 @@ public sealed partial class GenerationService
                 document.Status = GenerationStatus.Pending;
                 document.CommandExecutionId = null;
                 document.CommandLeaseExpiresAt = null;
+                CreativeExecutionControl.Finish(execution, CreativeExecutionState.Suspended,
+                    _commandTime.GetUtcNow(), executionTimeout.IsCancellationRequested ? "deadline" : "canceled");
             }, CancellationToken.None);
             throw;
         }
@@ -206,6 +215,7 @@ public sealed partial class GenerationService
                 }
                 document.Error = request.Operation == "compose" ? "The selected panel versions could not be composed." : null;
                 Finish(request.Operation == "panel" ? GenerationStatus.Completed : GenerationStatus.Failed, "failed");
+                execution.StopReason = exception is CreativeExecutionLimitException limit ? limit.Reason : "generation-failed";
             }, CancellationToken.None);
             await NotifyCompletedAsync(request, request.PanelNumber!.Value, CancellationToken.None);
         }
@@ -250,6 +260,11 @@ public sealed partial class GenerationService
 
         void Finish(GenerationStatus status, string outcome)
         {
+            if (execution.State == CreativeExecutionState.Running)
+                CreativeExecutionControl.Finish(execution,
+                    outcome != "completed" ? CreativeExecutionState.NeedsIntervention :
+                    request.Operation == "panel" ? CreativeExecutionState.AwaitingReview : CreativeExecutionState.Completed,
+                    _commandTime.GetUtcNow());
             document.Status = status;
             document.PendingCommandId = null;
             document.PendingCommandKind = null;

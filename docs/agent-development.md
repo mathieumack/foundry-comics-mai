@@ -1,6 +1,10 @@
 # Development with GitHub Copilot agents
 
+Language: **English** | [Français](agent-development.fr.md)
+
 This repository keeps agent guidance in source control so GitHub coding sessions do not depend on a contributor's VS Code plugins, personal skills, or local Azure configuration. Copilot development agents are separate from the application's Microsoft Agent Framework runtime.
+
+The application's [creative-role catalog](creative-harness.md#creative-role-catalog-reality-before-labels) maps Story Architect, Script Writer, Storyboard Director, Visual Director, Image Generator and Quality Evaluator responsibilities to actual code and explicit gaps. Those are not six additional Copilot profiles or six already-deployed autonomous agents. Read the [harness construction guide](creative-harness.md) before extending runtime control; a prompt file alone is not an implemented agent.
 
 ## Configuration map
 
@@ -16,6 +20,12 @@ This repository keeps agent guidance in source control so GitHub coding sessions
 
 Keep mandatory rules in instructions, procedures in skills, and role boundaries in agent profiles. Avoid copying architecture prose into each profile.
 
+## Language policy
+
+Use English for project governance and engineering coordination: issue/PR titles and bodies, code and comments, commit messages, agent descriptions/instructions, and contribution guidance. Published documentation under `docs/` is the bilingual exception: preserve each English path and maintain an adjacent `.fr.md` or `.fr.html` page with equivalent French content and reciprocal language navigation. Update both versions together, including warnings, examples, technical limits and translated heading links; share binary/diagram assets rather than copying them unnecessarily. The French version of this guide explains the English contribution policy without changing it.
+
+Use the coding-task template's English fields and identify both documentation counterparts in the task. Do not rewrite historical issues or commits solely to enforce this policy.
+
 ## Choosing an agent
 
 Use ordinary Copilot as the feature owner for cross-cutting work. Select a specialist when most of the task falls within its scope:
@@ -29,6 +39,8 @@ Use ordinary Copilot as the feature owner for cross-cutting work. Select a speci
 | [Documentation](../.github/agents/documentation.agent.md) | Canonical guides, diagrams, and code-to-documentation consistency. | Documentation. |
 
 The documentation profile has read/search/edit tools but no shell. Its feature owner runs link validation. Implementation profiles have shell access for validation; this is not a security sandbox, and their tool lists are not filesystem edit boundaries.
+
+For harness changes, the feature owner integrates Shared policy with API/worker persistence and Web observability. Backend owns durable claims/reservations and explicit human commands; Generation owns creative contract/provider behavior, never approval authority; Frontend displays authoritative state rather than deriving acceptance from `Completed`; Documentation keeps implemented capabilities, experiments and future roles distinct. No profile should reset persisted budgets, erase selected artwork, or silently expand narrative scope to make a run succeed.
 
 All profiles omit a model override so the session's configured default remains in control. No profile requires a local extension or an MCP server. Add external integrations only when a task actually requires them, with minimal tools and approved access.
 
@@ -80,7 +92,7 @@ The validation workflow runs for pull requests, merge groups, manual requests, a
 
 - **Build and test:** restore, Release solution build, and both xUnit/VSTest projects; TRX results are uploaded.
 - **Compile Bicep:** compile the active `infra/main.bicep` graph without login or a generated checked-in ARM artifact.
-- **Documentation links:** check inline local Markdown link/image targets across repository Markdown files.
+- **Documentation links:** check inline local Markdown link/image targets, local HTML links under `docs/`, and English/French pairing, reciprocal navigation and Markdown section coverage.
 
 Checks are not path-filtered, so required checks are not left waiting because a workflow was skipped. The deployment job depends on successful validation for both main-branch and manual deployment runs. Its existing Azure/OIDC provisioning behavior remains separate from credential-free checks.
 

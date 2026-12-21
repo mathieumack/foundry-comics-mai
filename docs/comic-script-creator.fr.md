@@ -1,6 +1,6 @@
 # Créateur de scénarios de BD
 
-[English](comic-script-creator.md)
+Langue : [English](comic-script-creator.md) | **Français**
 
 Dans l’onglet **Histoire** d’un projet de BD, ouvrez ou créez un scénario. Renseignez l’idée, le public, le ton et le format. Vous pouvez aussi sélectionner les personnages du projet à inclure. **Proposer un scénario** génère une seule proposition. Seule l’action **Demander deux variantes** en demande deux de plus ; la première proposition reste disponible pour la comparaison.
 

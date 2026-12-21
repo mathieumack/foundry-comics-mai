@@ -90,6 +90,11 @@ public sealed partial class GenerationService(
             return;
         }
 
+        if (document.Executions.Any(item => item.Id == document.Id &&
+            item.State is CreativeExecutionState.NeedsIntervention or CreativeExecutionState.Completed))
+            return;
+        if (PanelVersionCommands.HasActiveLease(document, _commandTime.GetUtcNow()))
+            throw new PanelCommandBusyException(document.CommandLeaseExpiresAt!.Value);
         await ProcessBudgetedAsync(request, document, project, cancellationToken);
     }
 
@@ -97,23 +102,51 @@ public sealed partial class GenerationService(
         BoardGenerationRequestMessage request, GenerationDocument document, ProjectDocument project,
         GenerationRunGuard guard, CancellationToken cancellationToken)
     {
+        PanelVersionCommands.Claim(document, _commandTime.GetUtcNow());
+        var execution = CreativeExecutionControl.GetOrCreate(document, document.Id, "board", _commandTime.GetUtcNow());
+        var executionId = document.CommandExecutionId!;
+        guard.Execution = execution;
+        guard.Fence = () =>
+        {
+            if (!PanelVersionCommands.OwnsExecution(document, executionId, _commandTime.GetUtcNow()))
+                throw new PanelCommandLostException();
+        };
+        using var executionTimeout = new CancellationTokenSource(PanelVersionCommands.ExecutionTimeout, _commandTime);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, executionTimeout.Token);
+        cancellationToken = deadline.Token;
         document.Status = GenerationStatus.Processing;
         var snapshot = document.InputSnapshot;
         var attempt = new GenerationAttempt
         {
-            Id = Guid.NewGuid().ToString("D"),
+            Id = document.CommandExecutionId!,
+            ExecutionId = execution.Id,
             StartedAt = DateTimeOffset.UtcNow
         };
         document.Attempts.Add(attempt);
         document.Error = null;
+        document.UpdatedAt = DateTimeOffset.UtcNow;
+        try
+        {
+            CreativeExecutionControl.Start(execution, _commandTime.GetUtcNow());
+        }
+        catch (CreativeExecutionLimitException)
+        {
+            document.Status = GenerationStatus.Failed;
+            document.Error = "The execution limit was reached. Review the saved output before creating another attempt.";
+            document.CommandExecutionId = null;
+            document.CommandLeaseExpiresAt = null;
+            attempt.Status = "failed";
+            attempt.CompletedAt = _commandTime.GetUtcNow();
+            await CheckpointBoardAsync(cancellationToken);
+            return;
+        }
         foreach (var failedPanel in document.Panels.Where(panel => panel.Status == PanelGenerationStatus.Failed))
         {
             failedPanel.Status = PanelGenerationStatus.Pending;
             failedPanel.Error = null;
             failedPanel.Issue = null;
         }
-        document.UpdatedAt = DateTimeOffset.UtcNow;
-        await dbContext.SaveChangesAsync(cancellationToken);
+        await CheckpointBoardAsync(cancellationToken);
 
         try
         {
@@ -135,6 +168,8 @@ public sealed partial class GenerationService(
                     throw new InvalidDataException("The generation input snapshot is unsupported or invalid.");
                 }
                 client = foundryClient.ForSnapshot(snapshot);
+                foreach (var panel in snapshot.Panels)
+                    _ = BoardContextBuilder.Build(snapshot, panel.Number);
                 coordinator = new ImageGenerationCoordinator(snapshot.Settings.ToOptions(string.Empty), logger);
                 composer = new ImageComposer(Options.Create(snapshot.Settings.ToOptions(string.Empty)));
                 retainedReferences = await guard.StageAsync(
@@ -175,13 +210,13 @@ public sealed partial class GenerationService(
             }
 
             document.UpdatedAt = DateTimeOffset.UtcNow;
-            await dbContext.SaveChangesAsync(cancellationToken);
+            await CheckpointBoardAsync(cancellationToken);
 
             var workItems = new List<PanelWorkItem>(panelIndexesToGenerate.Count);
             foreach (var panelIndex in panelIndexesToGenerate)
             {
                 var panel = document.Panels[panelIndex];
-                var input = snapshot?.Panels[panelIndex];
+                var taskContext = snapshot is null ? null : BoardContextBuilder.Build(snapshot, panel.Number);
                 try
                 {
                     if (snapshot is not null && panel.EffectivePrompt is not null)
@@ -193,13 +228,15 @@ public sealed partial class GenerationService(
                         panel.EffectivePrompt = await guard.InvokeAsync(
                             $"panel-{panel.Number}/prompt-rewrite", "prompt-rewrite", attempt.Id, 0, panel.Traces,
                             (trace, token) => client.RewritePromptAsync(
-                                snapshot is null ? document.Context : snapshot.Context,
-                                input?.Prompt ?? panel.Prompt, token, trace), cancellationToken);
+                                taskContext is null ? document.Context : taskContext.StoryContext,
+                                taskContext?.Prompt ?? panel.Prompt, token, trace), cancellationToken);
                     }
                     else
                     {
-                        panel.EffectivePrompt = input?.Prompt ?? panel.Prompt;
+                        panel.EffectivePrompt = taskContext?.Prompt ?? panel.Prompt;
                     }
+                    if (snapshot is not null)
+                        _ = BoardContextBuilder.Build(snapshot, panel.Number, panel.EffectivePrompt);
                     var (selectedCharacters, referenceSheet) = await PrepareReferencesAsync(
                         request.OwnerId,
                         snapshot,
@@ -220,7 +257,8 @@ public sealed partial class GenerationService(
                         slot.ColumnSpan > slot.RowSpan));
                 }
                 catch (Exception exception) when (
-                    exception is not (DbUpdateConcurrencyException or GenerationBudgetExceededException or GenerationBudgetCheckpointException) &&
+                    exception is not (DbUpdateConcurrencyException or BoardExecutionCheckpointException or PanelCommandLostException or
+                        CreativeExecutionLimitException or GenerationBudgetExceededException or GenerationBudgetCheckpointException) &&
                     (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested))
                 {
                     panel.Status = PanelGenerationStatus.Failed;
@@ -228,12 +266,12 @@ public sealed partial class GenerationService(
                     panel.Issue = GetPanelIssue(exception);
                     panel.Error = GenerationResult.GetPanelError(panel);
                     document.UpdatedAt = DateTimeOffset.UtcNow;
-                    await dbContext.SaveChangesAsync(CancellationToken.None);
+                    await CheckpointBoardAsync(CancellationToken.None);
                     await NotifyCompletedAsync(request, panel.Number, CancellationToken.None);
                 }
             }
 
-            await dbContext.SaveChangesAsync(cancellationToken);
+            await CheckpointBoardAsync(cancellationToken);
             var persistenceLock = guard.Gate;
             await coordinator.RunAsync(
                 workItems,
@@ -275,11 +313,13 @@ public sealed partial class GenerationService(
                             request.OwnerId,
                             Guid.Parse(document.Id),
                             $"initial-panel-{workItem.Panel.Number:00}-{Guid.Parse(attempt.Id):N}.png");
+                        ValidateImage(image, token);
                         await OperationTelemetry.TrackAsync(logger, "PersistPanelImage", "Upload", "Storage",
                             () => UploadPngAsync(blobName, image, token), token);
                     }
                     catch (Exception exception) when (
-                        exception is not (DbUpdateConcurrencyException or GenerationBudgetExceededException or GenerationBudgetCheckpointException) &&
+                        exception is not (DbUpdateConcurrencyException or BoardExecutionCheckpointException or PanelCommandLostException or
+                            CreativeExecutionLimitException or GenerationBudgetExceededException or GenerationBudgetCheckpointException) &&
                         (exception is not OperationCanceledException || !token.IsCancellationRequested))
                     {
                         issue = GetPanelIssue(exception);
@@ -309,7 +349,7 @@ public sealed partial class GenerationService(
 
                         document.UpdatedAt = DateTimeOffset.UtcNow;
                         await OperationTelemetry.TrackAsync(logger, "PersistPanelImage", "Checkpoint", "Database",
-                            () => dbContext.SaveChangesAsync(CancellationToken.None), CancellationToken.None);
+                            () => CheckpointBoardAsync(CancellationToken.None), CancellationToken.None);
                     }
                     finally
                     {
@@ -326,7 +366,7 @@ public sealed partial class GenerationService(
                             workItem.Panel.Issue = currentIssue;
                             workItem.Panel.Error = GenerationResult.GetPanelError(workItem.Panel);
                             document.UpdatedAt = DateTimeOffset.UtcNow;
-                            await dbContext.SaveChangesAsync(retryToken);
+                            await CheckpointBoardAsync(retryToken);
                         }
                         finally
                         {
@@ -352,20 +392,43 @@ public sealed partial class GenerationService(
                 await UploadPngAsync(boardBlobName, board, token);
                 return true;
             }, cancellationToken);
-            document.BoardBlobName = boardBlobName;
-            document.Status = GenerationStatus.Completed;
-            attempt.Status = "completed";
-            attempt.CompletedAt = DateTimeOffset.UtcNow;
-            document.UpdatedAt = DateTimeOffset.UtcNow;
-            await dbContext.SaveChangesAsync(cancellationToken);
+            await CheckpointBoardAsync(cancellationToken, () =>
+            {
+                document.BoardBlobName = boardBlobName;
+                document.Status = GenerationStatus.Completed;
+                var complete = GenerationResult.From(document).Completeness == GenerationCompleteness.Complete;
+                CreativeExecutionControl.Finish(execution,
+                    complete ? CreativeExecutionState.Completed : CreativeExecutionState.NeedsIntervention,
+                    _commandTime.GetUtcNow(), execution.StopReason ?? (complete ? null : "incomplete-output"));
+                document.CommandExecutionId = null;
+                document.CommandLeaseExpiresAt = null;
+                attempt.Status = "completed";
+                attempt.CompletedAt = DateTimeOffset.UtcNow;
+                document.UpdatedAt = DateTimeOffset.UtcNow;
+            });
         }
-        catch (Exception exception) when (exception is DbUpdateConcurrencyException or GenerationBudgetExceededException or GenerationBudgetCheckpointException)
+        catch (Exception exception) when (exception is DbUpdateConcurrencyException or PanelCommandLostException or GenerationBudgetExceededException or GenerationBudgetCheckpointException)
+        {
+            throw;
+        }
+        catch (AggregateException exception) when (exception.Flatten().InnerExceptions
+            .Any(inner => inner is DbUpdateConcurrencyException))
+        {
+            throw new DbUpdateConcurrencyException("The board execution lost its persisted claim.", exception);
+        }
+        catch (Exception exception) when (exception is BoardExecutionCheckpointException ||
+            exception is AggregateException aggregate && aggregate.Flatten().InnerExceptions
+                .Any(inner => inner is BoardExecutionCheckpointException or PanelCommandLostException))
         {
             throw;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             document.Status = GenerationStatus.Pending;
+            CreativeExecutionControl.Finish(execution, CreativeExecutionState.Suspended, _commandTime.GetUtcNow(),
+                executionTimeout.IsCancellationRequested ? "deadline" : "canceled");
+            document.CommandExecutionId = null;
+            document.CommandLeaseExpiresAt = null;
             attempt.Status = "canceled";
             attempt.CompletedAt = DateTimeOffset.UtcNow;
             foreach (var panel in document.Panels.Where(panel => panel.Status == PanelGenerationStatus.Processing))
@@ -375,13 +438,8 @@ public sealed partial class GenerationService(
                 panel.Error = null;
             }
             document.UpdatedAt = DateTimeOffset.UtcNow;
-            await dbContext.SaveChangesAsync(CancellationToken.None);
+            await CheckpointBoardAsync(CancellationToken.None);
             throw;
-        }
-        catch (AggregateException exception) when (exception.Flatten().InnerExceptions
-            .OfType<DbUpdateConcurrencyException>().Any())
-        {
-            throw exception.Flatten().InnerExceptions.OfType<DbUpdateConcurrencyException>().First();
         }
         catch (AggregateException exception) when (exception.Flatten().InnerExceptions.Any(item =>
             item is GenerationBudgetCheckpointException))
@@ -393,9 +451,19 @@ public sealed partial class GenerationService(
         {
             throw exception.Flatten().InnerExceptions.OfType<GenerationBudgetExceededException>().First();
         }
-        catch (Exception)
+        catch (Exception exception)
         {
+            var failure = exception is AggregateException aggregate
+                ? aggregate.Flatten().InnerExceptions.OfType<CreativeExecutionLimitException>().FirstOrDefault() ?? exception
+                : exception;
             document.Status = GenerationStatus.Failed;
+            if (execution.State == CreativeExecutionState.Running)
+                CreativeExecutionControl.Finish(execution,
+                    failure is CreativeExecutionLimitException or InvalidDataException
+                        ? CreativeExecutionState.NeedsIntervention : CreativeExecutionState.Suspended,
+                    _commandTime.GetUtcNow(), failure is CreativeExecutionLimitException limit ? limit.Reason : "generation-failed");
+            document.CommandExecutionId = null;
+            document.CommandLeaseExpiresAt = null;
             attempt.Status = "failed";
             attempt.CompletedAt = DateTimeOffset.UtcNow;
             document.Error = "The generation could not be completed.";
@@ -406,8 +474,25 @@ public sealed partial class GenerationService(
                 panel.Issue = PanelGenerationIssue.TechnicalFailure;
                 panel.Error = GenerationResult.GetPanelError(panel);
             }
-            await dbContext.SaveChangesAsync(CancellationToken.None);
+            await CheckpointBoardAsync(CancellationToken.None);
+            if (failure is CreativeExecutionLimitException)
+                return;
             throw;
+        }
+
+        async Task CheckpointBoardAsync(CancellationToken token, Action? update = null)
+        {
+            token.ThrowIfCancellationRequested();
+            update?.Invoke();
+            try
+            {
+                await dbContext.SaveChangesAsync(token);
+            }
+            catch (Exception exception) when (exception is not DbUpdateConcurrencyException)
+            {
+                // An unconfirmed write must not be overwritten by a speculative failure checkpoint.
+                throw new BoardExecutionCheckpointException(exception);
+            }
         }
     }
 
@@ -452,12 +537,7 @@ public sealed partial class GenerationService(
     {
         if (snapshot is not null)
         {
-            var input = snapshot.Panels.Single(item => item.Number == panel.Number);
-            var characters = snapshot.Characters.Where(character => input.CharacterIds.Contains(character.Id)).ToArray();
-            if (characters.Length != input.CharacterIds.Distinct().Count())
-            {
-                throw new InvalidDataException("A selected snapshot character is missing.");
-            }
+            var characters = BoardContextBuilder.Build(snapshot, panel.Number).Characters;
             var streams = characters.SelectMany(character => character.References)
                 .DistinctBy(reference => reference.Id)
                 .Select(reference => (Stream)new MemoryStream(retainedReferences[reference.BlobName], writable: false))
@@ -612,3 +692,6 @@ public sealed partial class GenerationService(
         byte[]? ReferenceSheet,
         bool Landscape);
 }
+
+public sealed class BoardExecutionCheckpointException(Exception innerException)
+    : Exception("The board execution checkpoint could not be confirmed.", innerException);

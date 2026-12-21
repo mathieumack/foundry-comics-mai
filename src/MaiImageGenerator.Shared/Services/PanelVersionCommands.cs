@@ -83,6 +83,7 @@ public static class PanelVersionCommands
             (panel.Versions.Count == 0 && versionKey == OriginalVersionId ? Original(document, panel) : null);
         if (version is null || version.Status != PanelGenerationStatus.Completed || version.ImageBlobName is null)
             throw new ArgumentException("Select a successfully generated panel version.");
+        CreativeExecutionControl.Accept(document, version.Id, now);
         PreserveOriginal(document, panel);
         panel.SelectedVersionId = version.Id;
         panel.Prompt = version.Prompt;
@@ -139,6 +140,7 @@ public static class PanelVersionCommands
         document.Status = GenerationStatus.Pending;
         document.Error = null;
         document.UpdatedAt = now;
+        CreativeExecutionControl.GetOrCreate(document, id, kind, now);
     }
 
     private static GenerationPanel FindPanel(GenerationDocument document, int number) =>

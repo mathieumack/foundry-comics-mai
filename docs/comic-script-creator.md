@@ -1,6 +1,6 @@
 # Comic-script creator
 
-[Français](comic-script-creator.fr.md)
+Language: **English** | [Français](comic-script-creator.fr.md)
 
 In a comic project's **Story** (`Histoire`) tab, open or start the script editor. Set the idea, audience, tone, and format. Optionally select project characters to include in the proposal. Choose **Propose a script** (`Proposer un scénario`) to generate one proposal. Only **Request two alternatives** (`Demander deux variantes`) asks for two more; the first proposal stays available for comparison.
 

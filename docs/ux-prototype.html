@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="fr">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>MAI Studio — Des idées plein les pages</title>
+  <title>MAI Studio — Ideas on every page — English prototype</title>
   <script>
     (() => {
       const param = new URLSearchParams(window.location.search).get("scoutTheme");
@@ -118,6 +118,7 @@
     .breadcrumb { color: var(--cp-text-muted); font-size: 12px; }
     .breadcrumb strong { color: var(--cp-text); font-weight: 600; }
     .top-actions, .row { display: flex; align-items: center; gap: 12px; }
+    .language-nav { display: flex; justify-content: flex-end; gap: 8px; padding: 8px 20px; background: var(--cp-panel-strong); border-bottom: 1px solid var(--cp-border); font-size: 13px; }
     .demo-badge { border: 1px solid var(--cp-border-strong); border-radius: 6px; padding: 3px 8px; text-transform: uppercase; font-size: 9px; letter-spacing: 1px; font-weight: 700; }
     .btn { border: 1px solid var(--cp-border); background: var(--cp-surface); color: var(--cp-text); border-radius: 10px; padding: 10px 16px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; font-weight: 650; font-size: 13px; text-decoration: none; }
     .btn:hover { border-color: var(--cp-border-strong); background: var(--cp-bg-elevated); }
@@ -352,7 +353,7 @@
   </style>
 </head>
 <body>
-  <a class="skip" href="#main">Aller au contenu</a>
+  <a class="skip" href="#main">Skip to content</a>
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
     <defs>
       <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
@@ -410,85 +411,90 @@
       </symbol>
     </defs>
   </svg>
-  <aside class="sidebar" aria-label="Navigation principale">
-    <div class="brand"><span class="brand-mark">m</span><span class="brand-text">MAI Studio<small>LE STUDIO À HISTOIRES</small></span></div>
-    <button class="btn primary" data-action="new"><svg class="icon"><use href="#i-plus"/></svg>Nouvelle histoire</button>
-    <div class="nav-caption">Mon espace créatif</div>
+  <aside class="sidebar" aria-label="Main navigation">
+    <div class="brand"><span class="brand-mark">m</span><span class="brand-text">MAI Studio<small>THE STORY STUDIO</small></span></div>
+    <button class="btn primary" data-action="new"><svg class="icon"><use href="#i-plus"/></svg>New story</button>
+    <div class="nav-caption">My creative space</div>
     <nav>
-      <button class="nav-item" data-action="home" aria-current="page" aria-label="Mon atelier"><svg class="icon"><use href="#i-grid"/></svg><span class="nav-label">Mon atelier</span></button>
-      <button class="nav-item" data-action="library" aria-label="Mes histoires"><svg class="icon"><use href="#i-book"/></svg><span class="nav-label">Mes histoires</span><span class="nav-count" id="project-count">3</span></button>
-      <button class="nav-item" data-action="inspire" aria-label="Boîte à idées"><svg class="icon"><use href="#i-spark"/></svg><span class="nav-label">Boîte à idées</span></button>
+      <button class="nav-item" data-action="home" aria-current="page" aria-label="My workshop"><svg class="icon"><use href="#i-grid"/></svg><span class="nav-label">My workshop</span></button>
+      <button class="nav-item" data-action="library" aria-label="My stories"><svg class="icon"><use href="#i-book"/></svg><span class="nav-label">My stories</span><span class="nav-count" id="project-count">3</span></button>
+      <button class="nav-item" data-action="inspire" aria-label="Idea box"><svg class="icon"><use href="#i-spark"/></svg><span class="nav-label">Idea box</span></button>
     </nav>
     <div class="sidebar-bottom">
-      <div class="tip"><svg class="icon"><use href="#i-spark"/></svg><strong>Une idée suffit.</strong><p>Pas besoin de savoir dessiner. Vous racontez, votre univers prend forme.</p></div>
-      <div class="profile"><span class="avatar">C</span><div><strong>Esprit créatif</strong><div class="muted">Espace de démonstration</div></div></div>
+      <div class="tip"><svg class="icon"><use href="#i-spark"/></svg><strong>One idea is all it takes.</strong><p>No drawing skills needed. Tell your story and watch your world take shape.</p></div>
+      <div class="profile"><span class="avatar">C</span><div><strong>Creative spirit</strong><div class="muted">Demo space</div></div></div>
     </div>
   </aside>
   <div class="app">
+    <nav class="language-nav" aria-label="Prototype language">
+      <a href="ux-prototype.html" lang="en" hreflang="en" aria-current="page">English</a>
+      <span aria-hidden="true">/</span>
+      <a href="ux-prototype.fr.html" lang="fr" hreflang="fr">Français</a>
+    </nav>
     <header class="topbar">
       <span class="mobile-brand">MAI Studio.</span>
-      <div class="breadcrumb">Mon espace <span aria-hidden="true"> / </span> <strong id="breadcrumb">Mon atelier</strong></div>
+      <div class="breadcrumb">My space <span aria-hidden="true"> / </span> <strong id="breadcrumb">My workshop</strong></div>
       <div class="top-actions">
-        <span class="demo-badge">Prototype interactif</span>
-        <button class="btn icon-btn quiet" id="theme-toggle" aria-label="Changer le thème" title="Changer le thème"><svg class="icon"><use href="#i-moon"/></svg></button>
-        <button class="btn icon-btn quiet" data-action="help" aria-label="Aide et fonctionnement"><svg class="icon"><use href="#i-help"/></svg></button>
+        <span class="demo-badge">Interactive prototype</span>
+        <button class="btn icon-btn quiet" id="theme-toggle" aria-label="Change theme" title="Change theme"><svg class="icon"><use href="#i-moon"/></svg></button>
+        <button class="btn icon-btn quiet" data-action="help" aria-label="Help and how it works"><svg class="icon"><use href="#i-help"/></svg></button>
       </div>
     </header>
     <main id="main" tabindex="-1">
-      <section id="dashboard" aria-label="Mon atelier">
-        <div class="page-heading"><div><h1>On écrit la suite ?</h1><p>Des idées plein la tête. Bientôt, plein les pages.</p></div><span class="edition">VOTRE ATELIER / VOL. 01</span></div>
+      <section id="dashboard" aria-label="My workshop">
+        <div class="page-heading"><div><h1>Shall we write what comes next?</h1><p>A head full of ideas. Soon, pages full of stories.</p></div><span class="edition">YOUR WORKSHOP / VOL. 01</span></div>
         <section class="hero" id="hero">
-          <div class="hero-copy"><span class="eyebrow">Petite idée, grande aventure</span><h2>Et si votre prochaine<br>histoire commençait<br>par <em>« et si… »</em> ?</h2><p>Une BD qui pétille ou un livre qui transporte.<br>Imaginez l'histoire. Créez la suite avec MAI.</p><button class="btn primary" data-action="new">Donner vie à mon idée<svg class="icon"><use href="#i-arrow"/></svg></button><span class="hero-footnote">Vous gardez la main, à chaque étape.</span></div>
-          <div class="hero-art" aria-label="Exemple illustré : un astronaute découvre une plante sur la Lune" role="img">
+          <div class="hero-copy"><span class="eyebrow">Small idea, big adventure</span><h2>What if your next<br>story began<br>with <em>“what if…”</em>?</h2><p>A sparkling comic or a book that takes you away.<br>Imagine the story. Create what comes next with MAI.</p><button class="btn primary" data-action="new">Bring my idea to life<svg class="icon"><use href="#i-arrow"/></svg></button><span class="hero-footnote">You stay in control, every step of the way.</span></div>
+          <div class="hero-art" aria-label="Illustrated example: an astronaut discovers a plant on the Moon" role="img">
             <span class="orbit" aria-hidden="true">✳</span>
-            <div class="mini-board"><strong>Un petit pas… pour une grande histoire.</strong><div class="mini-grid"><svg viewBox="0 0 400 240"><use href="#art-moon"/></svg><svg viewBox="0 0 400 240"><use href="#art-garden"/></svg><svg viewBox="0 0 400 240"><use href="#art-moon"/></svg></div></div><span class="sticker">100 % votre<br>imagination</span>
+            <div class="mini-board"><strong>One small step… for a great story.</strong><div class="mini-grid"><svg viewBox="0 0 400 240"><use href="#art-moon"/></svg><svg viewBox="0 0 400 240"><use href="#art-garden"/></svg><svg viewBox="0 0 400 240"><use href="#art-moon"/></svg></div></div><span class="sticker">100% your<br>imagination</span>
           </div>
         </section>
-        <div class="section-heading"><h2 id="library-heading">Vos histoires en cours <span class="muted small" id="visible-count">/ 3</span></h2><button class="link-btn" data-action="new">+ Une nouvelle histoire</button></div>
-        <div class="filters"><div class="segments" role="group" aria-label="Filtrer les histoires"><button class="segment" data-filter="all" aria-pressed="true">Tout</button><button class="segment" data-filter="comic" aria-pressed="false">Bandes dessinées</button><button class="segment" data-filter="book" aria-pressed="false">Livres illustrés</button></div><label class="search"><svg class="icon"><use href="#i-search"/></svg><input id="search" type="search" aria-label="Rechercher une histoire" placeholder="Retrouver une histoire…"></label></div>
+        <div class="section-heading"><h2 id="library-heading">Your stories in progress <span class="muted small" id="visible-count">/ 3</span></h2><button class="link-btn" data-action="new">+ A new story</button></div>
+        <div class="filters"><div class="segments" role="group" aria-label="Filter stories"><button class="segment" data-filter="all" aria-pressed="true">All</button><button class="segment" data-filter="comic" aria-pressed="false">Comics</button><button class="segment" data-filter="book" aria-pressed="false">Illustrated books</button></div><label class="search"><svg class="icon"><use href="#i-search"/></svg><input id="search" type="search" aria-label="Search for a story" placeholder="Find a story…"></label></div>
         <div class="projects-grid" id="project-grid"></div>
-        <div class="empty" id="empty-search" hidden><h3>Aucune histoire par ici… pour l'instant.</h3><p>Essayez un autre titre ou inventez une nouvelle aventure.</p><button class="btn" data-action="reset-search">Réinitialiser les filtres</button></div>
-        <section class="idea-strip"><div><strong>La page blanche ? Même pas peur.</strong><p>Un facteur sur Mars, une ville endormie… piochez un début d'aventure.</p></div><button class="btn quiet" data-action="inspire"><svg class="icon"><use href="#i-spark"/></svg>Surprenez-moi</button></section>
+        <div class="empty" id="empty-search" hidden><h3>No stories here… yet.</h3><p>Try another title or dream up a new adventure.</p><button class="btn" data-action="reset-search">Reset filters</button></div>
+        <section class="idea-strip"><div><strong>A blank page? Not a problem.</strong><p>A mail carrier on Mars, a sleeping city… pick the start of an adventure.</p></div><button class="btn quiet" data-action="inspire"><svg class="icon"><use href="#i-spark"/></svg>Surprise me</button></section>
       </section>
-      <section id="comic-workspace" hidden aria-label="Atelier bande dessinée"></section>
-      <section id="book-workspace" hidden aria-label="Atelier livre illustré"></section>
-      <footer class="footer"><span>MAI Studio · L'imagination a trouvé son atelier.</span><span>Maquette locale · IA simulée · Modifications limitées à cette session</span></footer>
+      <section id="comic-workspace" hidden aria-label="Comic workshop"></section>
+      <section id="book-workspace" hidden aria-label="Illustrated book workshop"></section>
+      <footer class="footer"><span>MAI Studio · Imagination has found its workshop.</span><span>Local mockup · Simulated AI · Changes limited to this session</span></footer>
     </main>
   </div>
   <dialog id="wizard" aria-labelledby="wizard-title">
-    <div class="dialog-header"><div><span class="eyebrow">À vous de jouer</span><h2 id="wizard-title">Une idée. Tout un univers.</h2></div><button class="btn icon-btn quiet" data-close="wizard" aria-label="Fermer la création"><svg class="icon"><use href="#i-close"/></svg></button></div>
+    <div class="dialog-header"><div><span class="eyebrow">Your turn</span><h2 id="wizard-title">One idea. A whole world.</h2></div><button class="btn icon-btn quiet" data-close="wizard" aria-label="Close story creation"><svg class="icon"><use href="#i-close"/></svg></button></div>
     <div class="dialog-body">
-      <ol class="steps" aria-label="Étapes de création"><li class="active"><b>1</b>L'idée</li><li><b>2</b>L'univers</li><li><b>3</b>C'est parti</li></ol>
+      <ol class="steps" aria-label="Creation steps"><li class="active"><b>1</b>The idea</li><li><b>2</b>The world</li><li><b>3</b>Let's go</li></ol>
       <div id="wizard-step-1">
-        <p class="small muted">Choisissez votre terrain de jeu. On s'occupe du premier élan.</p>
-        <div class="choice-grid" role="group" aria-label="Format de l'histoire">
-          <button class="choice" data-type="comic" aria-pressed="true"><svg class="icon"><use href="#i-grid"/></svg><strong>Bande dessinée</strong><small>Des cases, du rythme et de l'action.</small></button>
-          <button class="choice" data-type="book" aria-pressed="false"><svg class="icon"><use href="#i-book"/></svg><strong>Livre illustré</strong><small>Des chapitres pour aller plus loin.</small></button>
+        <p class="small muted">Choose your playground. We'll help you get started.</p>
+        <div class="choice-grid" role="group" aria-label="Story format">
+          <button class="choice" data-type="comic" aria-pressed="true"><svg class="icon"><use href="#i-grid"/></svg><strong>Comic</strong><small>Panels, pace and action.</small></button>
+          <button class="choice" data-type="book" aria-pressed="false"><svg class="icon"><use href="#i-book"/></svg><strong>Illustrated book</strong><small>Chapters to take you further.</small></button>
         </div>
-        <label class="field" for="idea">Et si… <span class="muted">(votre idée, en quelques mots)</span></label>
-        <textarea id="idea" rows="4" placeholder="Une astronaute découvre la dernière graine de la galaxie…"></textarea>
-        <button class="link-btn" id="wizard-inspire">Besoin d'un déclic ? Essayez une idée.</button>
+        <label class="field" for="idea">What if… <span class="muted">(your idea, in a few words)</span></label>
+        <textarea id="idea" rows="4" placeholder="An astronaut discovers the last seed in the galaxy…"></textarea>
+        <button class="link-btn" id="wizard-inspire">Need a spark? Try an idea.</button>
       </div>
       <div id="wizard-step-2" hidden>
-        <label class="field" for="story-title">Un titre pour votre histoire</label><input class="text" id="story-title" maxlength="100" placeholder="Ex. Le jardin de la Lune">
-        <label class="field">Quelle ambiance visuelle ?</label>
-        <div class="choice-grid styles" role="group" aria-label="Direction artistique">
-          <button class="choice" data-style="Ligne claire" aria-pressed="true"><svg class="style-art" viewBox="0 0 400 240"><use href="#art-moon"/></svg><div><strong>Ligne claire</strong><small>Expressif et lumineux</small></div></button>
-          <button class="choice" data-style="Encre & mystère" aria-pressed="false"><svg class="style-art ink" viewBox="0 0 400 240"><use href="#art-city"/></svg><div><strong>Encre & mystère</strong><small>Contrastes et caractère</small></div></button>
-          <button class="choice" data-style="Rêve pastel" aria-pressed="false"><svg class="style-art soft" viewBox="0 0 400 240"><use href="#art-garden"/></svg><div><strong>Rêve pastel</strong><small>Doux et poétique</small></div></button>
+        <label class="field" for="story-title">A title for your story</label><input class="text" id="story-title" maxlength="100" placeholder="E.g. The Moon Garden">
+        <label class="field">What visual mood?</label>
+        <div class="choice-grid styles" role="group" aria-label="Art direction">
+          <button class="choice" data-style="Clear line" aria-pressed="true"><svg class="style-art" viewBox="0 0 400 240"><use href="#art-moon"/></svg><div><strong>Clear line</strong><small>Expressive and bright</small></div></button>
+          <button class="choice" data-style="Ink & mystery" aria-pressed="false"><svg class="style-art ink" viewBox="0 0 400 240"><use href="#art-city"/></svg><div><strong>Ink & mystery</strong><small>Contrast and character</small></div></button>
+          <button class="choice" data-style="Pastel dream" aria-pressed="false"><svg class="style-art soft" viewBox="0 0 400 240"><use href="#art-garden"/></svg><div><strong>Pastel dream</strong><small>Soft and poetic</small></div></button>
         </div>
-        <p class="hint">Illustrations de maquette : le style choisi devient une consigne artistique, pas une garantie de rendu.</p>
-        <div id="comic-options"><label class="field" for="new-template">Mise en page de la première planche</label><select id="new-template"><option value="standard">Classique · 6 cases</option><option value="storyline">Strip · 3 cases</option><option value="dynamic1">Dynamique · 5 cases, panorama au milieu</option><option value="dynamic2">Ouverture cinéma · 5 cases, panorama en haut</option></select></div>
-        <div id="book-options" hidden><label class="field" for="chapter-count">Nombre de chapitres</label><input class="text" id="chapter-count" type="number" min="1" max="30" value="4"></div>
+        <p class="hint">Mockup illustrations: the chosen style becomes an artistic instruction, not a guarantee of the result.</p>
+        <div id="comic-options"><label class="field" for="new-template">First page layout</label><select id="new-template"><option value="standard">Classic · 6 panels</option><option value="storyline">Strip · 3 panels</option><option value="dynamic1">Dynamic · 5 panels, panorama in the middle</option><option value="dynamic2">Cinematic opening · 5 panels, panorama at the top</option></select></div>
+        <div id="book-options" hidden><label class="field" for="chapter-count">Number of chapters</label><input class="text" id="chapter-count" type="number" min="1" max="30" value="4"></div>
       </div>
-      <div id="wizard-step-3" hidden><svg class="icon"><use href="#i-spark"/></svg><div class="summary-box" id="wizard-summary"></div><p class="small muted">Vous pourrez modifier les scènes ou le plan avant de lancer les images et les textes.</p><p class="hint">Dans cette maquette, la préparation utilise des exemples locaux. Aucun appel à l'IA, aucun envoi de données.</p></div>
+      <div id="wizard-step-3" hidden><svg class="icon"><use href="#i-spark"/></svg><div class="summary-box" id="wizard-summary"></div><p class="small muted">You can edit the scenes or outline before generating images and text.</p><p class="hint">In this mockup, preparation uses local examples. No AI calls, no data sent.</p></div>
       <p id="wizard-error" class="error" role="alert"></p>
     </div>
-    <div class="dialog-footer"><button class="btn quiet" id="wizard-back">Annuler</button><button class="btn primary" id="wizard-next">Choisir mon univers<svg class="icon"><use href="#i-arrow"/></svg></button></div>
+    <div class="dialog-footer"><button class="btn quiet" id="wizard-back">Cancel</button><button class="btn primary" id="wizard-next">Choose my world<svg class="icon"><use href="#i-arrow"/></svg></button></div>
   </dialog>
   <dialog id="help" aria-labelledby="help-title">
-    <div class="dialog-header"><h2 id="help-title">Votre histoire, à votre rythme.</h2><button class="btn icon-btn" data-close="help" aria-label="Fermer l'aide"><svg class="icon"><use href="#i-close"/></svg></button></div>
-    <div class="dialog-body"><p><strong>1. Imaginez.</strong> Choisissez une BD ou un livre et décrivez votre idée.</p><p class="hint"><strong>2. Ajustez.</strong> Affinez les scènes, les personnages ou le plan des chapitres.</p><p class="hint"><strong>3. Donnez vie.</strong> Lancez la génération et suivez chaque étape.</p><div class="summary-box"><strong>Ceci est une proposition UX, pas l'application.</strong><p class="hint">Les projets et les illustrations sont fictifs. Les actions sont simulées et restent en mémoire jusqu'au rechargement. Les fichiers de référence ne sont pas envoyés. L'export fournit un SVG de démonstration, pas un résultat IA.</p></div><p class="small muted">Le front cible reste Blazor + Radzen. Aucun service ni aucune dépendance externe n'est utilisé ici.</p></div>
+    <div class="dialog-header"><h2 id="help-title">Your story, at your pace.</h2><button class="btn icon-btn" data-close="help" aria-label="Close help"><svg class="icon"><use href="#i-close"/></svg></button></div>
+    <div class="dialog-body"><p><strong>1. Imagine.</strong> Choose a comic or book and describe your idea.</p><p class="hint"><strong>2. Adjust.</strong> Refine the scenes, characters or chapter outline.</p><p class="hint"><strong>3. Bring it to life.</strong> Start generation and follow each step.</p><div class="summary-box"><strong>This is a UX proposal, not the application.</strong><p class="hint">Projects and illustrations are fictional. Actions are simulated and stay in memory until reload. Reference files are not uploaded. Export provides a demo SVG, not an AI result.</p></div><p class="small muted">The target frontend remains Blazor + Radzen. No external services or dependencies are used here.</p></div>
   </dialog>
   <div class="toast" id="toast" role="status" hidden></div>
   <script>
@@ -498,46 +504,46 @@
     const icon = name => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
     const escapeHtml = text => String(text).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     const art = (name, className = "") => `<svg class="${className}" viewBox="0 0 400 240" aria-hidden="true"><use href="#art-${name}"/></svg>`;
-    const templates = { standard: { count: 6, label: "Classique" }, storyline: { count: 3, label: "Strip" }, dynamic1: { count: 5, label: "Dynamique" }, dynamic2: { count: 5, label: "Ouverture cinéma" } };
+    const templates = { standard: { count: 6, label: "Classic" }, storyline: { count: 3, label: "Strip" }, dynamic1: { count: 5, label: "Dynamic" }, dynamic2: { count: 5, label: "Cinematic opening" } };
     const ideas = [
-      { title: "Le jardin de la Lune", idea: "Une astronaute découvre une graine sur la Lune. Avec son robot, elle tente de faire pousser le premier jardin de l'espace.", art: "moon" },
-      { title: "Le facteur des étoiles", idea: "Un facteur livre une lettre sur Mars. L'adresse n'existe plus, mais une petite créature connaît le chemin.", art: "city" },
-      { title: "La porte des saisons", idea: "Une jeune botaniste trouve une porte au fond de son jardin. De l'autre côté, chaque pas change la saison.", art: "garden" }
+      { title: "The Moon Garden", idea: "An astronaut discovers a seed on the Moon. With her robot, she tries to grow the first garden in space.", art: "moon" },
+      { title: "The Star Mail Carrier", idea: "A mail carrier delivers a letter on Mars. The address no longer exists, but a small creature knows the way.", art: "city" },
+      { title: "The Door of Seasons", idea: "A young botanist finds a door at the end of her garden. On the other side, every step changes the season.", art: "garden" }
     ];
     const sceneExamples = [
-      "Plan large : notre héroïne découvre un lieu inconnu. Un détail inattendu attire son regard.",
-      "Gros plan sur sa découverte. Elle hésite, puis décide de s'approcher.",
-      "Son compagnon la rejoint. Ensemble, ils comprennent que leur aventure ne fait que commencer.",
-      "Un obstacle se dresse sur leur chemin. L'héroïne cherche une solution inattendue.",
-      "Les deux compagnons unissent leurs forces. La situation bascule.",
-      "Plan large final : leur découverte transforme le paysage. Une nouvelle aventure les attend."
+      "Wide shot: our heroine discovers an unfamiliar place. An unexpected detail catches her eye.",
+      "Close-up of her discovery. She hesitates, then decides to move closer.",
+      "Her companion joins her. Together, they realize their adventure is only beginning.",
+      "An obstacle blocks their path. The heroine looks for an unexpected solution.",
+      "The two companions join forces. The situation takes a turn.",
+      "Final wide shot: their discovery transforms the landscape. A new adventure awaits."
     ];
     function panelsFor(template, ready = false) {
       return Array.from({ length: templates[template].count }, (_, i) => ({ prompt: sceneExamples[i], status: ready ? "done" : "draft", characterIds: [] }));
     }
     function chaptersFor(count) {
-      return Array.from({ length: count }, (_, i) => ({ title: i === 0 ? "La porte oubliée" : `Une nouvelle découverte · ${i + 1}`, summary: i === 0 ? "L'héroïne découvre une porte qui semble apparaître uniquement au lever du jour." : "L'aventure progresse, un indice révèle une nouvelle facette de ce monde.", prose: "", image: false }));
+      return Array.from({ length: count }, (_, i) => ({ title: i === 0 ? "The Forgotten Door" : `A New Discovery · ${i + 1}`, summary: i === 0 ? "The heroine discovers a door that seems to appear only at dawn." : "The adventure moves forward as a clue reveals a new side of this world.", prose: "", image: false }));
     }
     const projects = [
-      { id: "moon", type: "comic", title: "Le jardin de la Lune", idea: ideas[0].idea, art: "moon", style: "Ligne claire", template: "dynamic2", panels: panelsFor("dynamic2", true), characters: [{ id: 1, name: "Nova", reference: "" }, { id: 2, name: "Pip, le robot", reference: "" }], boardNumber: 1, ready: true },
-      { id: "city", type: "comic", title: "Minuit sur les toits", idea: "Une messagère traverse une ville endormie pour livrer un secret avant le lever du soleil.", art: "city", style: "Encre & mystère", template: "standard", panels: panelsFor("standard"), characters: [{ id: 1, name: "Lou", reference: "" }], boardNumber: 1, ready: false },
-      { id: "garden", type: "book", title: "La porte des saisons", idea: ideas[2].idea, art: "garden", style: "Rêve pastel", chapters: chaptersFor(4), characters: [], ready: false }
+      { id: "moon", type: "comic", title: "The Moon Garden", idea: ideas[0].idea, art: "moon", style: "Clear line", template: "dynamic2", panels: panelsFor("dynamic2", true), characters: [{ id: 1, name: "Nova", reference: "" }, { id: 2, name: "Pip, the robot", reference: "" }], boardNumber: 1, ready: true },
+      { id: "city", type: "comic", title: "Midnight on the Rooftops", idea: "A messenger crosses a sleeping city to deliver a secret before sunrise.", art: "city", style: "Ink & mystery", template: "standard", panels: panelsFor("standard"), characters: [{ id: 1, name: "Lou", reference: "" }], boardNumber: 1, ready: false },
+      { id: "garden", type: "book", title: "The Door of Seasons", idea: ideas[2].idea, art: "garden", style: "Pastel dream", chapters: chaptersFor(4), characters: [], ready: false }
     ];
-    let filter = "all", activeProject = null, selectedPanel = 0, selectedChapter = 0, wizardStep = 1, draftType = "comic", draftStyle = "Ligne claire", ideaIndex = 0, toastTimer;
+    let filter = "all", activeProject = null, selectedPanel = 0, selectedChapter = 0, wizardStep = 1, draftType = "comic", draftStyle = "Clear line", ideaIndex = 0, toastTimer;
     const runningJobs = new Set();
     function toast(message) {
       $("#toast").textContent = message; $("#toast").hidden = false;
       clearTimeout(toastTimer); toastTimer = setTimeout(() => $("#toast").hidden = true, 5000);
     }
     function renderProjects() {
-      const query = $("#search").value.trim().toLocaleLowerCase("fr");
-      const visible = projects.filter(p => (filter === "all" || p.type === filter) && p.title.toLocaleLowerCase("fr").includes(query));
+      const query = $("#search").value.trim().toLocaleLowerCase("en");
+      const visible = projects.filter(p => (filter === "all" || p.type === filter) && p.title.toLocaleLowerCase("en").includes(query));
       $("#project-count").textContent = projects.length;
       $("#visible-count").textContent = `/ ${visible.length}`;
       $("#empty-search").hidden = visible.length !== 0;
-      $("#project-grid").innerHTML = visible.map(p => `<button class="project-card" data-project="${p.id}" aria-label="Ouvrir ${escapeHtml(p.title)}">
-        <div class="cover">${p.type === "book" ? `<div class="cover-book"><small>Les histoires MAI</small><strong>${escapeHtml(p.title)}</strong>${icon("spark")}</div>` : art(p.art)}<span class="cover-label">${p.type === "book" ? "Livre illustré" : "Bande dessinée"}</span></div>
-        <div class="card-copy"><span class="eyebrow">${escapeHtml(p.style)}</span><h3>${escapeHtml(p.title)}</h3><div class="card-meta"><span>${p.type === "book" ? `${p.chapters.length} chapitres` : `${p.panels.length} cases · planche ${p.boardNumber}`}</span><span class="status ${p.ready ? "ready" : ""}">${p.ready ? "Prête à lire" : "À vous de jouer"}</span></div></div></button>`).join("");
+      $("#project-grid").innerHTML = visible.map(p => `<button class="project-card" data-project="${p.id}" aria-label="Open ${escapeHtml(p.title)}">
+        <div class="cover">${p.type === "book" ? `<div class="cover-book"><small>MAI stories</small><strong>${escapeHtml(p.title)}</strong>${icon("spark")}</div>` : art(p.art)}<span class="cover-label">${p.type === "book" ? "Illustrated book" : "Comic"}</span></div>
+        <div class="card-copy"><span class="eyebrow">${escapeHtml(p.style)}</span><h3>${escapeHtml(p.title)}</h3><div class="card-meta"><span>${p.type === "book" ? `${p.chapters.length} chapters` : `${p.panels.length} panels · page ${p.boardNumber}`}</span><span class="status ${p.ready ? "ready" : ""}">${p.ready ? "Ready to read" : "Your turn"}</span></div></div></button>`).join("");
     }
     function setView(view, title) {
       $("#dashboard").hidden = view !== "dashboard";
@@ -550,7 +556,7 @@
     function focusMain() { $("#main").focus(); window.scrollTo({ top: 0, behavior: "instant" }); }
     function showDashboard(library = false) {
       $("#hero").hidden = library;
-      setView("dashboard", library ? "Mes histoires" : "Mon atelier");
+      setView("dashboard", library ? "My stories" : "My workshop");
       renderProjects(); focusMain();
     }
     function openProject(id) {
@@ -563,27 +569,27 @@
       const p = activeProject, busy = runningJobs.has(p.id);
       setView("comic", p.title);
       $("#comic-workspace").innerHTML = `
-        <div class="page-heading workspace-heading"><div><button class="link-btn" data-action="library">← Mes histoires</button><h1 style="margin-top:12px">${escapeHtml(p.title)}</h1><p>Votre idée, vos choix. Une planche à la fois.</p></div><button class="btn" id="export-board" ${!p.ready ? "disabled" : ""}>${icon("down")}Exporter l'exemple SVG</button></div>
-        <div class="workspace-layout"><aside class="project-tree" aria-label="Planches du projet"><span class="eyebrow">Le fil de l'histoire</span><span class="btn tree-current" aria-current="page">Planche ${p.boardNumber}</span><button class="btn quiet" id="new-board" ${busy ? "disabled" : ""}>${icon("plus")}Nouvelle planche</button><p>Les personnages sont communs à toutes les planches du projet.<br><br>Démo : une seule planche active par projet.</p></aside>
-        <div class="studio"><div class="segments studio-tabs" role="group" aria-label="Étapes de la planche"><button class="segment" data-tab="scenes" aria-pressed="${tab === "scenes"}">1. Les scènes</button><button class="segment" data-tab="characters" aria-pressed="${tab === "characters"}">2. Les personnages</button><button class="segment" data-tab="read" aria-pressed="${tab === "read"}">3. La planche</button></div>
+        <div class="page-heading workspace-heading"><div><button class="link-btn" data-action="library">← My stories</button><h1 style="margin-top:12px">${escapeHtml(p.title)}</h1><p>Your idea, your choices. One page at a time.</p></div><button class="btn" id="export-board" ${!p.ready ? "disabled" : ""}>${icon("down")}Export the sample SVG</button></div>
+        <div class="workspace-layout"><aside class="project-tree" aria-label="Project pages"><span class="eyebrow">The story thread</span><span class="btn tree-current" aria-current="page">Page ${p.boardNumber}</span><button class="btn quiet" id="new-board" ${busy ? "disabled" : ""}>${icon("plus")}New page</button><p>Characters are shared across all pages in the project.<br><br>Demo: only one active page per project.</p></aside>
+        <div class="studio"><div class="segments studio-tabs" role="group" aria-label="Page steps"><button class="segment" data-tab="scenes" aria-pressed="${tab === "scenes"}">1. Scenes</button><button class="segment" data-tab="characters" aria-pressed="${tab === "characters"}">2. Characters</button><button class="segment" data-tab="read" aria-pressed="${tab === "read"}">3. The page</button></div>
         ${tab === "characters" ? renderCharacters(p, busy) : `<div class="editor-layout"><div class="surface">${tab === "scenes" ? `
-          <span class="eyebrow">Le storyboard</span><h2 style="margin-top:8px">Chaque case raconte quelque chose.</h2><p class="small muted">Sélectionnez une case, puis ajustez sa scène.</p>
-          <div class="panel-picks" role="group" aria-label="Choisir une case">${p.panels.map((_, i) => `<button class="panel-pick" data-panel="${i}" aria-pressed="${selectedPanel === i}">0${i + 1}</button>`).join("")}</div>
-          <label class="field" for="panel-prompt">Que se passe-t-il dans la case ${selectedPanel + 1} ?</label><textarea id="panel-prompt" rows="5" ${busy ? "disabled" : ""}>${escapeHtml(p.panels[selectedPanel].prompt)}</textarea>
-          <label class="field" for="panel-character">Personnages présents</label><select id="panel-character" multiple size="3" ${busy ? "disabled" : ""}>${p.characters.map(c => `<option value="${c.id}" ${p.panels[selectedPanel].characterIds.includes(c.id) ? "selected" : ""}>${escapeHtml(c.name)}</option>`).join("")}</select><p class="hint">Ctrl / ⌘ + clic pour en choisir plusieurs. Facultatif.</p>
-          <div class="row" style="margin-top:16px"><button class="btn quiet" id="move-up" ${busy || selectedPanel === 0 ? "disabled" : ""}>← Avant</button><button class="btn quiet" id="move-down" ${busy || selectedPanel === p.panels.length - 1 ? "disabled" : ""}>Après →</button></div>
-          <details><summary>Direction artistique & réglages</summary><label class="field" for="art-direction">Ambiance commune</label><textarea id="art-direction" rows="2" ${busy ? "disabled" : ""}>${escapeHtml(p.style)}</textarea><label class="checkline"><input type="checkbox" id="rewrite" ${p.rewrite !== false ? "checked" : ""} ${busy ? "disabled" : ""}>Enrichir les consignes avec MAI</label><p class="hint">Mise en page : ${templates[p.template].label} · ${p.panels.length} cases.</p></details>` : `
-          <span class="eyebrow">Le grand aperçu</span><h2 style="margin-top:8px">${p.ready ? "Votre aventure prend forme." : "Tout commence par vos scènes."}</h2><p class="small muted">L'aperçu reprend la mise en page choisie. Revenez aux scènes pour ajuster votre histoire.</p><p class="hint">Les dessins sont des illustrations locales de démonstration, pas des images produites à partir de vos consignes.</p>`}
+          <span class="eyebrow">The storyboard</span><h2 style="margin-top:8px">Every panel tells a story.</h2><p class="small muted">Select a panel, then adjust its scene.</p>
+          <div class="panel-picks" role="group" aria-label="Choose a panel">${p.panels.map((_, i) => `<button class="panel-pick" data-panel="${i}" aria-pressed="${selectedPanel === i}">0${i + 1}</button>`).join("")}</div>
+          <label class="field" for="panel-prompt">What happens in panel ${selectedPanel + 1}?</label><textarea id="panel-prompt" rows="5" ${busy ? "disabled" : ""}>${escapeHtml(p.panels[selectedPanel].prompt)}</textarea>
+          <label class="field" for="panel-character">Characters present</label><select id="panel-character" multiple size="3" ${busy ? "disabled" : ""}>${p.characters.map(c => `<option value="${c.id}" ${p.panels[selectedPanel].characterIds.includes(c.id) ? "selected" : ""}>${escapeHtml(c.name)}</option>`).join("")}</select><p class="hint">Ctrl / ⌘ + click to select several. Optional.</p>
+          <div class="row" style="margin-top:16px"><button class="btn quiet" id="move-up" ${busy || selectedPanel === 0 ? "disabled" : ""}>← Earlier</button><button class="btn quiet" id="move-down" ${busy || selectedPanel === p.panels.length - 1 ? "disabled" : ""}>Later →</button></div>
+          <details><summary>Art direction & settings</summary><label class="field" for="art-direction">Shared mood</label><textarea id="art-direction" rows="2" ${busy ? "disabled" : ""}>${escapeHtml(p.style)}</textarea><label class="checkline"><input type="checkbox" id="rewrite" ${p.rewrite !== false ? "checked" : ""} ${busy ? "disabled" : ""}>Enrich instructions with MAI</label><p class="hint">Layout: ${templates[p.template].label} · ${p.panels.length} panels.</p></details>` : `
+          <span class="eyebrow">The big preview</span><h2 style="margin-top:8px">${p.ready ? "Your adventure takes shape." : "It all starts with your scenes."}</h2><p class="small muted">The preview uses your chosen layout. Return to the scenes to adjust your story.</p><p class="hint">The drawings are local demo illustrations, not images produced from your instructions.</p>`}
           ${generationControls(p, busy)}
-        </div><div><div class="board-preview"><h2>${escapeHtml(p.title)}</h2><div class="board-grid ${p.template}">${p.panels.map((panel, i) => `<button class="board-cell" data-panel="${i}" aria-label="Modifier la case ${i + 1} : ${panel.status === "done" ? "illustrée" : panel.status === "error" ? "en erreur" : "à illustrer"}" aria-pressed="${selectedPanel === i}"><span class="cell-num">${i + 1}</span>${panel.status === "done" ? art(i % 3 === 1 ? "garden" : p.art) : `<span class="cell-draft">${panel.status === "error" ? "Image indisponible" : panel.status === "working" ? "En cours…" : "Votre scène, bientôt illustrée"}</span>`}</button>`).join("")}</div></div><p class="preview-caption">APERÇU · ${templates[p.template].label.toUpperCase()} · Illustrations de démonstration</p></div></div>`}</div></div>`;
+        </div><div><div class="board-preview"><h2>${escapeHtml(p.title)}</h2><div class="board-grid ${p.template}">${p.panels.map((panel, i) => `<button class="board-cell" data-panel="${i}" aria-label="Edit panel ${i + 1}: ${panel.status === "done" ? "illustrated" : panel.status === "error" ? "error" : "to illustrate"}" aria-pressed="${selectedPanel === i}"><span class="cell-num">${i + 1}</span>${panel.status === "done" ? art(i % 3 === 1 ? "garden" : p.art) : `<span class="cell-draft">${panel.status === "error" ? "Image unavailable" : panel.status === "working" ? "In progress…" : "Your scene, soon illustrated"}</span>`}</button>`).join("")}</div></div><p class="preview-caption">PREVIEW · ${templates[p.template].label.toUpperCase()} · Demo illustrations</p></div></div>`}</div></div>`;
       wireComic();
     }
     function generationControls(p, busy) {
       const done = p.panels.filter(panel => panel.status === "done").length;
-      return `<div class="generation-box"><strong class="small">${busy ? "Votre planche prend vie…" : p.failed ? "Une image n'a pas pu être créée." : p.ready ? "Votre planche est prête !" : "Prêt pour le premier coup de crayon ?"}</strong><p class="hint">${busy ? `${done} / ${p.panels.length} cases illustrées · Simulation` : "Démo locale : aucun appel à l'IA."}</p>${busy ? `<progress value="${done}" max="${p.panels.length}" aria-label="Progression de la planche"></progress><p class="hint">Vous pouvez consulter vos autres histoires pendant la simulation.</p>` : `<button class="btn primary" id="generate-board">${icon("spark")}${p.failed ? "Relancer la planche (démo)" : p.ready ? "Régénérer la planche (démo)" : "Illustrer ma planche (démo)"}</button><label class="checkline"><input type="checkbox" id="simulate-error">Simuler un incident sur la case 2</label>`}${p.failed ? '<p class="error" role="alert">Case 2 : génération indisponible dans ce scénario de démonstration. Les autres cases restent visibles. La relance porte sur la planche entière.</p>' : ""}</div>`;
+      return `<div class="generation-box"><strong class="small">${busy ? "Your page is coming to life…" : p.failed ? "One image could not be created." : p.ready ? "Your page is ready!" : "Ready for the first pencil stroke?"}</strong><p class="hint">${busy ? `${done} / ${p.panels.length} panels illustrated · Simulation` : "Local demo: no AI calls."}</p>${busy ? `<progress value="${done}" max="${p.panels.length}" aria-label="Page progress"></progress><p class="hint">You can browse your other stories during the simulation.</p>` : `<button class="btn primary" id="generate-board">${icon("spark")}${p.failed ? "Retry the page (demo)" : p.ready ? "Regenerate the page (demo)" : "Illustrate my page (demo)"}</button><label class="checkline"><input type="checkbox" id="simulate-error">Simulate an issue with panel 2</label>`}${p.failed ? '<p class="error" role="alert">Panel 2: generation unavailable in this demo scenario. Other panels remain visible. Retrying regenerates the entire page.</p>' : ""}</div>`;
     }
     function renderCharacters(p, busy) {
-      return `<div class="surface"><span class="eyebrow">Le casting de votre histoire</span><h2 style="margin-top:8px">Des héros qu'on reconnaît.</h2><p class="small muted">Des références communes pour garder le même univers d'une planche à l'autre.</p><div class="character-grid" style="margin-top:24px">${p.characters.map(c => `<article class="character-card"><span class="avatar">${escapeHtml(c.name[0])}</span><div><strong>${escapeHtml(c.name)}</strong><p class="hint">${c.reference ? escapeHtml(c.reference) : "Aucune image de référence"}</p><label class="field" for="ref-${c.id}">Choisir une référence (locale)</label><input id="ref-${c.id}" data-reference="${c.id}" type="file" accept="image/png,image/jpeg" ${busy ? "disabled" : ""}></div></article>`).join("")}</div><div class="row" style="margin-top:24px;flex-wrap:wrap"><label for="character-name" class="small">Nouveau personnage</label><input class="text" id="character-name" placeholder="Son petit nom" maxlength="60" style="max-width:220px" ${busy ? "disabled" : ""}><button class="btn" id="add-character" ${busy ? "disabled" : ""}>${icon("plus")}Ajouter</button></div><p class="error" id="character-error" role="alert"></p><p class="hint">Maquette : seul le nom du fichier est retenu en mémoire, sans lecture ni envoi. En production, les références passent par l'API authentifiée et restent privées.</p></div>`;
+      return `<div class="surface"><span class="eyebrow">Your story's cast</span><h2 style="margin-top:8px">Heroes you recognize.</h2><p class="small muted">Shared references to keep the same world from one page to the next.</p><div class="character-grid" style="margin-top:24px">${p.characters.map(c => `<article class="character-card"><span class="avatar">${escapeHtml(c.name[0])}</span><div><strong>${escapeHtml(c.name)}</strong><p class="hint">${c.reference ? escapeHtml(c.reference) : "No reference image"}</p><label class="field" for="ref-${c.id}">Choose a reference (local)</label><input id="ref-${c.id}" data-reference="${c.id}" type="file" accept="image/png,image/jpeg" ${busy ? "disabled" : ""}></div></article>`).join("")}</div><div class="row" style="margin-top:24px;flex-wrap:wrap"><label for="character-name" class="small">New character</label><input class="text" id="character-name" placeholder="Their name" maxlength="60" style="max-width:220px" ${busy ? "disabled" : ""}><button class="btn" id="add-character" ${busy ? "disabled" : ""}>${icon("plus")}Add</button></div><p class="error" id="character-error" role="alert"></p><p class="hint">Mockup: only the filename is kept in memory, without reading or uploading the file. In production, references go through the authenticated API and remain private.</p></div>`;
     }
     function wireComic() {
       $$("[data-tab]").forEach(b => b.onclick = () => { renderComic(b.dataset.tab); $(`[data-tab="${b.dataset.tab}"]`).focus(); });
@@ -599,25 +605,25 @@
       if ($("#generate-board")) $("#generate-board").onclick = generateBoard;
       $("#export-board").onclick = exportBoard;
       $("#new-board").onclick = () => {
-        if (!confirm("Dans cette maquette, la nouvelle planche remplace la planche active. Continuer ?")) return;
+        if (!confirm("In this mockup, a new page replaces the active page. Continue?")) return;
         activeProject.boardNumber++; activeProject.panels = panelsFor(activeProject.template); activeProject.ready = false; activeProject.failed = false; selectedPanel = 0; renderComic();
       };
       if ($("#add-character")) $("#add-character").onclick = () => {
         const name = $("#character-name").value.trim();
-        if (!name) { $("#character-error").textContent = "Donnez un nom à votre personnage."; $("#character-name").focus(); return; }
-        activeProject.characters.push({ id: Date.now(), name, reference: "" }); renderComic("characters"); toast("Personnage ajouté à cette session de démonstration.");
+        if (!name) { $("#character-error").textContent = "Give your character a name."; $("#character-name").focus(); return; }
+        activeProject.characters.push({ id: Date.now(), name, reference: "" }); renderComic("characters"); toast("Character added to this demo session.");
       };
       $$("[data-reference]").forEach(input => input.onchange = e => {
         const file = e.target.files[0];
         if (!file) return;
-        if (!["image/png", "image/jpeg"].includes(file.type)) { $("#character-error").textContent = "Choisissez une image PNG ou JPEG."; input.value = ""; return; }
-        activeProject.characters.find(c => c.id === Number(input.dataset.reference)).reference = file.name; renderComic("characters"); toast("Nom du fichier retenu localement. Aucun fichier envoyé.");
+        if (!["image/png", "image/jpeg"].includes(file.type)) { $("#character-error").textContent = "Choose a PNG or JPEG image."; input.value = ""; return; }
+        activeProject.characters.find(c => c.id === Number(input.dataset.reference)).reference = file.name; renderComic("characters"); toast("Filename kept locally. No file uploaded.");
       });
     }
     async function generateBoard() {
       const p = activeProject, fail = $("#simulate-error").checked;
-      if (p.panels.some(panel => !panel.prompt.trim())) { toast("Décrivez chaque scène avant d'illustrer votre planche."); return; }
-      if (p.ready && !confirm("Régénérer remplace les illustrations de cette planche de démonstration. Continuer ?")) return;
+      if (p.panels.some(panel => !panel.prompt.trim())) { toast("Describe every scene before illustrating your page."); return; }
+      if (p.ready && !confirm("Regenerating replaces this demo page's illustrations. Continue?")) return;
       runningJobs.add(p.id); p.ready = false; p.failed = false;
       p.panels.forEach(panel => panel.status = "draft");
       for (let i = 0; i < p.panels.length; i++) {
@@ -628,7 +634,7 @@
       }
       p.failed = fail; p.ready = !fail; runningJobs.delete(p.id);
       if (activeProject === p && !$("#comic-workspace").hidden) renderComic("read");
-      renderProjects(); toast(fail ? "Simulation terminée : incident sur la case 2. Ouvrez la planche pour relancer." : `« ${p.title} » : la planche de démonstration est prête.`);
+      renderProjects(); toast(fail ? "Simulation finished: issue with panel 2. Open the page to retry." : `“${p.title}”: the demo page is ready.`);
     }
     function exportBoard() {
       const p = activeProject, themeStyle = getComputedStyle(document.documentElement);
@@ -637,36 +643,36 @@
       const slots = p.template === "dynamic1" ? [[0,0,1],[1,0,1],[0,1,2],[0,2,1],[1,2,1]] : p.template === "dynamic2" ? [[0,0,2],[0,1,1],[1,1,1],[0,2,1],[1,2,1]] : p.panels.map((_, i) => [i % columns, Math.floor(i / columns), 1]);
       const width = columns === 3 ? 940 : 640, height = columns === 3 ? 340 : 740;
       const cells = slots.map(([x, y, span], i) => `<svg x="${20 + x * 300}" y="${100 + y * 200}" width="${span * 300 - 12}" height="188" viewBox="0 0 400 240"><use href="#art-${i % 3 === 1 ? "garden" : p.art}"/></svg>`).join("");
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" style="${vars}"><defs>${$(".symbols defs").innerHTML}</defs><rect width="100%" height="100%" fill="var(--cp-bg)"/><text x="20" y="38" fill="var(--cp-text)" font-family="Segoe UI,sans-serif" font-size="20">${escapeHtml(p.title)}</text><text x="20" y="66" fill="var(--cp-text)" font-family="Segoe UI,sans-serif" font-size="12">MAQUETTE UX · Illustrations de démonstration · Pas un résultat IA</text>${cells}</svg>`;
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" style="${vars}"><defs>${$(".symbols defs").innerHTML}</defs><rect width="100%" height="100%" fill="var(--cp-bg)"/><text x="20" y="38" fill="var(--cp-text)" font-family="Segoe UI,sans-serif" font-size="20">${escapeHtml(p.title)}</text><text x="20" y="66" fill="var(--cp-text)" font-family="Segoe UI,sans-serif" font-size="12">UX MOCKUP · Demo illustrations · Not an AI result</text>${cells}</svg>`;
       const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
-      const a = document.createElement("a"); a.href = url; a.download = "mai-studio-maquette.svg"; a.click();
+      const a = document.createElement("a"); a.href = url; a.download = "mai-studio-mockup.svg"; a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      toast("Exemple SVG exporté. L'application actuelle exporte ses planches en PNG.");
+      toast("Sample SVG exported. The current application exports its pages as PNG.");
     }
     function renderBook() {
       const p = activeProject, chapter = p.chapters[selectedChapter];
       setView("book", p.title);
-      $("#book-workspace").innerHTML = `<div class="page-heading workspace-heading"><div><button class="link-btn" data-action="library">← Mes histoires</button><h1 style="margin-top:12px">${escapeHtml(p.title)}</h1><p>Un plan d'abord. Puis l'aventure, chapitre après chapitre.</p></div><button class="btn" id="save-book">Garder mes modifications (session)</button></div>
-        <div class="book-layout"><aside class="surface chapter-list"><span class="eyebrow">Le chemin de l'histoire</span><p class="hint">${p.chapters.length} chapitres · Plan d'exemple modifiable</p>${p.chapters.map((c, i) => `<button class="btn ${i === selectedChapter ? "tree-current" : "quiet"}" data-chapter="${i}" aria-pressed="${i === selectedChapter}"><span>0${i + 1} · ${escapeHtml(c.title)}</span></button>`).join("")}<p class="hint">Démo : textes et illustrations sont créés localement, sans IA.</p></aside>
-        <article class="surface"><span class="eyebrow">Chapitre ${selectedChapter + 1}</span><label class="field" for="chapter-title">Titre du chapitre</label><input class="text" id="chapter-title" value="${escapeHtml(chapter.title)}"><label class="field" for="chapter-summary">Ce qui se passe dans ce chapitre</label><textarea id="chapter-summary" rows="3">${escapeHtml(chapter.summary)}</textarea>
-        <details><summary>Personnages & continuité</summary><label class="field" for="chapter-continuity">Les détails à ne pas oublier</label><textarea id="chapter-continuity">${escapeHtml(chapter.continuity || "")}</textarea></details>
-        <div class="section-heading" style="margin-top:28px"><h2>Le récit</h2><span class="status ${chapter.prose ? "ready" : ""}">${chapter.prose ? "Texte prêt" : "À écrire"}</span></div>
-        <label class="field" for="chapter-prose">Votre texte, toujours modifiable</label><textarea id="chapter-prose" rows="7" placeholder="Votre récit apparaîtra ici. Vous pouvez aussi écrire directement.">${escapeHtml(chapter.prose)}</textarea><button class="btn primary" id="generate-prose" style="margin-top:12px">${icon("spark")}${chapter.prose ? "Réécrire" : "Écrire"} ce chapitre (démo)</button>
-        <div class="section-heading" style="margin-top:28px"><h2>L'illustration</h2><span class="status ${chapter.image ? "ready" : ""}">${chapter.image ? "Image prête" : "À illustrer"}</span></div>
-        <label class="field" for="chapter-image-prompt">La scène à illustrer <span class="muted">(facultatif)</span></label><textarea id="chapter-image-prompt" rows="2" placeholder="Laissez vide pour partir du résumé du chapitre.">${escapeHtml(chapter.imagePrompt || "")}</textarea>${chapter.image ? art("garden", "chapter-art") : '<p class="hint">Une illustration par chapitre. Le texte et l’image se génèrent séparément.</p>'}<button class="btn" id="generate-image" style="margin-top:12px">${icon("spark")}${chapter.image ? "Recréer l'image" : "Illustrer"} (démo)</button><p class="hint">Les textes saisis restent en mémoire pendant cette session uniquement.</p></article></div>`;
+      $("#book-workspace").innerHTML = `<div class="page-heading workspace-heading"><div><button class="link-btn" data-action="library">← My stories</button><h1 style="margin-top:12px">${escapeHtml(p.title)}</h1><p>First, an outline. Then the adventure, chapter by chapter.</p></div><button class="btn" id="save-book">Keep my changes (session)</button></div>
+        <div class="book-layout"><aside class="surface chapter-list"><span class="eyebrow">The story path</span><p class="hint">${p.chapters.length} chapters · Editable sample outline</p>${p.chapters.map((c, i) => `<button class="btn ${i === selectedChapter ? "tree-current" : "quiet"}" data-chapter="${i}" aria-pressed="${i === selectedChapter}"><span>0${i + 1} · ${escapeHtml(c.title)}</span></button>`).join("")}<p class="hint">Demo: text and illustrations are created locally, without AI.</p></aside>
+        <article class="surface"><span class="eyebrow">Chapter ${selectedChapter + 1}</span><label class="field" for="chapter-title">Chapter title</label><input class="text" id="chapter-title" value="${escapeHtml(chapter.title)}"><label class="field" for="chapter-summary">What happens in this chapter</label><textarea id="chapter-summary" rows="3">${escapeHtml(chapter.summary)}</textarea>
+        <details><summary>Characters & continuity</summary><label class="field" for="chapter-continuity">Details to remember</label><textarea id="chapter-continuity">${escapeHtml(chapter.continuity || "")}</textarea></details>
+        <div class="section-heading" style="margin-top:28px"><h2>The story</h2><span class="status ${chapter.prose ? "ready" : ""}">${chapter.prose ? "Text ready" : "To write"}</span></div>
+        <label class="field" for="chapter-prose">Your text, always editable</label><textarea id="chapter-prose" rows="7" placeholder="Your story will appear here. You can also write directly.">${escapeHtml(chapter.prose)}</textarea><button class="btn primary" id="generate-prose" style="margin-top:12px">${icon("spark")}${chapter.prose ? "Rewrite" : "Write"} this chapter (demo)</button>
+        <div class="section-heading" style="margin-top:28px"><h2>The illustration</h2><span class="status ${chapter.image ? "ready" : ""}">${chapter.image ? "Image ready" : "To illustrate"}</span></div>
+        <label class="field" for="chapter-image-prompt">The scene to illustrate <span class="muted">(optional)</span></label><textarea id="chapter-image-prompt" rows="2" placeholder="Leave blank to use the chapter summary.">${escapeHtml(chapter.imagePrompt || "")}</textarea>${chapter.image ? art("garden", "chapter-art") : '<p class="hint">One illustration per chapter. Text and images are generated separately.</p>'}<button class="btn" id="generate-image" style="margin-top:12px">${icon("spark")}${chapter.image ? "Recreate the image" : "Illustrate"} (demo)</button><p class="hint">Text you enter stays in memory for this session only.</p></article></div>`;
       $$("[data-chapter]").forEach(b => b.onclick = () => { selectedChapter = Number(b.dataset.chapter); renderBook(); $(`[data-chapter="${selectedChapter}"]`).focus(); });
       for (const [id, field] of [["chapter-title", "title"], ["chapter-summary", "summary"], ["chapter-prose", "prose"], ["chapter-continuity", "continuity"], ["chapter-image-prompt", "imagePrompt"]]) $(`#${id}`).oninput = e => { chapter[field] = e.target.value; };
-      $("#save-book").onclick = () => { renderBook(); toast("Modifications conservées en mémoire jusqu'au rechargement, sans sauvegarde serveur."); };
+      $("#save-book").onclick = () => { renderBook(); toast("Changes kept in memory until reload, without saving to a server."); };
       $("#generate-prose").onclick = () => {
-        if (!chapter.title.trim() || !chapter.summary.trim()) { toast("Ajoutez un titre et un résumé pour ce chapitre."); return; }
-        if (chapter.prose && !confirm("Remplacer le texte actuel par un texte de démonstration ?")) return;
-        chapter.prose = `${chapter.title}\n\n${chapter.summary}\n\nLe jour se levait à peine lorsque la porte apparut. Un parfum de terre mouillée flottait dans l'air. Elle posa la main sur la poignée : derrière le bois, quelque chose semblait respirer.\n\n« Et si on essayait ? » murmura-t-elle.\n\n[Texte d'exemple local — à remplacer par la génération MAI dans l'application.]`;
-        renderBook(); toast("Texte d'exemple ajouté. Vous pouvez le modifier.");
+        if (!chapter.title.trim() || !chapter.summary.trim()) { toast("Add a title and summary for this chapter."); return; }
+        if (chapter.prose && !confirm("Replace the current text with demo text?")) return;
+        chapter.prose = `${chapter.title}\n\n${chapter.summary}\n\nDawn was just breaking when the door appeared. The scent of wet earth hung in the air. She placed her hand on the handle: behind the wood, something seemed to be breathing.\n\n“What if we tried?” she whispered.\n\n[Local sample text — to be replaced by MAI generation in the application.]`;
+        renderBook(); toast("Sample text added. You can edit it.");
       };
-      $("#generate-image").onclick = () => { chapter.image = true; renderBook(); toast("Illustration locale affichée. Aucun appel au modèle image."); };
+      $("#generate-image").onclick = () => { chapter.image = true; renderBook(); toast("Local illustration displayed. No image model called."); };
     }
     function showWizard(inspired = false) {
-      wizardStep = 1; draftType = "comic"; draftStyle = "Ligne claire";
+      wizardStep = 1; draftType = "comic"; draftStyle = "Clear line";
       $("#idea").value = inspired ? ideas[ideaIndex].idea : "";
       $("#story-title").value = inspired ? ideas[ideaIndex].title : "";
       $("#chapter-count").value = 4; $("#new-template").value = "standard";
@@ -678,22 +684,22 @@
       $$("[data-type]").forEach(b => b.setAttribute("aria-pressed", b.dataset.type === draftType));
       $$("[data-style]").forEach(b => b.setAttribute("aria-pressed", b.dataset.style === draftStyle));
       $("#comic-options").hidden = draftType !== "comic"; $("#book-options").hidden = draftType !== "book";
-      $("#wizard-back").textContent = wizardStep === 1 ? "Annuler" : "← Retour";
-      $("#wizard-next").innerHTML = `${wizardStep === 1 ? "Choisir mon univers" : wizardStep === 2 ? "Voir mon récapitulatif" : draftType === "comic" ? "Préparer mes scènes (démo)" : "Préparer mon plan (démo)"}${icon("arrow")}`;
+      $("#wizard-back").textContent = wizardStep === 1 ? "Cancel" : "← Back";
+      $("#wizard-next").innerHTML = `${wizardStep === 1 ? "Choose my world" : wizardStep === 2 ? "View my summary" : draftType === "comic" ? "Prepare my scenes (demo)" : "Prepare my outline (demo)"}${icon("arrow")}`;
       $("#wizard-error").textContent = "";
-      if (wizardStep === 3) $("#wizard-summary").innerHTML = `<span class="eyebrow">${draftType === "comic" ? "Bande dessinée" : "Livre illustré"} · ${escapeHtml(draftStyle)}</span><h3 style="margin-top:12px">${escapeHtml($("#story-title").value.trim())}</h3><p>${escapeHtml($("#idea").value.trim())}</p><p class="hint">${draftType === "comic" ? `${templates[$("#new-template").value].label} · ${templates[$("#new-template").value].count} cases` : `${$("#chapter-count").value} chapitres`}</p>`;
+      if (wizardStep === 3) $("#wizard-summary").innerHTML = `<span class="eyebrow">${draftType === "comic" ? "Comic" : "Illustrated book"} · ${escapeHtml(draftStyle)}</span><h3 style="margin-top:12px">${escapeHtml($("#story-title").value.trim())}</h3><p>${escapeHtml($("#idea").value.trim())}</p><p class="hint">${draftType === "comic" ? `${templates[$("#new-template").value].label} · ${templates[$("#new-template").value].count} panels` : `${$("#chapter-count").value} chapters`}</p>`;
     }
     $("#wizard-next").onclick = () => {
-      if (wizardStep === 1 && !$("#idea").value.trim()) { $("#wizard-error").textContent = "Racontez-nous votre idée en quelques mots pour commencer."; $("#idea").focus(); return; }
+      if (wizardStep === 1 && !$("#idea").value.trim()) { $("#wizard-error").textContent = "Tell us your idea in a few words to get started."; $("#idea").focus(); return; }
       if (wizardStep === 2) {
-        if (!$("#story-title").value.trim()) { $("#wizard-error").textContent = "Donnez un titre à votre histoire. Vous pourrez le changer plus tard."; $("#story-title").focus(); return; }
-        if (draftType === "book" && (!$("#chapter-count").checkValidity() || !$("#chapter-count").value)) { $("#wizard-error").textContent = "Choisissez un nombre entier de chapitres entre 1 et 30."; $("#chapter-count").focus(); return; }
+        if (!$("#story-title").value.trim()) { $("#wizard-error").textContent = "Give your story a title. You can change it later."; $("#story-title").focus(); return; }
+        if (draftType === "book" && (!$("#chapter-count").checkValidity() || !$("#chapter-count").value)) { $("#wizard-error").textContent = "Choose a whole number of chapters between 1 and 30."; $("#chapter-count").focus(); return; }
       }
       if (wizardStep < 3) { wizardStep++; updateWizard(); if (wizardStep === 2) $("#story-title").focus(); else $("#wizard-next").focus(); return; }
       const matchingIdea = ideas.find(i => i.idea === $("#idea").value.trim());
       const p = { id: `demo-${Date.now()}`, title: $("#story-title").value.trim(), idea: $("#idea").value.trim(), style: draftStyle, type: draftType, art: matchingIdea?.art || "moon", characters: [], ready: false, boardNumber: 1 };
       if (p.type === "comic") { p.template = $("#new-template").value; p.panels = panelsFor(p.template); } else p.chapters = chaptersFor(Number($("#chapter-count").value));
-      projects.unshift(p); $("#wizard").close(); openProject(p.id); toast("Votre histoire de démonstration est prête à être personnalisée.");
+      projects.unshift(p); $("#wizard").close(); openProject(p.id); toast("Your demo story is ready to customize.");
     };
     $("#wizard-back").onclick = () => { if (wizardStep === 1) $("#wizard").close(); else { wizardStep--; updateWizard(); $("#wizard-next").focus(); } };
     $$("[data-type]").forEach(b => b.onclick = () => { draftType = b.dataset.type; updateWizard(); });

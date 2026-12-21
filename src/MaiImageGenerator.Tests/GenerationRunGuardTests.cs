@@ -17,7 +17,9 @@ public sealed class GenerationRunGuardTests
         var clock = new ManualTimeProvider();
         var document = CreateDocument(clock, maxCalls: ceiling);
         var store = new JsonCheckpoint(document);
-        using var guard = new GenerationRunGuard(document, store.SaveAsync, clock);
+        var execution = CreativeExecutionControl.GetOrCreate(document, document.Id, "board", clock.GetUtcNow());
+        CreativeExecutionControl.Start(execution, clock.GetUtcNow());
+        using var guard = new GenerationRunGuard(document, store.SaveAsync, clock) { Execution = execution };
         var checkpointEntered = NewSignal();
         var releaseCheckpoint = NewSignal();
         var releaseProviders = NewSignal();
@@ -65,6 +67,7 @@ public sealed class GenerationRunGuardTests
         {
             await checkpointEntered.Task.WaitAsync(TestTimeout);
             Assert.Equal(1, guard.Budget.ReservedModelCalls);
+            Assert.Equal(1, execution.ReservedInvocations);
             Assert.Equal(0, providerCalls);
             Assert.Null(store.Json);
             releaseCheckpoint.SetResult();
@@ -78,6 +81,7 @@ public sealed class GenerationRunGuardTests
             Assert.All(document.ScaffoldTraces, trace => Assert.Equal(0, trace.RetryNumber));
             Assert.Equal("call-limit", guard.Budget.StopReason);
             Assert.Equal(ceiling, store.Reload().Budget!.ReservedModelCalls);
+            Assert.Equal(ceiling, Assert.Single(store.Reload().Executions).ReservedInvocations);
             Assert.Equal("call-limit", store.Reload().Budget!.StopReason);
         }
         finally
@@ -91,6 +95,87 @@ public sealed class GenerationRunGuardTests
         Assert.Equal(ceiling, outcomes.Count(reason => reason is null));
         Assert.Equal(contenders - ceiling, outcomes.Count(reason => reason == "call-limit"));
         Assert.Equal(ceiling, store.Reload().Budget!.ReservedModelCalls);
+        Assert.Equal(ceiling, Assert.Single(store.Reload().Executions).ReservedInvocations);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task InvokeAsync_RecoveryRetainsBothLedgersAndHonorsTheStricterCeiling(bool harnessIsStricter)
+    {
+        var clock = new ManualTimeProvider();
+        var document = CreateDocument(clock, maxCalls: harnessIsStricter ? 3 : 1);
+        var execution = CreativeExecutionControl.GetOrCreate(document, document.Id, "board", clock.GetUtcNow());
+        execution.MaxInvocations = harnessIsStricter ? 1 : 3;
+        CreativeExecutionControl.Start(execution, clock.GetUtcNow());
+        var deadline = document.Budget!.Deadline;
+        var store = new JsonCheckpoint(document);
+        using (var guard = new GenerationRunGuard(document, store.SaveAsync, clock) { Execution = execution })
+        {
+            await guard.BeginAttemptAsync(CancellationToken.None);
+            await Assert.ThrowsAsync<HttpRequestException>(() => guard.InvokeAsync<int>(
+                "panel-1", "panel-image", "attempt-1", 2, document.ScaffoldTraces,
+                (_, _) =>
+                {
+                    var saved = store.Reload();
+                    Assert.Equal(1, saved.Budget!.ReservedModelCalls);
+                    Assert.Equal(1, Assert.Single(saved.Executions).ReservedInvocations);
+                    Assert.Equal("reserved", Assert.Single(saved.ScaffoldTraces).Status);
+                    throw new HttpRequestException("Provider outcome unknown.");
+                }, CancellationToken.None));
+        }
+
+        var restored = store.Reload();
+        var recoveredExecution = CreativeExecutionControl.GetOrCreate(restored, restored.Id, "board", clock.GetUtcNow());
+        CreativeExecutionControl.Start(recoveredExecution, clock.GetUtcNow());
+        var recoveredStore = new JsonCheckpoint(restored);
+        using var resumed = new GenerationRunGuard(restored, recoveredStore.SaveAsync, clock) { Execution = recoveredExecution };
+        await resumed.BeginAttemptAsync(CancellationToken.None);
+        var error = await Record.ExceptionAsync(() => resumed.InvokeAsync(
+            "panel-1", "panel-image", "attempt-2", 2, restored.ScaffoldTraces, MustNotInvoke, CancellationToken.None));
+        if (harnessIsStricter)
+            Assert.Equal("invocation-limit", Assert.IsType<CreativeExecutionLimitException>(error).Reason);
+        else
+            Assert.Equal("call-limit", Assert.IsType<GenerationBudgetExceededException>(error).Reason);
+        Assert.Equal(1, recoveredExecution.ReservedInvocations);
+        Assert.Equal(1, restored.Budget!.ReservedModelCalls);
+        Assert.Equal(2, restored.Budget.ReservedAttempts);
+        Assert.Equal(2, recoveredExecution.StartedAttempts);
+        Assert.Equal(deadline, restored.Budget.Deadline);
+        Assert.Single(restored.ScaffoldTraces);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InvokeAsync_UnconfirmedJointReservationNeverInvokesOrRefunds(bool committed)
+    {
+        var clock = new ManualTimeProvider();
+        var document = CreateDocument(clock);
+        var execution = CreativeExecutionControl.GetOrCreate(document, document.Id, "board", clock.GetUtcNow());
+        CreativeExecutionControl.Start(execution, clock.GetUtcNow());
+        var store = new JsonCheckpoint(document);
+        Task Fail(int _, CancellationToken __) => throw new IOException("Unconfirmed reservation.");
+        if (committed)
+            store.AfterSaveAsync = Fail;
+        else
+            store.BeforeSaveAsync = Fail;
+        using var guard = new GenerationRunGuard(document, store.SaveAsync, clock) { Execution = execution };
+
+        await Assert.ThrowsAsync<GenerationBudgetCheckpointException>(() => guard.InvokeAsync(
+            "panel-1", "panel-image", "attempt-1", 2, document.ScaffoldTraces, MustNotInvoke, CancellationToken.None));
+
+        Assert.Equal(1, execution.ReservedInvocations);
+        Assert.Equal(1, document.Budget!.ReservedModelCalls);
+        Assert.Equal(1, store.SaveCount);
+        if (committed)
+        {
+            var restored = store.Reload();
+            Assert.Equal(1, restored.Budget!.ReservedModelCalls);
+            Assert.Equal(1, Assert.Single(restored.Executions).ReservedInvocations);
+        }
+        else
+            Assert.Null(store.Json);
     }
 
     [Fact]

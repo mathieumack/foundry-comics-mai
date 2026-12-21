@@ -1,7 +1,12 @@
 # Documentation
 
+Language: **English** | [Français](README.fr.md)
+
 - [Functional guide](functional-guide.md): workshop navigation, comic and book journeys, board/image processing flows, limits, save/resume behavior, and failures.
 - [Architecture](architecture.md): application components, Azure resources, data flow, identity, and networking.
+- [Comic-script creator](comic-script-creator.md): typed editable scripts, explicit draft proposals, and optional advisory review without approval or image-generation authority.
+- [Creative harness](creative-harness.md): implemented comic control policy, construction logic, creative-role catalog, bounded context, recovery/budget semantics, capability matrix, and roadmap.
+- [Harness design rationale](harness-design-rationale.md): engineering motivation, trade-offs, and a tested failure/recovery example; not a measured production case study.
 - [Requirements](requirements.md): local tools, Azure permissions, model availability, quota, and operational considerations.
 - [Deployment](deployment.md): provision, deploy, verify, update, troubleshoot, and remove an environment with `azd`.
 - [Agent development](agent-development.md): GitHub Copilot specialists, scoped instructions, skills, task assignment, credential-free validation, and setup.
@@ -14,7 +19,14 @@
 - [Functional workflow (SVG)](images/functional-workflow.svg) and its [editable Excalidraw source](images/functional-workflow.excalidraw).
 - [Technical topology and sequence diagrams](architecture.md#azure-topology) in Mermaid.
 - [Functional board and image flows](functional-guide.md#board-processing-flow) in Mermaid.
+- [Creative harness control flow](diagrams/creative-harness.md): a focused, editable Mermaid overview of the implemented comic path.
 
 Each SVG and its Excalidraw source represent the same view; update both together. The technical overview shows application ownership, Service Bus transport and per-image progress. The functional overview separates background comic generation and book planning from foreground chapter actions. The detailed Mermaid diagrams additionally cover infrastructure boundaries, retries, status refresh and composition.
 
 The root [README](../README.md) is the project overview. Keep detailed operational guidance in this directory so the landing page remains concise.
+
+## Publishing languages
+
+Project governance and engineering coordination use English: issues, pull requests, code/comments, commits, agent guidance, and contribution instructions. Every published page in this directory has equivalent English and French versions. English paths remain stable; adjacent `.fr.md` and `.fr.html` pages provide French with reciprocal language navigation. Update both languages in the same change, including section coverage, warnings, examples, and diagram descriptions. Shared SVG/Excalidraw and image assets are not duplicated; page text provides localized context.
+
+Run `pwsh -File .\scripts\validate-doc-links.ps1` from the repository root to check local Markdown links and language pairing/navigation/section coverage. It also checks local HTML resource links under `docs/`. Structural checks do not prove translation quality or live behavior; review equivalent meaning and localized anchors explicitly.
