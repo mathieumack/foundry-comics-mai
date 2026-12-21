@@ -1,0 +1,498 @@
+# Architecture
+
+Langue : [English](architecture.md) | **Français**
+
+Cette page décrit l’application pédagogique telle qu’elle est mise en œuvre, et non une architecture de référence pour la production. Consultez le [guide fonctionnel](functional-guide.md) pour les parcours utilisateur et les flux fonctionnels, et la [FAQ sur la transparence](responsible-ai.md) pour l’usage prévu, les limites de l’IA et les licences.
+
+## Composants de l’application
+
+| Composant | Responsabilité |
+| --- | --- |
+| Blazor WebAssembly | Interface utilisateur, authentification MSAL, bibliothèque de projets limitée au propriétaire, assistant de création d’histoires, éditeurs de BD/chapitres, téléversement de références, affichage de la progression et client API. |
+| API .NET | Frontière HTTP authentifiée, vérifications de propriété, validation, persistance, diffusion en continu des références/artefacts, soumission aux files, création d’ébauches de BD et génération au premier plan des textes/images de chapitres. |
+| Tâche de génération de planches | Consomme la file des planches, réécrit éventuellement les prompts, génère les cases, compose les planches, persiste les états et émet les notifications de progression. |
+| Tâche de génération de plans de livres | Consomme la file des plans de livres, génère et valide des plans structurés, et persiste les chapitres modifiables et les états. |
+| Bibliothèque partagée | Types de données et de configuration interprocessus, contexte Cosmos et messages versionnés. |
+
+Le déploiement comprend quatre services : `web`, `api`, `generationjob` et `bookplanjob`. Seules la génération de planches et la planification de livres passent par des files. Des ressources Azure AI Search et de projet/hôte de capacités Foundry sont provisionnées, mais les services de génération actuels n’effectuent pas de récupération fondée sur la recherche et n’utilisent pas d’orchestration par agents hébergés.
+
+GitHub Actions déploie le même graphe de ressources `azd` à l’aide d’une identité de déploiement fédérée, distincte de l’identité d’exécution de l’application. Des informations d’identification OIDC limitées à la branche authentifient à la fois azd et Azure CLI ; les correspondances de variables d’environnement dans `infra/main.parameters.json` permettent de configurer le pipeline, tandis que `infra/main.bicepparam` reste la source des paramètres de provisionnement. Les exécutions ciblant le même environnement sont sérialisées. Consultez le [déploiement](deployment.md#configure-github-actions) pour la configuration et les limites des autorisations.
+
+La gestion de l’application d’authentification est conditionnelle : sans `EXISTING_ENTRA_CLIENT_ID`, deux modules Microsoft Graph créent/mettent à jour l’application et le principal de service, puis configurent les URI de redirection de la SPA déployée. Avec un ID client existant, les deux modules sont ignorés sans interroger Graph ; un administrateur prend en charge l’application, l’étendue/le consentement et la configuration des redirections en dehors du déploiement continu. Dans les deux modes, l’API et le frontend utilisent le même ID client résolu et l’étendue `access_as_user`. Le paramètre facultatif `EXISTING_ENTRA_API_AUDIENCE` remplace l’URI d’identificateur d’API conventionnel uniquement en mode réutilisation. Cela sépare les droits de déploiement Azure/RBAC des droits de gestion des applications Graph sans modifier l’authentification à l’exécution.
+
+![Vue d’ensemble des composants et des traitements de l’application](images/solution-architecture.svg)
+
+La [source Excalidraw modifiable](images/solution-architecture.excalidraw) accompagne cette vue d’ensemble. Elle omet volontairement les dépendances utilisées uniquement pour le provisionnement et les limites réseau détaillées.
+
+## Atelier frontend
+
+La route racine authentifiée et `/projects` affichent l’atelier créatif/la bibliothèque. Chaque BD ou livre peut y être supprimé définitivement après confirmation explicite. `/new` est un assistant de création d’histoires en trois étapes qui crée un véritable projet limité au propriétaire. L’ébauche de BD est préparée avant la création du projet et transmise à l’éditeur au moyen d’un magasin de brouillons en mémoire à portée limitée ; elle ne devient une planche persistée qu’à la soumission de la génération. La création d’un livre soumet une tâche durable de planification. Une soumission de plan ayant échoué peut être retentée sans créer un autre projet.
+
+L’espace de travail BD conserve les routes de projet et de planche, affiche une scène sélectionnée à côté d’un aperçu adapté au modèle de mise en page et gère les personnages/références partagés via les points de terminaison du projet. Les versions générées, la progression SignalR par case, les tentatives bornées d’actualisation de l’état, les échecs partiels, l’inspection des prompts effectifs et les téléchargements PNG restent disponibles. `/boards/new` conserve la génération libre ; les anciens liens `/?generationId=...` y redirigent.
+
+Chaque notification de fin de case actualise la progression enregistrée et déclenche explicitement un rendu Blazor dès qu’une image individuelle est téléchargée. L’onglet des scènes met à jour à la fois l’illustration sélectionnée et les miniatures de mise en page sans attendre les autres téléchargements d’images ni la composition finale de la planche ; la scène sélectionnée reste inchangée.
+
+Les livres utilisent un navigateur de chapitres et un éditeur actif, une sauvegarde explicite, l’interrogation périodique du plan, une génération des éléments manquants coordonnée par le navigateur et des états indépendants pour le texte et l’image. Des gardes de navigation avertissent des modifications non enregistrées. La rédaction et l’illustration des chapitres nécessitent de garder la page ouverte pendant les opérations de l’API.
+
+Les deux espaces de travail proposent des téléchargements EPUB authentifiés pour le propriétaire via `GET /api/projects/{projectId}/export/epub`. Le service `EpubExportService` de l’API lit un instantané de projet limité à la partition du propriétaire et, pour les BD, les planches limitées à ce même propriétaire. Les lectures de PNG privés exigent en outre le préfixe d’artefacts du propriétaire authentifié. Les livres utilisent l’ordre enregistré des numéros de chapitre et des illustrations facultatives ; les BD utilisent les planches composées par ordre croissant de création, avec des zones d’affichage PNG par page. Les API XML encodent tout le texte rédigé, et les chemins générés dans le paquet n’utilisent jamais d’identifiants ni de titres saisis par l’utilisateur. L’API construit le ZIP dans un fichier temporaire supprimé automatiquement, revient au début du fichier uniquement après un empaquetage réussi et le diffuse avec `Cache-Control: no-store` ; en cas d’annulation ou d’échec, elle supprime le fichier partiel. Aucun artefact d’export n’est conservé dans Storage. Le client HTTP authentifié existant du navigateur obtient la réponse avant qu’une URL d’objet éphémère ne déclenche le téléchargement ; CORS expose uniquement l’en-tête de réponse supplémentaire contenant le nom de fichier. Consultez la section sur l’[export EPUB](functional-guide.md#export-as-an-epub-ebook) pour les exigences de contenu et les limites des liseuses.
+
+L’interface générale utilise des jetons de thème CSS et des composants Radzen. Le mode clair/sombre suit par défaut la préférence du navigateur ; seul le choix du thème est stocké localement. Les illustrations de la bibliothèque identifient le format, et ne sont pas des couvertures générées. La [conception UX](ux-design.md) et le prototype consignent les choix de conception, et non une surface de déploiement supplémentaire.
+
+## Topologie Azure
+
+```mermaid
+flowchart TB
+    Browser[Navigateur utilisateur] -->|Chargement de l’application Blazor| SWA[Static Web Apps - West Europe]
+    Entra[Microsoft Entra ID] -->|Connexion et jeton API| Browser
+    Browser -->|Jeton d’accès Entra sur HTTPS| API[API Container Apps - entrée publique]
+    Browser <-->|Notifications authentifiées| SignalR[Azure SignalR Service]
+    subgraph VNet[Réseau virtuel]
+        subgraph CAE[Environnement Container Apps]
+            API
+            Dapr[Sidecar Dapr de l’API]
+            BoardJob[Tâche de génération de planches]
+            PlanJob[Tâche de génération de plans de livres]
+        end
+        PE[Points de terminaison privés et DNS privé]
+    end
+    API --- Dapr
+    API --> PE
+    BoardJob --> PE
+    PlanJob --> PE
+    PE --> Storage[Storage - blobs]
+    PE --> ServiceBus[Service Bus Premium - files]
+    PE --> Cosmos[Cosmos DB]
+    PE --> Foundry[Microsoft Foundry et déploiements MAI]
+    PE --> Search[AI Search - dépendance provisionnée]
+    Dapr -->|Liaison de sortie avec identité managée| SignalR
+    API -->|Soumission des messages de planches et de plans de livres| ServiceBus
+    ServiceBus -->|generation-jobs - KEDA et PeekLock| BoardJob
+    ServiceBus -->|book-plan-jobs - KEDA et PeekLock| PlanJob
+    BoardJob -->|panel-generation-started et completed| ServiceBus
+    ServiceBus -->|Liaisons d’entrée avec identité managée| Dapr
+    Dapr -->|Rappels internes de notification| API
+    Browser -.->|Lecture des états et images ; actualisation active toutes les 5 s| API
+    ACR[Container Registry] --> API
+    ACR --> BoardJob
+    ACR --> PlanJob
+    API -. télémétrie .-> Monitor[Application Insights et Log Analytics]
+    BoardJob -. télémétrie .-> Monitor
+    PlanJob -. télémétrie .-> Monitor
+```
+
+Le navigateur exécute Blazor et appelle directement l’API ; Static Web Apps n’est pas un proxy d’API. Dans l’éditeur de BD, l’onglet des scènes affiche en grand l’image de la case sélectionnée à côté d’un aperçu compact et cliquable de la mise en page. L’onglet de la planche finale affiche uniquement la planche assemblée. Les images des cases et des planches s’ouvrent dans une visionneuse plein écran. Static Web Apps est déployé en West Europe, indépendamment de la région principale. L’environnement Container Apps dispose d’une entrée API externe et d’une intégration VNet pour l’accès privé aux services backend. Storage, Cosmos DB, AI Search et Foundry utilisent des points de terminaison privés. Container Registry est public dans le déploiement de référence et dispose aussi d’un point de terminaison privé.
+
+SignalR fonctionne en mode Default : l’API héberge le hub réservé à l’envoi de notifications serveur, tandis que le service gère les connexions clientes. La négociation associe l’identifiant de l’utilisateur authentifié à la connexion. Static Web Apps, l’API authentifiée et SignalR restent des points d’entrée publics.
+
+L’API fournit explicitement au SDK SignalR son objet d’authentification Azure Identity partagé, afin que l’authentification par identité managée de Container Apps utilise le point de terminaison d’identité de la plateforme plutôt que l’IMDS des machines virtuelles. Tant qu’une planche est en attente ou en cours de traitement, l’éditeur recharge aussi l’état persisté toutes les cinq secondes. Cela complète les notifications poussées, récupère les événements manqués et permet d’obtenir la planche assemblée après la fin de la dernière case.
+
+## Séquence de génération
+
+```mermaid
+sequenceDiagram
+    actor User as Utilisateur
+    participant Web as Blazor
+    participant API
+    participant DB as Cosmos DB
+    participant Queue as File Service Bus des planches
+    participant Job as Tâche de planche
+    participant MAI as Modèles MAI de Foundry
+    participant Blob
+    participant Events as Files Service Bus d’événements de case
+    participant Dapr as Sidecar Dapr de l’API et rappels
+    participant SignalR as Azure SignalR
+    opt Ébauche à partir d’une histoire
+        User->>Web: Décrire l’histoire
+        Web->>API: Demander une ébauche avec un jeton Entra
+        API->>MAI: Générer titre, contexte et cases structurés
+        MAI-->>API: Renvoyer l’ébauche et les données d’usage disponibles
+        API->>Blob: Enregistrer la trace d’ébauche limitée au propriétaire
+        API-->>Web: Renvoyer brouillon modifiable, trace et ID d’ébauche
+    end
+    Web->>API: Créer projet, personnages et références
+    API->>DB: Enregistrer les métadonnées limitées au propriétaire
+    API->>Blob: Enregistrer les références téléversées
+    User->>Web: Examiner mise en page, prompts et personnages sélectionnés
+    Web->>API: Soumettre une planche dans le projet
+    API->>DB: Persister la génération Pending comme point d’ancrage du nettoyage
+    API->>Blob: Conserver les octets de référence privés limités au propriétaire et à l’exécution
+    API->>DB: Persister un instantané d’entrée immuable versionné
+    API->>Queue: Mettre en file un message de schéma 3 avec l’ID d’exécution
+    API-->>Web: Renvoyer la planche enregistrée, et non le résultat généré
+    Queue->>Job: Livrer le travail
+    Job->>DB: Vérifier le cycle de vie propriétaire/projet ; persister la tentative d’exécution
+    loop Préparer prompts et références des cases
+        opt Réécriture activée
+            Job->>MAI: Réécrire le prompt de scène
+        end
+        Job->>Blob: Lire et vérifier les références conservées de l’instantané
+    end
+    Note over Web,API: Actualiser aussi l’état toutes les 5 s tant qu’il est Pending ou Processing
+    par Chaque image préparée dans la limite de concurrence configurée
+        Job->>Events: Mettre en file une notification de début de case
+        Job->>MAI: Générer une image à partir du texte seul ou guidée par références
+        opt Échec transitoire et tentatives restantes
+            MAI-->>Job: Échec et Retry-After facultatif
+            Note over Job,MAI: Respecter le délai fournisseur ; HTTP 429 sans délai attend au moins 60 s
+            Job->>MAI: Retenter la requête d’image
+        end
+        alt Image disponible
+            Job->>Blob: Enregistrer le PNG de la case
+            Job->>DB: Enregistrer la case Completed et son chemin
+        else Rejet permanent ou tentatives d’image épuisées
+            Job->>DB: Enregistrer la case Failed et l’erreur
+        end
+        Job->>Events: Mettre en file une notification de fin de case
+        Events->>Dapr: Livrer l’événement via la liaison d’entrée Service Bus
+        Dapr->>SignalR: Liaison de sortie avec ownerId comme user
+        SignalR-->>Web: Notifier l’utilisateur propriétaire
+        Web->>API: Actualiser l’état enregistré et les artefacts disponibles
+        API-->>Web: État et flux d’images privés disponibles
+        Web->>Web: Afficher chaque scène et miniature téléchargées
+    end
+    loop Toutes les 5 secondes tant que la composition finale est Processing
+        Web->>API: Actualiser l’état faisant autorité même si des événements ont été manqués
+    end
+    Job->>Blob: Enregistrer la planche composée avec des emplacements réservés si nécessaire
+    Job->>DB: Marquer la planche Completed
+    Web->>API: Lire l’état et télécharger les artefacts
+    API-->>Web: État et flux d’images autorisés pour le propriétaire
+```
+
+Le worker demande les cases ordinaires en 1024 x 1024 et les emplacements pleine largeur en 1365 x 768, dans la limite MAI de 1 048 576 pixels. Il prépare les prompts et les références avant de lancer les requêtes d’images indépendantes avec une concurrence bornée, sérialise les points de contrôle Cosmos à mesure que chaque case atteint un état terminal et ne compose qu’une fois tous les traitements de cases terminés. La composition recadre sans déformation selon les emplacements de la planche sélectionnée. Une case en échec laisse un emplacement réservé sans annuler les autres cases ni empêcher l’achèvement de la planche.
+
+### Chemins d’invocation des images
+
+- **Cases de BD :** la tâche de planche réécrit éventuellement le contexte figé et le texte de scène avec un agent conversationnel Agent Framework. Les exécutions fondées sur un instantané résolvent les personnages sélectionnés et les octets de référence conservés depuis leur instantané accepté, et non depuis les métadonnées courantes du projet, puis combinent les références en une planche de référence. Les anciennes exécutions conservent le chemin historique utilisant les références en cours. La génération à partir du texte seul appelle `/mai/v1/images/generations` avec les entiers `width` et `height` ; la génération guidée par références utilise l’opération de retouche d’image du SDK sur `/mai/v1` avec `size` en multipart. Les requêtes d’images utilisent l’étendue de jeton Cognitive Services.
+- **Illustrations de chapitres :** `BookService` utilise le prompt d’image enregistré ou en construit un à partir du contexte, du titre, du résumé et de la continuité. Il ne transmet aucune planche de référence au `FoundryImageGenerator` de l’API, qui appelle `/mai/v1/images/generations` avec les entiers `width` et `height` pour une image de 1024 x 1024.
+- **Texte :** les agents conversationnels de l’API/des tâches utilisent `/openai/v1/` avec l’étendue de jeton `https://ai.azure.com/.default`.
+
+Les deux chemins d’images enregistrent des artefacts privés dans `generations`. La régénération d’un chapitre écrase un chemin d’image stable ; une nouvelle planche de BD reçoit un nouvel ID de génération.
+
+### Traçabilité des requêtes
+
+Chaque invocation de modèle enregistre une `AiGenerationTrace` : fournisseur, modèle/déploiement configuré, opération, ID de requête/corrélation sûr, heures UTC de début/fin, durée, résultat et nombres de jetons d’entrée/de sortie/totaux pouvant chacun être nuls indépendamment. Les requêtes d’images enregistrent aussi le nombre et les dimensions demandés. Les réécritures de prompts et les images ont des enregistrements distincts sur chaque case ; les requêtes de plan de livre, de texte de chapitre et d’image de chapitre conservent leurs propres listes. Les nouvelles tentatives ajoutent des requêtes au lieu de combiner les données d’usage. Composer une planche n’est pas une invocation de modèle et n’invente aucun enregistrement d’usage supplémentaire.
+
+L’usage n’est `provider-reported` que si la réponse fournit des compteurs. Les compteurs absents restent nuls ; les totaux ne sont ni déduits de données partielles ni additionnés entre requêtes. Le contrat prend aussi en charge un usage explicitement `estimated`, mais l’application n’estime actuellement pas les jetons. Les échecs de capture des métadonnées émettent une télémétrie opérationnelle sans les charges utiles du modèle et ne font pas échouer une génération de contenu par ailleurs réussie.
+
+Les types d’usage du SDK de conversation peuvent normaliser les champs absents à zéro ; un décorateur `ChatClient` par requête capture donc la présence des champs dans la réponse avant la normalisation au niveau de l’agent. Il ne conserve que les compteurs et les ID de corrélation autorisés, jamais la réponse brute. Son code source est lié aux trois projets backend pour réutiliser leur dépendance OpenAI existante sans ajouter cette dépendance à la bibliothèque d’entités partagée.
+
+Les documents de projet utilisent le schéma 3 ; les nouvelles générations de BD utilisent le schéma 4 avec les données intégrées de traces, d’instantané et de tentatives, et passent au schéma 5 lorsque des commandes de versions de case sont acceptées. Les anciens documents se chargent avec des collections de traces/tentatives/versions vides et sans instantané. Les réponses API n’exposent que les champs de trace autorisés. Le navigateur les conserve lors de l’actualisation de l’état des cases et affiche des indicateurs compacts pour les images, prompts effectifs, ébauches, plans de livres et textes. Les détails apparaissent au survol, au focus clavier ou à l’activation tactile ; un usage inconnu n’est jamais affiché comme zéro.
+
+L’usage de l’ébauche est enregistré immédiatement dans `<sha256-owner-prefix>/<scaffold-id-N>/scaffold-trace.json`, dans le conteneur privé `generations`. L’API renvoie un ID d’ébauche opaque, et non une déclaration d’usage modifiable par le client. Enregistrer l’ébauche dans un nouveau projet ou une nouvelle planche résout ses métadonnées sous le propriétaire authentifié et rattache les traces ainsi que l’ID du fichier annexe dans Cosmos. La suppression du projet inclut les préfixes de ces fichiers annexes liés. Les identifiants de projet et de planche restent générés indépendamment, préservant le comportement de création/nouvelle tentative. Seules les métadonnées de trace figurent dans le fichier annexe ; le texte du brouillon transite toujours par le navigateur jusqu’à son enregistrement. Les fichiers annexes d’ébauches non rattachées n’expirent pas automatiquement et restent présents jusqu’à la suppression de l’environnement. Si la persistance du fichier annexe échoue, le brouillon généré et la trace en mémoire sont tout de même renvoyés, sans ID d’ébauche.
+
+L’historique des requêtes décrit les appels aux modèles, et non la paternité des modifications manuelles ultérieures ni un registre de facturation. Consultez la page sur l’[IA responsable](responsible-ai.md#what-generation-trace-and-usage-data-is-retained) pour les limites de conservation et de confidentialité.
+
+### Budgets durables des exécutions de BD
+
+L’API enregistre un `Budget` de version 1 sur chaque planche acceptée avant de la mettre en file. La section de configuration serveur `GenerationBudget` définit `MaxModelCalls` (64 par défaut, de 1 à 1 000), `MaxAttempts` (32, de 1 à 100), `MaxRetriesPerStage` (3, de 0 à 10) et `MaxDurationSeconds` (1 800, de 1 à 86 400). Les variables d’environnement .NET correspondantes sont `GenerationBudget__MaxModelCalls`, `GenerationBudget__MaxAttempts`, `GenerationBudget__MaxRetriesPerStage` et `GenerationBudget__MaxDurationSeconds`. Configurez-les sur l’API et le worker de planches pour appliquer une politique cohérente aux exécutions nouvelles et anciennes. Ce sont des valeurs opérationnelles par défaut, pas des critères d’approbation du coût ou de la qualité du produit, ni des seuils de performance par étape pour la mise en production.
+
+La politique et l’échéance absolue sont figées pour cette exécution. Le temps passé en file, les délais de reprise imposés par le fournisseur, les nouvelles livraisons et les corrections ultérieures de cases ne les réinitialisent pas. Chaque exécution réserve une tentative avant de commencer. Chaque réécriture de prompt ou requête d’image incrémente atomiquement le compteur d’appels réservés de l’exécution et celui de son étape logique stable. Elle enregistre également une trace limitée aux champs autorisés **avant** d’appeler le modèle. Un verrou commun protège toutes les réservations et tous les points de contrôle des cases en parallèle ; l’ETag Cosmos du document de génération départage les processus concurrents. Une écriture échouée ou dont le résultat est incertain ne peut pas autoriser l’appel. Les nouvelles tentatives du SDK sont désactivées dans le worker de planches : chaque nouvelle tentative auprès du fournisseur exige donc une autre réservation. Les étapes de génération d’images respectent aussi le paramètre de nouvelle tentative figé pour les images ; le plus petit plafond s’applique. Une réécriture de prompt n’est jamais retentée automatiquement.
+
+Une réservation n’est jamais restituée, même en cas d’annulation, de réponse perdue ou d’arrêt du processus. Les réservations bornent le travail potentiel du fournisseur, pas le nombre d’images réussies ni la facturation. Une trace enregistrée comme `reserved` sans point de contrôle terminal indique un **résultat fournisseur inconnu** : le processus a pu s’arrêter avant l’envoi ou après l’acceptation par le fournisseur. `ProviderOutcome` distingue les résultats inconnus des réponses et des réussites observées. Les compteurs d’utilisation absents restent nuls ou `unavailable`. L’application ne dispose d’aucune source tarifaire versionnée configurée : **le coût est indisponible** et aucune estimation monétaire n’est affichée.
+
+Lorsque le budget est épuisé, le système enregistre `call-limit`, `retry-limit`, `attempt-limit` ou `deadline`, une erreur de génération facile à comprendre et un état d’échec terminal, au lieu de laisser le travail automatique en attente. L’annulation liée à l’arrêt du processus ou au verrou reste récupérable dans les limites du budget initial. Les cases réussies, les versions sélectionnées et les artefacts de planche sont conservés. La génération de candidats supplémentaires exige un solde suffisant ; la sélection explicite et la composition des illustrations déjà enregistrées restent possibles sans appel à un modèle. Pour poursuivre la génération après l’échéance ou l’épuisement des limites cumulées, lancez une nouvelle exécution de planche. Modifier la configuration ne reconstitue pas le budget d’une exécution existante.
+
+Les réponses de détail de génération et les diagnostics d’étape dépliables dans l’atelier exposent les limites figées, les compteurs de réservations, l’échéance, l’opération, l’état et l’heure de mise à jour des étapes, ainsi que le motif d’arrêt. Les points de contrôle couvrent le chargement des références conservées, les réécritures de prompts, les images de chaque case, la composition et l’enregistrement de l’artefact final. Une étape `processing` dont l’heure de mise à jour ne change plus indique où le travail s’est bloqué, sans exposer les charges utiles du modèle. Les événements d’étape utilisent les propriétés structurées `RunId`, `StageId`, `Operation`, `AttemptId`, `InputVersion`, `Status`, `ReservedCalls` et `StopReason`. Ils ne journalisent jamais les histoires, les prompts, les octets des références, les corps de réponse du fournisseur ni les informations d’identification. Ce périmètre couvre les métadonnées durables de génération ; ce n’est pas un second système global de journalisation. La télémétrie asynchrone plus générale reste suivie dans l’issue #55.
+
+Les champs de budget et de trace sont additifs. Les messages en file de schémas 2/3/4 et les projets enregistrés restent lisibles. Une ancienne génération sans budget en reçoit un, une seule fois sous le contrôle de son ETag, à sa prochaine exécution. Les tentatives et l’historique de traces dédupliqué alimentent des compteurs prudents. `HistoricalConsumptionKnown=false` signale explicitement que la consommation antérieure à la mise à niveau ne peut pas être entièrement reconstituée. L’échéance démarre à cette initialisation, et non à une date d’acceptation historique supposée. **Remplacez tous les anciens workers de planches avant d’activer le producteur API qui gère les budgets** : les anciens workers ne font pas respecter ces champs additifs. Aucune migration ni rétrogradation des messages en file n’est nécessaire. La création d’ébauches et la génération de chapitres au premier plan, ainsi que les tâches de planification de livres, sont des opérations distinctes qui n’entrent pas dans le budget d’une exécution de planche de BD.
+
+### Entrées de BD immuables et corrélation
+
+La soumission d’une planche de projet et la génération libre persistent toutes deux un `InputSnapshot` version 1 avant la mise en file. Il fige le titre, la description, le contexte, la décision de réécriture, la mise en page, les prompts/sélections ordonnés des cases et les noms/descriptions des personnages sélectionnés (actuellement le champ `Name` du personnage). Chaque référence sélectionnée est copiée dans le conteneur privé `generations` sous `<sha256-owner-prefix>/<run-id-N>/input-<reference-id>-<content-sha256>`. L’instantané conserve son nom de fichier/type de contenu d’origine et sa version de contenu SHA-256. Les téléversements n’écrasent pas les entrées conservées ; les workers valident le chemin exact limité au propriétaire/à l’exécution ainsi que les octets. Remplacer, détacher ou supprimer une référence source ne peut pas invalider une exécution acceptée.
+
+L’instantané enregistre aussi les noms configurés des déploiements texte/image, les libellés facultatifs de version de modèle, la taille d’image, le parallélisme, les paramètres de nouvelle tentative et les versions explicites d’implémentation des prompts/mises en page (`board-prompts/1`, `board-layouts/1`). Ces versions couvrent les instructions/enveloppes de réécriture, les indications sur les personnages, la préparation des planches de référence, les dimensions (carré de 1024 ou paysage de 1365 × 768) et les règles de mise en page/composition. Les modifications de ces implémentations exigent une incrémentation de version et une prise en charge explicite par le consommateur ; les instantanés non pris en charge échouent plutôt que d’utiliser silencieusement des entrées différentes. Les workers utilisent les déploiements/paramètres figés, y compris pour la composition. Le point de terminaison, les informations d’identification, la politique de sécurité et l’environnement d’exécution installé restent du ressort des opérations de déploiement, et non des entrées créatives approuvées par l’utilisateur. Les libellés de version de modèle peuvent être nuls ; les versions réelles inconnues ne sont jamais déduites des noms de déploiement. Les mises à niveau des déploiements du fournisseur peuvent toujours modifier le résultat.
+
+`RunId` est égal à l’ID de génération. Chaque exécution qui commence le traitement ajoute un nouvel UUID de tentative persisté et une heure de début ; l’annulation, l’échec et l’achèvement enregistrent une heure de fin/un résultat. Les nouvelles tentatives fournisseur au sein d’une exécution partagent son ID de tentative, mais ajoutent des traces d’invocation distinctes. Une nouvelle livraison par la file crée une autre tentative sous la même exécution logique ; elle réutilise les prompts effectifs correctement enregistrés aux points de contrôle et les cases terminées. Une perte de processus avant le dernier point de contrôle peut laisser une tentative sans heure de fin. Il s’agit de corrélation, et non d’une garantie de traitement exactement une fois ou de résultat déterministe.
+
+Les réponses authentifiées de détail de génération exposent `Run` avec les métadonnées d’instantané/version, les paramètres, les empreintes de contenu des références et l’historique des tentatives ; les traces de case portent `AttemptId`. Elles n’exposent pas les adresses des blobs conservés. Les références de personnages de l’instantané incluent un `ContentUri` authentifié sous `/api/generations/{generationId}/references/{referenceId}/content`, qui valide la portée propriétaire/exécution et les empreintes de contenu sans utiliser les métadonnées sources. Les anciens enregistrements sans références conservées renvoient `404` sur cette route. Les réponses de détail des exécutions fondées sur un instantané utilisent les sélections figées sans interroger les métadonnées créatives courantes du projet. Les workers lisent toujours le projet parent exclusivement pour les vérifications de propriétaire, de relation et de cycle de vie de suppression. Les informations de version de scénario/bible ne sont pas synthétisées : ces entrées n’existent pas encore et nécessiteront une évolution explicite de l’instantané lors de leur introduction.
+
+Les instantanés et les octets conservés ont la même durée de vie que leur génération/projet, sans expiration automatique. Avant de créer la génération ou de copier les octets, l’API acquiert un bail de soumission de projet protégé par ETag. La suppression et les soumissions concurrentes refusent un bail récent, empêchant une course entre le nettoyage et la conservation des références. La capture/mise en file a un délai d’annulation de trois minutes ; le bail est libéré après la soumission et expire au bout de 30 minutes en cas de perte du processus ou de conflit de libération avec des modifications concurrentes du projet. Un conflit de libération n’écrase jamais ces modifications. Le document de génération est ensuite enregistré comme point d’ancrage du nettoyage ; les échecs de copie des références, d’enregistrement de l’instantané ou de mise en file ne renvoient jamais une acceptation réussie. Ils laissent un état d’échec ou d’attente récupérable et les éventuelles copies partielles sous le préfixe de suppression de cette génération. Un arrêt brutal entre la persistance Cosmos et la mise en file reste soumis à la limite existante de file non transactionnelle. La suppression du projet supprime les instantanés avec les documents de génération et tous les blobs conservés/partiels, même si les personnages sources ont été supprimés. Les ID des références sources restent également repérables via les instantanés pour le nettoyage des références exclusives.
+
+Les anciens documents de génération de schéma 2/3 restent lisibles et exécutables sans reconstitution a posteriori des faits au moment de la soumission : `InputSnapshot` et `Run` dans l’API restent nuls, et l’ancien comportement utilisant les références en cours est explicite. Les consommateurs de planches acceptent le schéma de file 2 (ancien) et le schéma 3 (qui exige un instantané persisté valide et un ID d’exécution correspondant) ; les nouvelles soumissions émettent le schéma 3. **Déployez les workers compatibles avant d’activer le nouveau producteur API.** Les anciens workers rejettent le schéma 3 plutôt que d’exécuter un travail accepté avec des métadonnées courantes ; ne les laissez pas consommer les nouveaux messages pendant le déploiement. Ne rétrogradez jamais un message fondé sur un instantané pour le faire accepter par un ancien worker.
+
+### Versions ciblées des cases et recomposition
+
+Les planches fondées sur un instantané prennent en charge `POST /api/generations/{id}/panels/{number}/attempts` et `PUT /api/generations/{id}/panels/{number}/selection`. L’authentification fournit le propriétaire ; les deux commandes utilisent des lectures limitées à sa partition et un bail de soumission de projet pour se coordonner avec la suppression. Un UUID généré par le client identifie chaque tentative ou sélection acceptée. Les commandes portent `ExpectedRevision` ; l’ETag de la planche arbitre les écritures simultanées. Réutiliser un UUID accepté avec des entrées identiques n’a aucun effet (ou redistribue un travail encore en attente), tandis que des entrées différentes ou des révisions périmées renvoient `409`. Une seule commande s’exécute par planche à la fois.
+
+Une nouvelle tentative sur une case en échec copie le prompt accepté et le prompt effectif préparé de la version en échec spécifiée, en conservant les références, les indications d’identité, les paramètres et la mise en page de l’instantané original. Une version révisée fige le texte de scène explicitement soumis et l’utilise littéralement, sans autre réécriture automatique. Une version rejetée pour des raisons de sécurité ne peut pas être retentée sans modification : l’utilisateur doit réviser le prompt de manière appropriée. Cette protection vérifie l’historique complet des versions de la case, y compris les prompts acceptés et effectifs, pour qu’un ancien échec technique ne puisse pas relancer des entrées rejetées ensuite pour des raisons de sécurité. Aucun rejet ne déclenche de réécriture de prompt destinée à le contourner. Les anciennes planches sans entrées conservées restent lisibles, mais nécessitent une nouvelle planche fondée sur un instantané avant toute génération ciblée.
+
+Le résultat initial de la case est conservé comme version d’UUID `00000000-0000-0000-0000-000000000000` lors de la première utilisation ; les UUID des versions suivantes sont égaux aux ID de commande. Les candidats ont des états, problèmes, traces et chemins d’images privés indépendants. Générer un candidat ne modifie ni la case sélectionnée, ni les autres cases réussies, ni le dernier PNG composé. Seule la sélection explicite d’une version réussie modifie la projection de cette case et met la composition en file ; la sélection délibérée d’une ancienne version est prise en charge. La complétude continue de décrire les illustrations sélectionnées, et non le dernier candidat. Les lectures d’images de version sont authentifiées sur `/api/generations/{id}/panels/{number}/versions/{versionId}/image` ; les réponses ne contiennent aucune adresse de blob privé.
+
+Les messages de file de schéma 4 ajoutent `Operation` (`panel` ou `compose`), `CommandId`, `PanelNumber` et `Revision`, avec les identifiants existants de propriétaire/projet/exécution. Un ID de transport stable de planche/commande protège les nouvelles tentatives ordinaires de soumission. Les consommateurs continuent de traiter les schémas 2/3, mais ignorent les livraisons obsolètes de planches entières après l’acceptation d’une commande de case. **Déployez les workers compatibles avec le schéma 4 avant la nouvelle API ; ne mélangez pas d’anciens workers sur la file une fois le producteur activé.** Les schémas non pris en charge sont refusés par défaut, sans jamais être rétrogradés en régénération de planche entière.
+
+```mermaid
+sequenceDiagram
+    actor User as Utilisateur
+    participant Web
+    participant API
+    participant DB as Cosmos DB
+    participant Queue as File
+    participant Job as Tâche
+    participant MAI
+    participant Blob
+    User->>Web: Retenter les entrées figées en échec ou approuver un prompt révisé
+    Web->>API: UUID de tentative et révision attendue
+    API->>DB: Enregistrer le candidat et la commande en attente avec ETag
+    API->>Queue: Commande de case de schéma 4
+    Queue->>Job: Livrer ou reprendre la commande acceptée
+    Job->>DB: Revendiquer l’exécution et enregistrer les entrées préparées
+    Job->>MAI: Générer uniquement l’image ciblée si aucun artefact n’est enregistré
+    Job->>Blob: Créer le PNG candidat immuable
+    Job->>DB: Enregistrer le candidat sans modifier la sélection
+    User->>Web: Sélectionner explicitement une version de case réussie
+    Web->>API: UUID de sélection et révision attendue
+    API->>DB: Enregistrer la sélection et la commande de composition avec ETag
+    API->>Queue: Commande compose de schéma 4
+    Queue->>Job: Composer les images sélectionnées sans requêtes aux modèles
+    Job->>Blob: Créer le PNG immuable de la planche
+    Job->>DB: Publier uniquement pour la révision de sélection acceptée
+```
+
+Avant d’appeler un fournisseur, le worker enregistre conditionnellement à un point de contrôle une revendication d’exécution unique et un bail de 30 minutes. Son délai d’exécution lié est de 25 minutes, inférieur à l’expiration du bail. Une livraison concurrente planifie un réveil de transport distinct à l’expiration du bail et n’est acquittée qu’après réussite de cette planification ; la contention ne consomme pas les nouvelles tentatives immédiates sur échec. La perte brutale du processus permet la reprise du bail. Chaque point de contrôle/publication est protégé par l’identité de commande, la révision, l’identité d’exécution, l’expiration et l’ETag ; les conflits n’écrasent jamais aveuglément un agrégat périmé.
+
+Les PNG de cases utilisent les noms immuables `<owner-hash>/<run-id-N>/panel-<number>-<command-id-N>.png` et des téléversements conditionnels en création seule. Les résultats initiaux de planche entière utilisent des chemins distincts `initial-panel-<number>-<attempt-id-N>.png` et `initial-board-<attempt-id-N>.png`, afin qu’une exécution de planche entière qui se chevauche ne puisse pas écraser les illustrations conservées dans l’historique des versions ; les ETag rejettent sa publication périmée. La récupération recherche un PNG enregistré valide avant de demander une autre image, couvrant un arrêt brutal après le téléversement mais avant le point de contrôle du résultat Cosmos. Un doublon déjà validé ne produit aucun artefact ni aucune version supplémentaire. La composition lit uniquement les images sélectionnées (avec des emplacements réservés pour les cases en échec), ne demande jamais les images manquantes des autres cases et publie le fichier immuable `board-<command-id-N>.png` uniquement pour sa révision de sélection acceptée. La planche précédente reste disponible en cas d’échec ; l’export EPUB refuse une sélection dont la composition n’a pas encore réussi.
+
+La frontière avec le fournisseur reste **au moins une fois, et non une facturation exactement une fois** : un dépassement de délai ou un arrêt brutal après l’acceptation par le fournisseur, mais avant l’enregistrement d’un artefact exploitable, laisse un résultat incertain. La récupération ou les nouvelles tentatives fournisseur peuvent émettre une autre requête facturée. Les tests déterministes d’arrêt brutal vérifient la récupération aux points de contrôle et cette incertitude, et non des garanties de facturation du fournisseur en conditions réelles.
+
+Cosmos et Service Bus ne constituent toujours pas une boîte d’envoi transactionnelle. Si l’envoi échoue ou si l’API s’arrête brutalement après avoir accepté une commande, `PendingCommandId` reste disponible dans les lectures de détail. `POST /api/generations/{id}/commands/{commandId}/resume` redistribue cette commande acceptée sans réviser les entrées ni créer une autre version, y compris après réouverture de l’éditeur. La fenêtre de détection des doublons de dix minutes de Service Bus s’applique toujours. Ces opérations ne réparent pas sans intervention la fenêtre d’arrêt brutal entre persistance et mise en file.
+
+### Livraison des notifications
+
+La tâche de planche écrit des contrats limités au propriétaire dans les files Service Bus `panel-generation-started` et `panel-generation-completed`. Les tâches Container Apps Jobs n’hébergent pas de sidecars Dapr managés. Le sidecar de l’API consomme ces files via des liaisons d’entrée Service Bus à identité managée, appelle le contrôleur de notification et envoie via la liaison de sortie Azure SignalR en utilisant l’ID du propriétaire dans les métadonnées `user`.
+
+Les messages ciblent le hub `notificationhub` dérivé d’ASP.NET, et non une diffusion générale/un groupe. Web négocie sur `/hubs/notifications` avec son jeton Entra destiné à l’API et s’actualise après les événements de fin. Les sessions Cosmos indépendantes signifient qu’un événement peut précéder la visibilité du dernier artefact/état ; Web utilise des nouvelles tentatives bornées. Le rappel demande explicitement un rendu Blazor après chaque téléchargement d’image et après l’actualisation de l’état, pour que l’onglet des scènes n’attende pas la composition finale ni un autre événement d’interface. L’interrogation toutes les cinq secondes continue tant que la génération est active, y compris après le dernier événement de case jusqu’à la fin de la composition. Les événements sont des indications, et non l’enregistrement durable de l’état.
+
+## Génération de livres
+
+```mermaid
+sequenceDiagram
+    actor User as Utilisateur
+    participant Web as Blazor
+    participant API
+    participant DB as Cosmos DB
+    participant Queue as File des plans de livres
+    participant Job as Tâche de plan de livre
+    participant Text as MAI-Thinking-1
+    participant Image as MAI-Image-2.5-Pro
+    participant Blob
+    Web->>API: Créer un Book à partir de l’idée source
+    API->>DB: Enregistrer le projet limité au propriétaire
+    Web->>API: Demander un plan de 1 à 30 chapitres
+    API->>DB: Enregistrer le plan Pending et l’ID de requête
+    API->>Queue: Mettre en file le message de plan de livre de schéma 1
+    API-->>Web: 202 Accepted
+    Queue->>Job: Livrer le travail
+    Job->>DB: Vérifier propriétaire, ID de requête et état
+    Job->>Text: Générer un plan global structuré
+    Job->>DB: Enregistrer les chapitres modifiables validés et l’état
+    loop Pendant la planification
+        Web->>API: Interroger le plan enregistré
+        API-->>Web: Plan/état courant
+    end
+    User->>Web: Examiner et modifier les chapitres
+    Web->>API: Enregistrer les modifications du plan et du texte
+    API->>DB: Persister les valeurs modifiées
+    opt Action explicite sur le texte
+        Web->>API: Générer le texte du chapitre sélectionné
+        API->>DB: Enregistrer le prompt et l’état Processing
+        API->>Text: Envoyer le plan global et les textes des chapitres précédents
+        API->>DB: Enregistrer le texte ou l’erreur indépendante
+        API-->>Web: Résultat d’étape enregistré
+    end
+    opt Action explicite d’illustration
+        Web->>API: Générer l’image du chapitre sélectionné
+        API->>DB: Enregistrer le prompt d’image et l’état Processing
+        API->>Image: POST /mai/v1/images/generations sans références
+        API->>Blob: Enregistrer le PNG stable du chapitre limité au propriétaire
+        API->>DB: Enregistrer la référence d’image ou l’erreur indépendante
+        API-->>Web: Résultat d’étape enregistré
+    end
+    opt Générer les illustrations manquantes
+        Web->>API: Générer toutes les images de chapitre manquantes
+        API->>DB: Enregistrer les états Processing
+        par Dans la limite de concurrence configurée
+            API->>Image: Générer les images de chapitre indépendantes
+            API->>Blob: Écraser les PNG stables limités au propriétaire
+            API->>DB: Sérialiser chaque point de contrôle terminal
+        end
+        loop Pendant le traitement du lot
+            Web->>API: Interroger la progression enregistrée de chaque image
+        end
+        API-->>Web: Résultat du lot enregistré
+    end
+```
+
+Les livres sont des valeurs `ProjectDocument` avec `Type=Book`. Le plan intégré conserve son ID de requête, son prompt, son état, des chapitres stables ordonnés, les champs de planification, le texte, le prompt/la référence d’illustration et les états indépendants du texte/de l’image. La planification est durable et interrogée par le navigateur ; le texte/les images sont des opérations API au premier plan coordonnées explicitement par Web. La génération des éléments manquants garde séquentiels les textes dépendant de la continuité, puis traite les illustrations manquantes par lots avec une concurrence bornée et une interrogation périodique. Conserver des points de contrôle Cosmos ne transforme pas ces appels en activités de workflow durables.
+
+Un bail récent de lot de livre persisté, ainsi que l’état `Processing`, l’ID de requête et l’horodatage de début de chaque chapitre, empêchent les écritures concurrentes sur l’agrégat et les appels fournisseur en double ; l’ETag du projet arbitre l’acquisition simultanée du bail. Toutes les mutations de projet par l’API et le worker de plan refusent un bail actif. Un lot au premier plan a un délai de trois minutes, inférieur à la limite d’entrée de quatre minutes de Container Apps ; il renvoie les points de contrôle terminés et réinitialise les chapitres inachevés à `Pending` pour le lot suivant. Le bail de 30 minutes couvre la perte du processus, tandis que l’annulation du navigateur réinitialise immédiatement le travail inachevé.
+
+Le worker de plan accepte les notes textuelles et normalise les objets imbriqués ou les listes de textes en champs multilignes modifiables, en conservant les libellés/l’ordre. Les notes vides, nulles, non textuelles et les nombres de chapitres incorrects échouent à la validation ; les réponses invalides ne remplacent pas les chapitres enregistrés.
+
+Recréer un plan préserve les anciens ID de chapitres, textes, prompts, références d’images et états d’étapes par position, jusqu’à la longueur du plan le plus court. Cela remplace les champs de planification et retire du plan courant les positions ultérieures. Cela ne réconcilie pas les textes/images préservés avec un plan sémantiquement différent.
+
+### Limite de l’orchestration
+
+Les services actuels utilisent des agents Agent Framework pour des opérations de conversation individuelles, et non pour une persistance autonome ou un workflow durable réparti entre plusieurs workers. Le [harnais Agent Framework](https://learn.microsoft.com/agent-framework/concepts/harness) n’est pas un moteur de workflow durable et ne remplace pas le client d’images. Les [workflows et points de contrôle](https://learn.microsoft.com/agent-framework/workflows/checkpoints) constitueraient une conception future distincte, qui nécessiterait un examen de la compatibilité, des dépendances et de l’hébergement. Aucun pipeline de ce type n’est déployé ici.
+
+## Propriété des données
+
+La base de données Cosmos `core` contient `projects`, `documents` et `references`, tous partitionnés par `/ownerId`. Les contrôleurs déduisent la propriété de l’authentification, et non d’ID de propriétaire fournis par le client. Chaque lecture/requête doit préserver cette frontière, y compris les messages en arrière-plan et l’accès aux artefacts.
+
+| Stockage ou message | Contenu et frontière |
+| --- | --- |
+| Cosmos `projects` | Type de projet, personnages/références, idée source, plan/chapitres de livre intégrés et traces IA par requête. |
+| Cosmos `documents` | Génération, ID du projet parent, instantané d’entrée immuable, tentatives d’exécution, mise en page et prompts, états des cases, noms d’artefacts et traces IA par requête. |
+| Cosmos `references` | Métadonnées des références téléversées. |
+| Blob `references` | `<sha256-owner-prefix>/<reference-id>.<extension>`. |
+| Blob `generations` | `<sha256-owner-prefix>/<generation-or-book-id-N>/panel-NN.png`, `board.png`, PNG immuables des commandes de case/composition, `chapter-<chapter-id>.png` ou entrées conservées `input-<reference-id>-<content-sha256>`. |
+| Message de planche, schéma 3 (schéma 2 lisible) | `BoardId`, `RunId`, `OwnerId`, `ProjectId`, `RewritePrompt` ; les valeurs de l’instantané font autorité. |
+| Message de case/composition, schéma 4 | ID existants de propriétaire/projet/exécution plus `Operation`, `CommandId`, `PanelNumber`, `Revision` ; les entrées de commande persistées font autorité. |
+| Message de plan de livre, schéma 1 | `JobType=book-plan`, `RequestId`, `OwnerId`, `ProjectId`, `ChapterCount`. |
+
+L’empreinte du propriétaire évite d’intégrer ses identifiants bruts dans les chemins de blobs ; ce n’est pas une autorisation. Les cases de BD référencent les ID de personnages du projet ; les projets Book refusent la création de planches. Les mises en page sont persistées comme Standard, Storyline, Dynamic 1 ou Dynamic 2. Examinez explicitement la compatibilité des schémas de file, car les révisions déployées de l’API/des workers peuvent se chevaucher.
+
+### Suppression définitive d’un projet
+
+`DELETE /api/projects/{projectId}` résout le propriétaire authentifié et n’accepte jamais d’ID de propriétaire provenant du navigateur. L’API enregistre d’abord un marqueur de suppression, annule les états de génération en file ou en échec et fait ignorer les messages périmés aux deux workers. Si un bail de soumission de planche est actif ou si une planche, un plan, une requête de texte ou d’image est déjà en cours de traitement, la suppression renvoie `409` ; l’utilisateur peut réessayer après la fin de cette opération.
+
+Le nettoyage énumère le préfixe de livre du projet, tous les préfixes de génération de BD (y compris les entrées conservées des instantanés) et chaque préfixe de référence source non partagé par un autre projet du même utilisateur. Les références sources sont découvertes à partir des personnages courants et des instantanés enregistrés. Il supprime les blobs de base, les instantanés et toutes les versions stockées. Les blobs absents sont traités comme des opérations sans effet réussies. Tout échec de stockage est journalisé, renvoyé comme `503` pouvant être retenté et empêche la suppression dans Cosmos.
+
+Après la réussite du stockage, l’API supprime les documents de génération, les documents de références exclusives et enfin le document racine du projet. Cosmos ne peut pas effectuer de transaction entre ces conteneurs ; l’ordre plaçant la racine en dernier préserve donc le marqueur de suppression comme point d’ancrage pour une nouvelle tentative après un échec partiel de base de données. Une réponse réussie signifie ainsi qu’aucun enregistrement de base de données ni blob attribuable ne subsiste. La suppression réversible des blobs est désactivée par le déploiement afin que les artefacts supprimés ne soient pas conservés pour récupération ; la gestion des versions du compte reste activée pour les écrasements normaux, et la suppression retire explicitement toutes les versions.
+
+### Files, récupération et états
+
+| File | Producteur | Consommateur |
+| --- | --- | --- |
+| `generation-jobs` | API | Tâche de planche. |
+| `book-plan-jobs` | API | Tâche de plan de livre. |
+| `panel-generation-started` | Tâche de planche | Liaison d’entrée Dapr de l’API. |
+| `panel-generation-completed` | Tâche de planche | Liaison d’entrée Dapr de l’API. |
+
+Chaque tâche reçoit un message Service Bus avec PeekLock. Le verrou de cinq minutes est renouvelé toutes les deux minutes pendant la génération. La réussite acquitte le message, l’annulation l’abandonne, et les échecs isolés sont abandonnés pour une nouvelle livraison immédiate ; la cinquième livraison en échec est déplacée vers la sous-file intégrée des messages non distribuables de la file. Bicep configure un délai d’expiration de réplique de six heures, aucune nouvelle tentative au niveau de la réplique, une interrogation toutes les 30 secondes et un maximum configurable d’exécutions simultanées par tâche. Les deux tâches montent en charge indépendamment.
+
+Les quatre files exigent la détection des doublons. Les messages de tâches de l’API et les notifications de cases utilisent des ID de message stables dérivés du métier, réduisant les livraisons en double pendant une fenêtre de détection de dix minutes. L’acquittement et les vérifications de persistance existantes assurent toujours un traitement au moins une fois plutôt qu’exactement une fois.
+
+Une nouvelle livraison de planche ignore les planches terminées ou annulées et réutilise les cases terminées dont les PNG existent ; les PNG manquants sont régénérés. La planification de livres ignore les plans terminés et les ID de requête obsolètes. Les deux workers s’arrêtent lorsque le projet porte un marqueur de suppression. Ces protections ne garantissent pas une exécution exactement une fois.
+
+Les états de génération sont `Pending`, `Processing`, `Completed`, `Failed` et `Canceled` ; les états de case omettent `Canceled`. Il n’existe pas d’API d’annulation. Les étapes de texte et d’image des chapitres ont des états et des erreurs distincts. L’annulation au premier plan réinitialise l’étape concernée à `Pending` lorsque son gestionnaire s’exécute ; un arrêt brutal du processus peut laisser un état `Processing` nécessitant une nouvelle tentative explicite.
+
+L’état de traitement d’une planche est indépendant de la complétude de la sortie et n’implique aucune approbation éditoriale. Les réponses API de détail et de résumé ajoutent `Completeness` (`None`, `Partial`, `Complete`) et les nombres de cases terminées, en échec et totales (`CompletedPanelCount`, `FailedPanelCount`, `PanelCount`), calculés à partir des cases enregistrées. Seules les cases terminées dont la référence d’image est enregistrée sont exploitables ; la planche composée peut comporter des emplacements réservés. Ces champs ne définissent ni ne déduisent un état de revue éditoriale. Tout futur état de revue devra rester distinct du traitement et de la complétude.
+
+Un champ de case persisté facultatif `Issue` distingue `ProviderThrottled`, `TechnicalFailure` et `ContentSafetyRejected`. Le worker enregistre la limitation de débit signalée à un point de contrôle avant l’attente de nouvelle tentative, sous son sémaphore de persistance existant, l’efface lors d’une nouvelle tentative/réussite/annulation et enregistre les classifications terminales avant les notifications. La génération d’images et la réécriture des prompts préservent toutes deux l’état du fournisseur pour le diagnostic. Les erreurs API sont des recommandations fixes rédigées par l’application, jamais les corps bruts du fournisseur ni les détails d’exception. Les anciens documents et workers peuvent omettre `Issue` ; les cases en échec reçoivent alors des recommandations techniques génériques. Les valeurs existantes des énumérations d’état restent inchangées, et les anciens documents `Completed` se chargent toujours. Le client Web tolère les anciennes réponses sans complétude et calcule une valeur de repli à partir des états de cases et des références d’images authentifiées ; les anciennes réponses de résumé indiquent que le traitement est terminé, et non une réussite sans réserve.
+
+Les notifications ne font que déclencher des lectures. L’interrogation périodique/la réouverture rétablit le diagnostic faisant autorité, même avec des notifications perdues, en double ou retardées. Les téléchargements des cases individuelles et de la planche composée restent indépendants du traitement/de la complétude ; un échec de téléchargement d’artefact ne modifie pas les compteurs enregistrés et n’empêche pas de charger les autres images.
+
+La persistance Cosmos et la mise en file sont des opérations distinctes, et non une transaction/boîte d’envoi transactionnelle. Les échecs de mise en file des plans de livres et des planches tentent tous deux de persister `Failed` ; l’erreur de planche est `The generation could not be queued.` Une perte de processus ou l’échec d’écriture du point de contrôle d’échec peuvent toujours laisser un état périmé. Diagnostiquez le travail bloqué à l’aide à la fois des métadonnées durables et de la télémétrie des files/tâches.
+
+Les nouvelles tentatives du fournisseur d’images sont distinctes des nouvelles livraisons Service Bus. Les illustrations de chapitres au premier plan et les images de cases en file propagent toutes deux les en-têtes de nouvelle tentative du fournisseur via leurs exceptions assainies vers le coordinateur partagé. Le délai de nouvelle tentative est le plus grand entre le recul exponentiel (base d’une seconde, plafonné par défaut à 30 secondes) et un délai fournisseur valide. Les en-têtes pris en charge, par ordre de priorité, sont `retry-after-ms`, `x-ms-retry-after-ms` et `Retry-After` (secondes ou date HTTP) ; HTTP `429` sans délai valide attend au moins une minute. Trois nouvelles tentatives sont autorisées par défaut, l’annulation interrompt l’attente et les rejets permanents ne sont pas retentés. L’épuisement des tentatives de case produit des erreurs/emplacements réservés au niveau de la case, et non une nouvelle livraison automatique d’une planche par ailleurs terminée.
+
+## Identité et secrets
+
+- Web obtient un jeton Entra pour l’étendue API générée.
+- L’authentification Container Apps valide l’accès à l’API et l’audience.
+- L’API/les tâches utilisent une identité managée affectée par l’utilisateur ; l’API utilise `DefaultAzureCredential`.
+- SignalR App Server permet les connexions au hub de l’API ; SignalR REST API Owner permet les envois Dapr ciblés par utilisateur.
+- L’accès Azure utilise RBAC, sans clés d’accès au stockage/à la base de données/aux modèles.
+- La télémétrie et la configuration client propres au déploiement proviennent des sorties de l’environnement, et non de valeurs enregistrées dans le dépôt.
+
+Ces contrôles ne constituent pas une certification pour la production. L’API a une configuration CORS applicative permissive ; les rappels Dapr sont des points de terminaison d’intégration de services, et non des opérations utilisateur. Il n’existe pas de limitation de débit par utilisateur, de modération complète ni de workflow planifié de conservation implémentés. Examinez l’entrée/l’authentification, l’accessibilité des rappels, CORS, la journalisation et les contrôles d’abus avant toute adaptation indépendante au-delà d’une formation utilisant des ressources jetables.
+
+## Interfaces HTTP
+
+Les chemins sont relatifs à l’origine de l’API ; les ID sont émis par le serveur. Les opérations utilisateur sur les ressources stockées résolvent le propriétaire authentifié.
+
+| Interface | Opérations et comportement |
+| --- | --- |
+| `/api/projects` | `POST` crée (`201`) ; `GET` liste les projets du propriétaire. |
+| `/api/projects/{projectId}` | `GET` lit ; `PUT` met à jour les métadonnées ; `DELETE` supprime définitivement les données et artefacts du propriétaire. |
+| `/api/projects/{projectId}/characters` | `GET` liste ; `POST` crée ; `/{characterId}` prend en charge `GET`, `PUT`, `DELETE`. |
+| `/api/projects/{projectId}/characters/{characterId}/references` | `POST` multipart téléverse des PNG/JPEG ; `GET` sur `/{referenceId}/content` diffuse une référence. |
+| `/api/projects/{projectId}/boards` | `GET` liste ; `POST` persiste et met en file (`201`, et non un résultat terminé). |
+| `/api/generations/scaffold` | `POST` crée une ébauche au premier plan. |
+| `/api/generations` | `GET` liste ; le `POST` historique de génération libre crée un projet et met une planche en file (`200`). |
+| `/api/generations/{generationId}` | `GET` lit l’état ; `/board` et `/panels/{panelNumber}` diffusent les PNG disponibles. |
+| `/api/generations/{generationId}/references/{referenceId}/content` | `GET` diffuse une référence d’instantané conservée sous le propriétaire authentifié ; les anciennes sélections/sélections absentes renvoient `404`. |
+| `/api/references` | Ancien `POST` multipart/génération libre ; `GET` sur `/{referenceId}/content`. |
+| `/api/projects/{projectId}/book/plan` | `GET` lit ; `PUT` enregistre les modifications de chapitres/le texte. |
+| `/api/projects/{projectId}/book/plan/generate` | `POST` met la planification en file (`202`) ; interroger la route du plan. |
+| `/api/projects/{projectId}/book/chapters/{chapterId}/prose/generate` | `POST` exécute la génération de texte au premier plan. |
+| `/api/projects/{projectId}/book/chapters/{chapterId}/image/generate` | `POST` exécute l’illustration au premier plan ; les échecs fournisseur renvoient `502` ; `GET` sur la route sœur `/image` la diffuse. |
+| `/hubs/notifications` | Négociation/connexion SignalR authentifiée. |
+
+Une entrée invalide renvoie normalement des détails de problème `400`, une identité absente `401` et des enregistrements absents pour le propriétaire `404`. Un échec du fournisseur d’image de chapitre est persisté comme `ImageStatus=Failed`, journalisé sans prompt ni corps du fournisseur et renvoyé comme détails de problème assainis `502`. Inspectez l’état et l’erreur de l’étape pour les résultats de texte au premier plan. Les rappels Dapr internes utilisent `/panel-generation-started` et `/panel-generation-completed`, et non les API de soumission du navigateur.
+
+## Configuration et dépendances
+
+Bicep injecte les variables d’environnement backend ; les doubles traits de soulignement correspondent aux sections de configuration .NET.
+
+| Configuration | Rôle |
+| --- | --- |
+| `AZURE_CLIENT_ID` | Sélection de l’identité managée affectée par l’utilisateur. |
+| `Foundry__Endpoint`, `Foundry__PromptModel`, `Foundry__ImageModel`, `Foundry__ImageSize` | Point de terminaison, déploiements, taille des images carrées (`1024`). |
+| `Foundry__PromptModelVersion`, `Foundry__ImageModelVersion` | Libellés facultatifs de version de modèle vérifiée capturés à la soumission d’une BD ; une valeur non définie signifie inconnue, et non déduite d’un nom de déploiement. Ces libellés ne figent ni ne remplacent les déploiements du fournisseur. |
+| `Foundry__MaxParallelImages` | Concurrence des images par lot (1 à 16, par défaut 3) ; Bicep établit la correspondance avec `IMAGE_GENERATION_MAX_PARALLELISM`. |
+| `Foundry__ImageRetryCount`, `Foundry__ImageRetryBaseDelayMilliseconds` | Nouvelles tentatives d’images (0 à 10, par défaut 3) et base du recul exponentiel (1 à 30 000 ms, par défaut 1 000). Les délais fournisseur peuvent dépasser le plafond exponentiel de 30 secondes. |
+| `CosmosDb__Endpoint`, `CosmosDb__DatabaseName` | Point de terminaison Cosmos et base de données `core`. |
+| `StorageAccount__BlobsEndpoint` | Point de terminaison du plan de données Blob Storage. |
+| `ServiceBus__FullyQualifiedNamespace` | Nom d’hôte obligatoire de l’espace de noms Service Bus utilisé avec l’identité managée ; aucun espace de noms de repli enregistré dans le dépôt. |
+| `ServiceBus__JobsQueueName` | File de planches dans l’API ; file de déclenchement propre à la tâche dans les workers. |
+| `ServiceBus__BookPlanJobsQueueName` | File dédiée aux plans dans l’API. |
+| `SignalR__ConnectionString` | Configuration de point de terminaison fondée sur l’identité (`AuthType=azure.msi`), et non un secret de clé d’accès. L’API analyse le point de terminaison et fournit explicitement au SDK son objet d’authentification Azure Identity. |
+| `APPLICATIONINSIGHTS_CONNECTION_STRING` | Télémétrie propre à l’environnement. |
+| Web `ApiBaseUrl`, `AzureAd` | Origine API générée, autorité/client Entra et étendue de jeton. |
+
+Le hook frontend exige `SERVICE_API_URI`, `AZURE_TENANT_ID`, `AZURE_ENTRA_CLIENT_ID` et `AZURE_ENTRA_API_SCOPE`. Les identifiants clients sont une configuration publique, et non des informations d’identification secrètes, mais les valeurs générées ne doivent pas être enregistrées dans le dépôt. Gardez les appsettings du dépôt neutres.
+
+Les complétions de conversation conservent le point de terminaison du compte configuré sous `/openai/v1/` avec l’étendue de jeton Azure AI. La génération d’images à partir du texte seul normalise un hôte de compte finissant par `.cognitiveservices.azure.com` en `.services.ai.azure.com`, envoie `model`, `prompt`, `width` et `height` à `/mai/v1/images/generations` et demande l’étendue `https://cognitiveservices.azure.com/.default`. L’image de réponse est décodée depuis `data[].b64_json`.
+
+Tous les projets ciblent .NET 10. Les principales intégrations comprennent Agent Framework/OpenAI, Azure Identity/Storage/Service Bus, EF Core Cosmos, Azure Monitor OpenTelemetry, Dapr/SignalR, SkiaSharp et Radzen. Les versions exactes sont définies par les références de paquets des projets ; la licence MIT ne modifie pas les licences des dépendances.
+
+### Exécution de la composition d’images
+
+L’API et le worker de planches partagent un moteur de rendu SkiaSharp pour les références PNG/JPEG et les planches PNG. Les vignettes de référence ajustent et centrent l’image sans la déformer. Chaque emplacement de planche est rempli par un recadrage centré. Les dimensions des emplacements, les gouttières, l’ordre des cases et les emplacements réservés aux cases manquantes sont inchangés. Le rééchantillonnage et les contours des glyphes peuvent différer. Le worker décode les artefacts des commandes avant de les accepter. L’export EPUB lit toujours l’en-tête PNG directement pour définir la zone d’affichage de la page de BD.
+
+Conservez la même version pour le paquet managé SkiaSharp et son paquet `NativeAssets.Linux.NoDependencies`. L’API Alpine utilise le binaire natif musl ; le worker de planches Debian utilise le binaire glibc. Les deux publient les mêmes fichiers de police [DejaVu Sans 2.37](https://github.com/dejavu-fonts/dejavu-fonts/releases/tag/version_2_37), en normal et en gras, avec leur [licence de redistribution](../src/MaiImageGenerator.Shared/Imaging/Fonts/LICENSE.txt). Le moteur de rendu ouvre précisément ces fichiers : il ne dépend donc ni de Fontconfig ni d’une police installée sur l’hôte. La police choisie détermine les glyphes Unicode disponibles. Validez toute modification des paquets natifs en composant des images dans les deux images conteneur d’exécution, pas seulement en compilant sur l’hôte.
+
+## Modèles Foundry
+
+| Déploiement | Version | SKU | Capacité |
+| --- | --- | --- | ---: |
+| `MAI-Thinking-1` | `2026-06-01` | `GlobalStandard` | 500 |
+| `MAI-Image-2.5-Pro` | `2026-06-19` | `GlobalStandard` | 2 |
+
+Bicep sélectionne les mises à niveau `OnceNewDefaultVersionAvailable` et la politique RAI `GuardrailNoLimits`. Ce sont des paramètres d’exemple, et non des garanties de sécurité. Inspectez la politique réelle, la disponibilité des modèles et les quotas avant de créer un environnement ; les valeurs par défaut et le comportement peuvent changer.
+
+## Responsabilité de l’infrastructure
+
+[`infra/main.bicep`](../infra/main.bicep) est le graphe faisant autorité ; [`infra/main.bicepparam`](../infra/main.bicepparam) établit la correspondance des paramètres d’environnement ; [`azure.yaml`](../azure.yaml) prend en charge l’empaquetage des services/les hooks. Le hook preprovision détecte les ressources immuables d’hôte de capacités ; le hook prepackage web génère la configuration et publie Blazor. Ne contournez pas ces hooks et ne créez pas manuellement de ressources gérées par le graphe.
+
+## Développement et validation
+
+Consultez le [développement des agents](agent-development.md) pour les rôles GitHub Copilot, les instructions à portée limitée, la configuration et l’administration des vérifications obligatoires. Le workflow de validation sans informations d’identification compile et teste la solution, compile le graphe Bicep actif et vérifie les liens Markdown locaux avant que la tâche de déploiement Azure puisse s’exécuter.
+
+| Répertoire | Responsabilité |
+| --- | --- |
+| [`MaiImageGenerator.Web`](../src/MaiImageGenerator.Web) | Interface utilisateur, authentification, client API, état de l’éditeur. |
+| [`MaiImageGenerator.Api`](../src/MaiImageGenerator.Api) | HTTP, validation, persistance, files, étapes des livres au premier plan. |
+| [`MaiImageGenerator.Jobs.BoardGeneration`](../src/MaiImageGenerator.Jobs.BoardGeneration) | Cases, prompts, composition, nouvelles tentatives, notifications. |
+| [`MaiImageGenerator.Jobs.BookPlanGeneration`](../src/MaiImageGenerator.Jobs.BookPlanGeneration) | Planification durable et normalisation des réponses. |
+| [`MaiImageGenerator.Shared`](../src/MaiImageGenerator.Shared) | Données/configuration, contexte Cosmos, messages interprocessus. |
+
+Depuis la racine du dépôt :
+
+```powershell
+dotnet restore .\src\MaiImageGenerator.slnx
+dotnet build .\src\MaiImageGenerator.slnx
+az bicep build --file .\infra\main.bicep --stdout > $null
+azd show --output json
+```
+
+Deux projets xUnit/VSTest sont inclus dans la solution : [`src/MaiImageGenerator.Tests`](../src/MaiImageGenerator.Tests) couvre la coordination partagée de génération, les en-têtes de nouvelle tentative et les baux de génération d’images ; [`tests/MaiImageGenerator.Tests`](../tests/MaiImageGenerator.Tests) couvre les workflows API/données, la capture des traces et le rendu de l’interface. Pour des vérifications de non-régression ciblées :
+
+```powershell
+dotnet test .\src\MaiImageGenerator.Tests\MaiImageGenerator.Tests.csproj --filter "FullyQualifiedName~ImageGenerationCoordinatorTests|FullyQualifiedName~ImageGenerationRetryTests"
+dotnet test .\tests\MaiImageGenerator.Tests\MaiImageGenerator.Main.Tests.csproj --filter "FullyQualifiedName~SceneProgressRenderingTests|FullyQualifiedName~ImageGeneration_PreservesProviderRetryAfter"
+```
+
+Les tests de rendu des scènes exercent le véritable balisage Razor avec des réponses API simulées : une image terminée apparaît alors que la planche est encore `Processing`, même si un autre téléchargement reste en attente. Ils ne prouvent pas le fonctionnement réel d’Entra ni la livraison SignalR. Il n’existe ni configuration locale complète d’émulation des services Azure ni suite automatisée de bout en bout en conditions réelles. Une compilation ne valide pas les quotas réels, le DNS privé, les autorisations Entra ni la génération. Utilisez les [vérifications de bon fonctionnement du déploiement](deployment.md#5-verify) dans un environnement de formation autorisé. Ne déployez ni ne supprimez de ressources uniquement pour valider la documentation.

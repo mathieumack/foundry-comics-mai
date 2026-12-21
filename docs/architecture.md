@@ -1,5 +1,7 @@
 # Architecture
 
+Language: **English** | [Français](architecture.fr.md)
+
 This page describes the implemented educational application, not a production reference architecture. See the [functional guide](functional-guide.md) for user journeys and functional flows, and the [transparency FAQ](responsible-ai.md) for intended use, AI limitations, and licensing.
 
 ## Application components
