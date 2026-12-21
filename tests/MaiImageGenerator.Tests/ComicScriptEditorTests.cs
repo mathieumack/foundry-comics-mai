@@ -108,10 +108,16 @@ public sealed class ComicScriptEditorTests
         Assert.Equal("Effective second", board.Panels[0].EffectivePrompt);
     }
 
-    [Fact]
-    public async Task ScriptEndpoints_RequireAuthenticationBeforeLookingUpProject()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task ScriptEndpoints_RequireAuthenticationBeforeLookingUpProject(string? ownerId)
     {
-        var controller = new ProjectsController(new HttpContextAccessor { HttpContext = new DefaultHttpContext() },
+        var context = new DefaultHttpContext();
+        if (ownerId is not null)
+            context.Request.Headers["X-MS-CLIENT-PRINCIPAL-ID"] = ownerId;
+        var controller = new ProjectsController(new HttpContextAccessor { HttpContext = context },
             null!, null!, null!, null!, null!);
 
         Assert.IsType<UnauthorizedResult>((await controller.GetComicScript(Guid.NewGuid(), default)).Result);

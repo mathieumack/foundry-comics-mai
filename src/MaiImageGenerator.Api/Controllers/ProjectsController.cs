@@ -546,7 +546,11 @@ public sealed class ProjectsController(
             }
         }
 
-    private string? GetOwnerId() => httpContextAccessor.GetUserId();
+    private string? GetOwnerId()
+    {
+        var ownerId = httpContextAccessor.GetUserId();
+        return string.IsNullOrWhiteSpace(ownerId) ? null : ownerId;
+    }
 
     private async Task<ProjectLookup> GetProjectAsync(Guid projectId, CancellationToken cancellationToken)
     {
