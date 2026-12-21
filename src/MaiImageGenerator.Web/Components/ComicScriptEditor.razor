@@ -101,7 +101,7 @@
             <legend>Scènes</legend>
             @foreach (var scene in draft.Scenes)
             {
-                <details @key="scene.Id">
+                <details @key="scene.Id" id="@ComicScriptReviewPanel.Anchor(scene.Id)">
                     <summary>Scène @scene.Order · @scene.Panels.Count case(s)</summary>
                     <button type="button" class="btn quiet" disabled="@(scene.Order == 1)" @onclick="() => MoveAsync(draft.Scenes, scene, -1)">Monter la scène</button>
                     <button type="button" class="btn quiet" disabled="@(scene.Order == draft.Scenes.Count)" @onclick="() => MoveAsync(draft.Scenes, scene, 1)">Descendre la scène</button>
@@ -114,7 +114,7 @@
                     <label class="field">Ce qui change<input class="text" placeholder="Non renseigné" @bind="scene.Change" @bind:event="oninput" @bind:after="ChangedAsync" /></label>
                     @foreach (var panel in scene.Panels)
                     {
-                        <details @key="panel.Id">
+                        <details @key="panel.Id" id="@ComicScriptReviewPanel.Anchor(panel.Id)">
                             <summary>Case @panel.Order</summary>
                             <button type="button" class="btn quiet" disabled="@(panel.Order == 1)" @onclick="() => MoveAsync(scene.Panels, panel, -1)">Monter la case</button>
                             <button type="button" class="btn quiet" disabled="@(panel.Order == scene.Panels.Count)" @onclick="() => MoveAsync(scene.Panels, panel, 1)">Descendre la case</button>
@@ -219,6 +219,8 @@
         else if (!dirty && draft.Revision > 0)
         {
             <p role="status">Version @draft.Revision enregistrée.</p>
+            <ComicScriptReviewPanel @key="draft" ProjectId="ProjectId" Draft="draft" Locked="DraftLocked"
+                                    ReloadScript="LoadAsync" />
             <button type="button" class="btn" @onclick="ContinueToStoryboard">Continuer vers le storyboard</button>
         }
     }

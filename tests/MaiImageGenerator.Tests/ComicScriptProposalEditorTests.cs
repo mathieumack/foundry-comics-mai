@@ -81,6 +81,7 @@ public sealed class ComicScriptProposalEditorTests
             .GetField("proposals", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(editor)!;
         await editor.RunAsync("UseProposalAsync", proposals[1]);
         Assert.DoesNotContain("Author-approved ending.", await HtmlAsync());
+        Assert.DoesNotContain("Ouvrir la relecture", await HtmlAsync());
         Assert.Equal("Author-approved ending.", saved.Ending);
         Assert.Equal(0, writes);
 
