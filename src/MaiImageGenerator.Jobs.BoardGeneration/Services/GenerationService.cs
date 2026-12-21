@@ -5,6 +5,7 @@ using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Messages;
 using MaiImageGenerator.Shared.Services;
+using MaiImageGenerator.Shared.Telemetry;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using System.Security.Cryptography;
@@ -22,7 +23,8 @@ public sealed partial class GenerationService(
     PanelGenerationNotifier notifier,
     ImageGenerationCoordinator imageGeneration,
     ILogger<GenerationService> logger,
-    TimeProvider? commandTimeProvider = null)
+    TimeProvider? commandTimeProvider = null,
+    IOptions<GenerationBudgetOptions>? budgetOptions = null)
 {
     private readonly BlobContainerClient _container = blobServiceClient.GetBlobContainerClient("generations");
     private readonly TimeProvider _commandTime = commandTimeProvider ?? TimeProvider.System;
@@ -68,7 +70,12 @@ public sealed partial class GenerationService(
 
         if (request.SchemaVersion == 4)
         {
-            await ProcessPanelCommandAsync(request, document, project, cancellationToken);
+            if (project.DeletionRequestedAt is not null ||
+                !PanelVersionCommands.Matches(document, request.CommandId, request.Revision))
+                return;
+            if (PanelVersionCommands.HasActiveLease(document, _commandTime.GetUtcNow()))
+                throw new PanelCommandBusyException(document.CommandLeaseExpiresAt!.Value);
+            await ProcessBudgetedAsync(request, document, project, cancellationToken);
             return;
         }
         // Old deliveries must never regenerate a board after panel editing begins.
@@ -88,8 +95,22 @@ public sealed partial class GenerationService(
             return;
         if (PanelVersionCommands.HasActiveLease(document, _commandTime.GetUtcNow()))
             throw new PanelCommandBusyException(document.CommandLeaseExpiresAt!.Value);
+        await ProcessBudgetedAsync(request, document, project, cancellationToken);
+    }
+
+    private async Task ProcessBoardAsync(
+        BoardGenerationRequestMessage request, GenerationDocument document, ProjectDocument project,
+        GenerationRunGuard guard, CancellationToken cancellationToken)
+    {
         PanelVersionCommands.Claim(document, _commandTime.GetUtcNow());
         var execution = CreativeExecutionControl.GetOrCreate(document, document.Id, "board", _commandTime.GetUtcNow());
+        var executionId = document.CommandExecutionId!;
+        guard.Execution = execution;
+        guard.Fence = () =>
+        {
+            if (!PanelVersionCommands.OwnsExecution(document, executionId, _commandTime.GetUtcNow()))
+                throw new PanelCommandLostException();
+        };
         using var executionTimeout = new CancellationTokenSource(PanelVersionCommands.ExecutionTimeout, _commandTime);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, executionTimeout.Token);
         cancellationToken = deadline.Token;
@@ -149,9 +170,11 @@ public sealed partial class GenerationService(
                 client = foundryClient.ForSnapshot(snapshot);
                 foreach (var panel in snapshot.Panels)
                     _ = BoardContextBuilder.Build(snapshot, panel.Number);
-                coordinator = new ImageGenerationCoordinator(snapshot.Settings.ToOptions(string.Empty));
+                coordinator = new ImageGenerationCoordinator(snapshot.Settings.ToOptions(string.Empty), logger);
                 composer = new ImageComposer(Options.Create(snapshot.Settings.ToOptions(string.Empty)));
-                retainedReferences = await LoadSnapshotReferencesAsync(document, snapshot, cancellationToken);
+                retainedReferences = await guard.StageAsync(
+                    "references", "prepare-references", attempt.Id,
+                    token => LoadSnapshotReferencesAsync(document, snapshot, token), cancellationToken);
             }
             else if (document.SchemaVersion >= 4 || request.SchemaVersion == 3)
             {
@@ -202,15 +225,11 @@ public sealed partial class GenerationService(
                     }
                     else if (snapshot?.RewritePrompt ?? request.RewritePrompt)
                     {
-                        var rewriteTrace = new AiGenerationTrace { Operation = "prompt-rewrite", AttemptId = attempt.Id };
-                        CreativeExecutionControl.ReserveInvocation(execution, _commandTime.GetUtcNow());
-                        panel.Traces.Add(rewriteTrace);
-                        await CheckpointBoardAsync(cancellationToken);
-                        panel.EffectivePrompt = await client.RewritePromptAsync(
-                            taskContext is null ? document.Context : taskContext.StoryContext,
-                            taskContext?.Prompt ?? panel.Prompt,
-                            cancellationToken,
-                            rewriteTrace);
+                        panel.EffectivePrompt = await guard.InvokeAsync(
+                            $"panel-{panel.Number}/prompt-rewrite", "prompt-rewrite", attempt.Id, 0, panel.Traces,
+                            (trace, token) => client.RewritePromptAsync(
+                                taskContext is null ? document.Context : taskContext.StoryContext,
+                                taskContext?.Prompt ?? panel.Prompt, token, trace), cancellationToken);
                     }
                     else
                     {
@@ -238,7 +257,8 @@ public sealed partial class GenerationService(
                         slot.ColumnSpan > slot.RowSpan));
                 }
                 catch (Exception exception) when (
-                    exception is not (DbUpdateConcurrencyException or BoardExecutionCheckpointException) &&
+                    exception is not (DbUpdateConcurrencyException or BoardExecutionCheckpointException or PanelCommandLostException or
+                        CreativeExecutionLimitException or GenerationBudgetExceededException or GenerationBudgetCheckpointException) &&
                     (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested))
                 {
                     panel.Status = PanelGenerationStatus.Failed;
@@ -252,12 +272,13 @@ public sealed partial class GenerationService(
             }
 
             await CheckpointBoardAsync(cancellationToken);
-            using var persistenceLock = new SemaphoreSlim(1, 1);
+            var persistenceLock = guard.Gate;
             await coordinator.RunAsync(
                 workItems,
                 "comic-panel",
                 async (workItem, token) =>
                 {
+                    using var panelScope = logger.BeginScope("PanelNumber:{PanelNumber}", workItem.Panel.Number);
                     await NotifyStartedAsync(request, workItem.Panel.Number, token);
                     byte[]? image = null;
                     PanelGenerationIssue? issue = null;
@@ -271,24 +292,12 @@ public sealed partial class GenerationService(
                                 {
                                     await SaveIssueAsync(null, retryToken);
                                 }
-                                var imageTrace = new AiGenerationTrace { Operation = "panel-image", AttemptId = attempt.Id };
-                                await persistenceLock.WaitAsync(retryToken);
-                                try
-                                {
-                                    CreativeExecutionControl.ReserveInvocation(execution, _commandTime.GetUtcNow());
-                                    workItem.Panel.Traces.Add(imageTrace);
-                                    await CheckpointBoardAsync(retryToken);
-                                }
-                                finally
-                                {
-                                    persistenceLock.Release();
-                                }
-                                return await client.GenerateAsync(
-                                    workItem.Prompt,
-                                    workItem.ReferenceSheet,
-                                    workItem.Landscape,
-                                    retryToken,
-                                    imageTrace);
+                                return await guard.InvokeAsync(
+                                    $"panel-{workItem.Panel.Number}/panel-image", "panel-image", attempt.Id,
+                                    snapshot?.Settings.ImageRetryCount ?? guard.Budget.MaxRetriesPerStage,
+                                    workItem.Panel.Traces,
+                                    (trace, callToken) => client.GenerateAsync(workItem.Prompt,
+                                        workItem.ReferenceSheet, workItem.Landscape, callToken, trace), retryToken);
                             },
                             IsTransient,
                             IsThrottled,
@@ -304,11 +313,13 @@ public sealed partial class GenerationService(
                             request.OwnerId,
                             Guid.Parse(document.Id),
                             $"initial-panel-{workItem.Panel.Number:00}-{Guid.Parse(attempt.Id):N}.png");
-                        await ValidateImageAsync(image, token);
-                        await UploadPngAsync(blobName, image, token);
+                        ValidateImage(image, token);
+                        await OperationTelemetry.TrackAsync(logger, "PersistPanelImage", "Upload", "Storage",
+                            () => UploadPngAsync(blobName, image, token), token);
                     }
                     catch (Exception exception) when (
-                        exception is not (DbUpdateConcurrencyException or BoardExecutionCheckpointException) &&
+                        exception is not (DbUpdateConcurrencyException or BoardExecutionCheckpointException or PanelCommandLostException or
+                            CreativeExecutionLimitException or GenerationBudgetExceededException or GenerationBudgetCheckpointException) &&
                         (exception is not OperationCanceledException || !token.IsCancellationRequested))
                     {
                         issue = GetPanelIssue(exception);
@@ -337,7 +348,8 @@ public sealed partial class GenerationService(
                         }
 
                         document.UpdatedAt = DateTimeOffset.UtcNow;
-                        await CheckpointBoardAsync(CancellationToken.None);
+                        await OperationTelemetry.TrackAsync(logger, "PersistPanelImage", "Checkpoint", "Database",
+                            () => CheckpointBoardAsync(CancellationToken.None), CancellationToken.None);
                     }
                     finally
                     {
@@ -364,18 +376,25 @@ public sealed partial class GenerationService(
                 },
                 cancellationToken);
 
-            var board = await composer.BuildBoardAsync(
-                snapshot?.Title ?? document.Title,
-                panelImages,
-                template,
+            cancellationToken.ThrowIfCancellationRequested();
+            if (guard.Budget.StopReason is { } stopReason)
+                throw new GenerationBudgetExceededException(stopReason);
+            var board = await guard.StageAsync(
+                "composition", "compose", attempt.Id,
+                token => composer.BuildBoardAsync(snapshot?.Title ?? document.Title, panelImages, template, token),
                 cancellationToken);
-            document.BoardBlobName = ArtifactPathBuilder.GetGenerationBlobName(
+            var boardBlobName = ArtifactPathBuilder.GetGenerationBlobName(
                 request.OwnerId,
                 Guid.Parse(document.Id),
                 $"initial-board-{Guid.Parse(attempt.Id):N}.png");
-            await UploadPngAsync(document.BoardBlobName, board, cancellationToken);
+            await guard.StageAsync("board-artifact", "save-artifact", attempt.Id, async token =>
+            {
+                await UploadPngAsync(boardBlobName, board, token);
+                return true;
+            }, cancellationToken);
             await CheckpointBoardAsync(cancellationToken, () =>
             {
+                document.BoardBlobName = boardBlobName;
                 document.Status = GenerationStatus.Completed;
                 var complete = GenerationResult.From(document).Completeness == GenerationCompleteness.Complete;
                 CreativeExecutionControl.Finish(execution,
@@ -388,7 +407,7 @@ public sealed partial class GenerationService(
                 document.UpdatedAt = DateTimeOffset.UtcNow;
             });
         }
-        catch (DbUpdateConcurrencyException)
+        catch (Exception exception) when (exception is DbUpdateConcurrencyException or PanelCommandLostException or GenerationBudgetExceededException or GenerationBudgetCheckpointException)
         {
             throw;
         }
@@ -399,7 +418,7 @@ public sealed partial class GenerationService(
         }
         catch (Exception exception) when (exception is BoardExecutionCheckpointException ||
             exception is AggregateException aggregate && aggregate.Flatten().InnerExceptions
-                .Any(inner => inner is BoardExecutionCheckpointException))
+                .Any(inner => inner is BoardExecutionCheckpointException or PanelCommandLostException))
         {
             throw;
         }
@@ -422,14 +441,27 @@ public sealed partial class GenerationService(
             await CheckpointBoardAsync(CancellationToken.None);
             throw;
         }
+        catch (AggregateException exception) when (exception.Flatten().InnerExceptions.Any(item =>
+            item is GenerationBudgetCheckpointException))
+        {
+            throw new GenerationBudgetCheckpointException(exception);
+        }
+        catch (AggregateException exception) when (exception.Flatten().InnerExceptions
+            .OfType<GenerationBudgetExceededException>().FirstOrDefault() is not null)
+        {
+            throw exception.Flatten().InnerExceptions.OfType<GenerationBudgetExceededException>().First();
+        }
         catch (Exception exception)
         {
+            var failure = exception is AggregateException aggregate
+                ? aggregate.Flatten().InnerExceptions.OfType<CreativeExecutionLimitException>().FirstOrDefault() ?? exception
+                : exception;
             document.Status = GenerationStatus.Failed;
             if (execution.State == CreativeExecutionState.Running)
                 CreativeExecutionControl.Finish(execution,
-                    exception is CreativeExecutionLimitException or InvalidDataException
+                    failure is CreativeExecutionLimitException or InvalidDataException
                         ? CreativeExecutionState.NeedsIntervention : CreativeExecutionState.Suspended,
-                    _commandTime.GetUtcNow(), exception is CreativeExecutionLimitException limit ? limit.Reason : "generation-failed");
+                    _commandTime.GetUtcNow(), failure is CreativeExecutionLimitException limit ? limit.Reason : "generation-failed");
             document.CommandExecutionId = null;
             document.CommandLeaseExpiresAt = null;
             attempt.Status = "failed";
@@ -443,7 +475,7 @@ public sealed partial class GenerationService(
                 panel.Error = GenerationResult.GetPanelError(panel);
             }
             await CheckpointBoardAsync(CancellationToken.None);
-            if (exception is CreativeExecutionLimitException)
+            if (failure is CreativeExecutionLimitException)
                 return;
             throw;
         }
@@ -567,14 +599,18 @@ public sealed partial class GenerationService(
         int panelNumber,
         CancellationToken cancellationToken)
     {
+        using var scope = logger.BeginScope("PanelNumber:{PanelNumber}", panelNumber);
+        var operation = new OperationTelemetry(logger, "PublishPanelStarted", "Send", "Notification");
         try
         {
             await notifier.NotifyStartedAsync(request.OwnerId, request.BoardId, panelNumber, cancellationToken, request.CommandId);
+            operation.Complete();
         }
-        catch (Exception exception) when (
-            exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        catch (Exception exception)
         {
-            logger.LogWarning(exception, "Could not publish the started notification for panel {PanelNumber}.", panelNumber);
+            operation.Fail(exception, cancellationToken);
+            if (exception is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                throw;
         }
     }
 
@@ -583,14 +619,18 @@ public sealed partial class GenerationService(
         int panelNumber,
         CancellationToken cancellationToken)
     {
+        using var scope = logger.BeginScope("PanelNumber:{PanelNumber}", panelNumber);
+        var operation = new OperationTelemetry(logger, "PublishPanelCompleted", "Send", "Notification");
         try
         {
             await notifier.NotifyCompletedAsync(request.OwnerId, request.BoardId, panelNumber, cancellationToken, request.CommandId);
+            operation.Complete();
         }
-        catch (Exception exception) when (
-            exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        catch (Exception exception)
         {
-            logger.LogWarning(exception, "Could not publish the completed notification for panel {PanelNumber}.", panelNumber);
+            operation.Fail(exception, cancellationToken);
+            if (exception is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                throw;
         }
     }
 

@@ -16,14 +16,14 @@ using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Generation;
 using MaiImageGenerator.Shared.Messages;
+using System.Diagnostics;
 using MaiImageGenerator.Shared.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using OpenAI;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
+using SkiaSharp;
 using Worker = MaiImageGenerator.Jobs.BoardGeneration.Services;
 
 namespace MaiImageGenerator.Tests;
@@ -44,6 +44,7 @@ public sealed class GenerationSnapshotTests
     [Fact]
     public async Task Submission_PersistsSnapshotBeforeQueue_AndReadsFrozenCharacters()
     {
+        using var activity = new Activity("Submit").SetIdFormat(ActivityIdFormat.W3C).Start();
         var checkpoints = new Checkpoints();
         await using var db = CreateContext(checkpoints);
         var blobs = new MemoryBlobs();
@@ -64,6 +65,7 @@ public sealed class GenerationSnapshotTests
         Assert.Null(response.Run.Settings.ImageModelVersion);
         Assert.Equal(BoardInputVersions.PromptTemplate, response.Run.PromptTemplateVersion);
         var message = Assert.Single(queue.Messages).Body.ToObjectFromJson<BoardGenerationRequestMessage>()!;
+        Assert.Equal(activity.Id, message.TraceParent);
         Assert.Equal(3, message.SchemaVersion);
         Assert.Equal(document.Id, message.RunId);
         Assert.NotNull(checkpoints.Saved.Last().InputSnapshot);
@@ -213,7 +215,7 @@ public sealed class GenerationSnapshotTests
     }
 
     [Fact]
-    public async Task Worker_RedeliveryRetainsRunAndPreparedPrompt_ButRecordsSeparateAttemptsAndRetryTraces()
+    public async Task Worker_RedeliveryRetainsRunAndPreparedPrompt_WithoutResettingRetryBudget()
     {
         var project = CreateProject();
         var document = CreateDocument(project);
@@ -236,8 +238,12 @@ public sealed class GenerationSnapshotTests
         Assert.Equal(2, document.Attempts.Count);
         Assert.NotEqual(document.Attempts[0].Id, document.Attempts[1].Id);
         Assert.Equal(document.Id, document.InputSnapshot.RunId);
-        Assert.Equal(document.Attempts[1].Id, document.Panels[0].Traces.Last().AttemptId);
-        Assert.Equal(GenerationStatus.Completed, document.Status);
+        Assert.All(document.Panels[0].Traces, trace => Assert.Equal(document.Attempts[0].Id, trace.AttemptId));
+        Assert.Equal(2, document.Panels[0].Traces.Count);
+        Assert.Equal(2, document.Budget!.ReservedModelCalls);
+        Assert.Equal("retry-limit", document.Budget.StopReason);
+        Assert.Equal(GenerationStatus.Failed, document.Status);
+        Assert.Contains("retry limit", document.Error);
     }
 
     [Fact]
@@ -391,10 +397,10 @@ public sealed class GenerationSnapshotTests
 
     private static byte[] Png()
     {
-        using var image = new Image<Rgba32>(2, 2);
-        using var stream = new MemoryStream();
-        image.SaveAsPng(stream);
-        return stream.ToArray();
+        using var image = new SKBitmap(2, 2);
+        image.Erase(SKColors.Transparent);
+        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+        return data.ToArray();
     }
 
     private sealed class Checkpoints : SaveChangesInterceptor
@@ -418,7 +424,16 @@ public sealed class GenerationSnapshotTests
         public override Task SendMessageAsync(ServiceBusMessage message, CancellationToken cancellationToken = default)
         {
             BeforeSend?.Invoke(message);
-            if (checkpoints is not null) Assert.NotNull(checkpoints.Saved.Last().InputSnapshot);
+            if (checkpoints is not null)
+            {
+                var accepted = checkpoints.Saved.Last();
+                Assert.NotNull(accepted.InputSnapshot);
+                Assert.NotNull(accepted.Budget);
+                Assert.Equal(0, accepted.Budget.ReservedModelCalls);
+                var execution = Assert.Single(accepted.Executions);
+                Assert.Equal(CreativeExecutionState.Ready, execution.State);
+                Assert.Equal(0, execution.ReservedInvocations);
+            }
             if (Fail) throw new InvalidOperationException("Queue unavailable");
             Messages.Add(message);
             return Task.CompletedTask;

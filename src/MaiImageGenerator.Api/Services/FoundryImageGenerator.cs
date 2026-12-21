@@ -3,8 +3,10 @@ using MaiImageGenerator.Api.Configuration;
 using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Generation;
 using MaiImageGenerator.Shared.Services;
+using MaiImageGenerator.Shared.Telemetry;
 using Microsoft.Extensions.Options;
 using OpenAI.Images;
+using OpenTelemetry;
 using System.ClientModel;
 using System.ClientModel.Primitives;
 using System.Net.Http.Headers;
@@ -16,9 +18,11 @@ public sealed class FoundryImageGenerator(
     ImageClient imageClient,
     IHttpClientFactory httpClientFactory,
     TokenCredential credential,
-    IOptions<FoundryOptions> options) : IImageGenerator
+    IOptions<FoundryOptions> options,
+    ILogger<FoundryImageGenerator> logger) : IImageGenerator
 {
     internal const string HttpClientName = "MaiImageGeneration";
+    internal const string DownloadClientName = "GeneratedImageDownload";
     private static readonly string[] CognitiveServicesScopes = ["https://cognitiveservices.azure.com/.default"];
     private readonly FoundryOptions _options = options.Value;
     private readonly Uri _generationsEndpoint = GetGenerationsEndpoint(options.Value.Endpoint);
@@ -39,14 +43,21 @@ public sealed class FoundryImageGenerator(
         AiGenerationTrace? trace = null)
     {
         trace ??= new AiGenerationTrace();
+        trace.RequestId = null;
         using var capture = AiTraceCapture.Begin(
             trace, "image-generation", _imageModel, $"{_squareImageSize}x{_squareImageSize}");
+        using var provider = logger.BeginScope("Provider:{Provider} Model:{Model} UpstreamEndpoint:{UpstreamEndpoint}",
+            "AzureFoundry", OperationTelemetry.Token(_imageModel),
+            OperationTelemetry.Endpoint(referenceSheet is null ? _generationsEndpoint : new Uri(_options.Endpoint)));
+        var operation = new OperationTelemetry(logger, "GenerateChapterImage",
+            referenceSheet is null ? "ImageGeneration" : "ImageEdit", "AI");
         try
         {
             if (referenceSheet is null)
             {
                 var bytes = await GenerateFromPromptAsync(prompt, cancellationToken, trace);
                 capture.Complete();
+                operation.Complete();
                 return bytes;
             }
             else
@@ -93,7 +104,13 @@ public sealed class FoundryImageGenerator(
                 else if (image.TryGetProperty("url", out var url) && url.ValueKind == JsonValueKind.String &&
                     url.GetString() is { } imageUrl)
                 {
-                    bytes = await httpClientFactory.CreateClient().GetByteArrayAsync(new Uri(imageUrl), cancellationToken);
+                    bytes = await OperationTelemetry.TrackAsync(logger, "DownloadChapterImage", "Download", "Storage",
+                        async () =>
+                        {
+                            using var suppression = SuppressInstrumentationScope.Begin();
+                            return await httpClientFactory.CreateClient(DownloadClientName)
+                                .GetByteArrayAsync(new Uri(imageUrl), cancellationToken);
+                        }, cancellationToken);
                 }
                 else
                 {
@@ -101,28 +118,34 @@ public sealed class FoundryImageGenerator(
                 }
 
                 capture.Complete();
+                operation.Complete();
                 return bytes;
             }
         }
         catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
         {
+            operation.Fail(exception, cancellationToken, requestId: trace.RequestId);
             throw new FoundryGenerationException("Image generation request timed out.", exception);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException exception)
         {
+            operation.Fail(exception, cancellationToken, requestId: trace.RequestId);
             capture.Cancel();
             throw;
         }
         catch (HttpRequestException exception)
         {
+            operation.Fail(exception, cancellationToken, status: (int?)exception.StatusCode, requestId: trace.RequestId);
             throw new FoundryGenerationException("Image generation request failed.", exception);
         }
         catch (JsonException exception)
         {
+            operation.Fail(exception, cancellationToken, requestId: trace.RequestId);
             throw new FoundryGenerationException("The image model returned an invalid response.", exception);
         }
         catch (FormatException exception)
         {
+            operation.Fail(exception, cancellationToken, requestId: trace.RequestId);
             throw new FoundryGenerationException("The image model returned invalid image data.", exception);
         }
         catch (ClientResultException exception)
@@ -134,6 +157,7 @@ public sealed class FoundryImageGenerator(
             });
             AiTraceCapture.CaptureImageResponse(trace, () =>
                 JsonDocument.Parse(exception.GetRawResponse()!.Content.ToMemory()));
+            operation.Fail(exception, cancellationToken, status: exception.Status, requestId: trace.RequestId);
             throw new FoundryGenerationException(
                 $"Image generation failed with HTTP status {exception.Status}.",
                 exception,
@@ -143,6 +167,12 @@ public sealed class FoundryImageGenerator(
                     exception.GetRawResponse() is { } response &&
                     response.Headers.TryGetValue(name, out var value) ? value : null)
             };
+        }
+        catch (Exception exception)
+        {
+            operation.Fail(exception, cancellationToken,
+                status: (exception as FoundryGenerationException)?.UpstreamStatusCode, requestId: trace.RequestId);
+            throw;
         }
     }
 

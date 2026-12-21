@@ -84,6 +84,17 @@ public static class CreativeExecutionControl
         execution.UpdatedAt = now;
     }
 
+    public static void RequireIntervention(CreativeExecution execution, DateTimeOffset now, string reason)
+    {
+        // An enclosing run can stop before start or after cancellation suspended this execution.
+        // Never invent an attempt/call or revoke an already reviewed/accepted artifact.
+        if (execution.State is not (CreativeExecutionState.Ready or CreativeExecutionState.Running or CreativeExecutionState.Suspended))
+            throw new InvalidOperationException("Only an unfinished creative execution can be stopped.");
+        execution.State = CreativeExecutionState.NeedsIntervention;
+        execution.StopReason = reason;
+        execution.UpdatedAt = now;
+    }
+
     private static int InvocationLimit(string operation) => operation switch
     {
         "board" => 64,

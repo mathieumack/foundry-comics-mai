@@ -1,6 +1,7 @@
 using MaiImageGenerator.Api.Configuration;
 using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Generation;
+using MaiImageGenerator.Shared.Telemetry;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.Options;
 using OpenAI;
@@ -9,7 +10,8 @@ using System.ClientModel;
 
 namespace MaiImageGenerator.Api.Services;
 
-public sealed class MafPromptRewriter(OpenAIClient client, IOptions<FoundryOptions> options) : IPromptRewriter
+public sealed class MafPromptRewriter(OpenAIClient client, IOptions<FoundryOptions> options,
+    ILogger<MafPromptRewriter> logger) : IPromptRewriter
 {
     internal const string Instructions = """
         You are an art director specializing in image-generation prompts. Rewrite the supplied context and panel
@@ -25,6 +27,9 @@ public sealed class MafPromptRewriter(OpenAIClient client, IOptions<FoundryOptio
     {
         trace ??= new AiGenerationTrace();
         using var capture = AiTraceCapture.Begin(trace, "prompt-rewrite", options.Value.PromptModel);
+        using var provider = logger.BeginScope("Provider:{Provider} Model:{Model}",
+            "AzureFoundry", OperationTelemetry.Token(options.Value.PromptModel));
+        var operation = new OperationTelemetry(logger, "RewriteApiPrompt", "PromptRewrite", "AI");
         try
         {
             var agent = new FoundryChatTraceClient(client.GetChatClient(options.Value.PromptModel), trace)
@@ -39,18 +44,26 @@ public sealed class MafPromptRewriter(OpenAIClient client, IOptions<FoundryOptio
             }
 
             capture.Complete();
+            operation.Complete();
             return rewrittenPrompt;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException exception)
         {
+            operation.Fail(exception, cancellationToken, requestId: trace.RequestId);
             capture.Cancel();
             throw;
         }
         catch (ClientResultException exception)
         {
+            operation.Fail(exception, cancellationToken, status: exception.Status, requestId: trace.RequestId);
             throw new FoundryGenerationException(
                 $"Prompt rewriting failed with HTTP status {exception.Status}.",
                 exception);
+        }
+        catch (Exception exception)
+        {
+            operation.Fail(exception, cancellationToken, requestId: trace.RequestId);
+            throw;
         }
     }
 }

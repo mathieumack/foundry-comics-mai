@@ -50,7 +50,7 @@ Board generation and book planning run in separate queue-driven Container Apps J
 - **Asynchronous boards:** generate panels in a background job, see each scene and thumbnail as its image arrives, inspect effective prompts, and download panels and composed boards. Owner-targeted SignalR updates are backed by active-generation status polling.
 - **Illustrated books:** generate an editable plan of 1 to 30 chapters, write prose with prior-chapter context, and generate one illustration per chapter.
 - **Selective retries:** retry book stages independently and preserve saved work; board workers reuse available completed panels on queue redelivery.
-- **Creative harness controls:** inspect comic execution states, cumulative invocation reservations and recovery limits; generate one panel candidate without replacing selected artwork, then explicitly select it for model-free recomposition. These are per-execution controls, not monetary or per-user budgets.
+- **Creative harness controls:** inspect comic execution states, cumulative invocation reservations and recovery limits; generate one panel candidate without replacing selected artwork, then explicitly select it for model-free recomposition. Per-execution controls operate inside the existing run-wide budgets; neither is a monetary or per-user budget.
 - **Azure integration:** explore managed identities, RBAC, private endpoints, Service Bus, Dapr, SignalR, telemetry, and Bicep.
 
 </details>
@@ -114,6 +114,8 @@ These are educational scenarios, not claims of business suitability or productio
 #### Functional guide
 
 [User journeys and functional flows](docs/functional-guide.md): creating projects, generating boards and chapter images, saving, resuming, and handling failures.
+
+[Comic-script creator](docs/comic-script-creator.md): generate, compare, and save structured story proposals before making images.
 
 #### Technical guide
 

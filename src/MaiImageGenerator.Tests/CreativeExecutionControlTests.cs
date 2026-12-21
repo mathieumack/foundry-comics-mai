@@ -71,6 +71,36 @@ public sealed class CreativeExecutionControlTests
             CreativeExecutionControl.GetOrCreate(document, "compose", "compose", Now));
     }
 
+    [Theory]
+    [InlineData(CreativeExecutionState.Ready)]
+    [InlineData(CreativeExecutionState.Running)]
+    [InlineData(CreativeExecutionState.Suspended)]
+    public void EnclosingRunStop_RetainsCountersWithoutInventingWork(CreativeExecutionState state)
+    {
+        var execution = CreativeExecutionControl.GetOrCreate(new(), "candidate", "panel", Now);
+        execution.State = state;
+        execution.ReservedInvocations = 2;
+        execution.StartedAttempts = 1;
+        CreativeExecutionControl.RequireIntervention(execution, Now, "run-deadline");
+        Assert.Equal(CreativeExecutionState.NeedsIntervention, execution.State);
+        Assert.Equal("run-deadline", execution.StopReason);
+        Assert.Equal(2, execution.ReservedInvocations);
+        Assert.Equal(1, execution.StartedAttempts);
+    }
+
+    [Theory]
+    [InlineData(CreativeExecutionState.AwaitingReview)]
+    [InlineData(CreativeExecutionState.Accepted)]
+    [InlineData(CreativeExecutionState.Completed)]
+    public void EnclosingRunStop_CannotRevokeReviewedOrAcceptedWork(CreativeExecutionState state)
+    {
+        var execution = CreativeExecutionControl.GetOrCreate(new(), "candidate", "panel", Now);
+        execution.State = state;
+        Assert.Throws<InvalidOperationException>(() =>
+            CreativeExecutionControl.RequireIntervention(execution, Now, "run-deadline"));
+        Assert.Equal(state, execution.State);
+    }
+
     [Fact]
     public void ContextBuilder_SelectsOnlyRelevantFrozenIdentity_AndEnforcesExactBounds()
     {

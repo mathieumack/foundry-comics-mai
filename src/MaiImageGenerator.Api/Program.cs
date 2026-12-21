@@ -7,6 +7,7 @@ using MaiImageGenerator.Api.Services;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Services;
 using MaiImageGenerator.Shared.Generation;
+using MaiImageGenerator.Shared.Telemetry;
 using MDev.Dotnet.AspNetCore.Apis.Extensions;
 using MDev.Dotnet.AspNetCore.OpenTelemetry.Apis.Extensions;
 using MDev.Dotnet.Azure.CosmosDb.Startup;
@@ -18,6 +19,8 @@ using Microsoft.Azure.SignalR;
 using Microsoft.Extensions.Options;
 using OpenAI;
 using OpenAI.Chat;
+using OpenTelemetry.Logs;
+using OpenTelemetry.Trace;
 using ServiceCollectionHelpers.AssemblyFinder;
 using System.ClientModel.Primitives;
 using System.Security.Claims;
@@ -41,7 +44,11 @@ builder.RegisterConfiguration()
         .RegisterOpenApi(forceHttpsServers: true, includeServerUrls: false)
         .RegisterAzureStorage(credential)
         .RegisterCosmosDb<MaiImageGeneratorDbContext>(credential)
-        .BindConfiguration<FoundryOptions>(FoundryOptions.SectionName);
+        .BindConfiguration<FoundryOptions>(FoundryOptions.SectionName)
+        .BindConfiguration<GenerationBudgetOptions>(GenerationBudgetOptions.SectionName);
+
+builder.Services.AddOpenTelemetry().WithTracing(tracing => tracing.AddSource(OperationTelemetry.SourceName));
+builder.Services.Configure<OpenTelemetryLoggerOptions>(options => options.IncludeScopes = true);
 
 var serviceBusNamespace = builder.Configuration["ServiceBus:FullyQualifiedNamespace"]
     ?? throw new InvalidOperationException("Configuration 'ServiceBus:FullyQualifiedNamespace' is required.");
@@ -56,17 +63,7 @@ builder.Services.AddSingleton(serviceProvider =>
     serviceProvider.GetRequiredService<ServiceBusClient>().CreateSender(jobsQueueName));
 builder.Services.AddSingleton(serviceProvider => new BookPlanGenerationQueue(
     serviceProvider.GetRequiredService<ServiceBusClient>().CreateSender(bookPlanJobsQueueName)));
-builder.Services.AddSingleton(serviceProvider =>
-{
-    var options = serviceProvider.GetRequiredService<IOptions<FoundryOptions>>().Value;
-    var endpoint = new Uri($"{options.Endpoint.TrimEnd('/')}/openai/v1/");
-    var authenticationPolicy = new BearerTokenPolicy(
-        serviceProvider.GetRequiredService<TokenCredential>(),
-        "https://ai.azure.com/.default");
-#pragma warning disable OPENAI001 // Required for Entra ID token authentication with the OpenAI v1 endpoint.
-    return new OpenAIClient(authenticationPolicy, new OpenAIClientOptions { Endpoint = endpoint });
-#pragma warning restore OPENAI001
-});
+builder.Services.AddSingleton(serviceProvider => CreateFoundryClient(serviceProvider));
 builder.Services.AddSingleton<AIAgent>(serviceProvider =>
 {
     var options = serviceProvider.GetRequiredService<IOptions<FoundryOptions>>().Value;
@@ -85,21 +82,36 @@ builder.Services.AddScoped<IPromptRewriter, MafPromptRewriter>();
 builder.Services.AddScoped<GenerationSnapshotStore>();
 builder.Services.AddScoped<IImageGenerator, FoundryImageGenerator>();
 builder.Services.AddSingleton(serviceProvider =>
-    new ImageGenerationCoordinator(serviceProvider.GetRequiredService<IOptions<FoundryOptions>>().Value));
+    new ImageGenerationCoordinator(serviceProvider.GetRequiredService<IOptions<FoundryOptions>>().Value,
+        serviceProvider.GetRequiredService<ILogger<ImageGenerationCoordinator>>()));
 builder.Services.AddHttpClient();
 builder.Services.AddHttpClient(
     FoundryImageGenerator.HttpClientName,
     client => client.Timeout = TimeSpan.FromMinutes(9));
+builder.Services.AddHttpClient(FoundryImageGenerator.DownloadClientName).RemoveAllLoggers();
 builder.Services.AddDaprClient();
 builder.Services.AddScoped<ReferenceService>();
 builder.Services.AddScoped<ImageComposer>();
 builder.Services.AddScoped<GenerationService>();
 builder.Services.AddScoped<ProjectService>();
+builder.Services.AddScoped<ComicScriptReviewService>();
 builder.Services.AddScoped<ScaffoldTraceStore>();
 builder.Services.AddScoped<IProjectDeletionRepository, CosmosProjectDeletionRepository>();
 builder.Services.AddScoped<IProjectArtifactStore, BlobProjectArtifactStore>();
 builder.Services.AddScoped<ProjectDeletionService>();
 builder.Services.AddScoped<ProjectScaffolder>();
+builder.Services.AddSingleton(serviceProvider =>
+{
+    var options = serviceProvider.GetRequiredService<IOptions<FoundryOptions>>().Value;
+    var client = CreateFoundryClient(serviceProvider, new ClientRetryPolicy(maxRetries: 0));
+    return new ComicScriptCreator(client.GetChatClient(options.PromptModel), options.PromptModel);
+});
+builder.Services.AddSingleton(serviceProvider =>
+{
+    var options = serviceProvider.GetRequiredService<IOptions<FoundryOptions>>().Value;
+    var client = CreateFoundryClient(serviceProvider, new ClientRetryPolicy(maxRetries: 0));
+    return new ComicScriptReviewer(client.GetChatClient(options.PromptModel), options.PromptModel);
+});
 builder.Services.AddScoped<BookService>();
 builder.Services.AddScoped<IEpubExportSource, EpubExportSource>();
 builder.Services.AddScoped<EpubExportService>();
@@ -153,3 +165,17 @@ app.MapControllers();
 app.MapHub<NotificationHub>("/hubs/notifications");
 
 app.Run();
+
+static OpenAIClient CreateFoundryClient(IServiceProvider services, ClientRetryPolicy? retryPolicy = null)
+{
+    var options = services.GetRequiredService<IOptions<FoundryOptions>>().Value;
+    var clientOptions = new OpenAIClientOptions { Endpoint = new Uri($"{options.Endpoint.TrimEnd('/')}/openai/v1/") };
+    if (retryPolicy is not null)
+        clientOptions.RetryPolicy = retryPolicy;
+
+    var authenticationPolicy = new BearerTokenPolicy(
+        services.GetRequiredService<TokenCredential>(), "https://ai.azure.com/.default");
+#pragma warning disable OPENAI001 // Required for Entra ID token authentication with the OpenAI v1 endpoint.
+    return new OpenAIClient(authenticationPolicy, clientOptions);
+#pragma warning restore OPENAI001
+}

@@ -1,8 +1,11 @@
 using MaiImageGenerator.Api.Contracts;
 using MaiImageGenerator.Api.Services;
+using MaiImageGenerator.Shared.Comics;
+using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Services;
 using MDev.Dotnet.Azure.ContainerApps.Authentication.Extensions;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
 
 namespace MaiImageGenerator.Api.Controllers;
 
@@ -52,6 +55,98 @@ public sealed class ProjectsController(
     {
         var result = await GetProjectAsync(projectId, cancellationToken);
         return result.Result ?? Ok(ProjectService.ToResponse(result.Project!));
+    }
+
+    [HttpGet("{projectId:guid}/comic-script")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<ComicScriptDraft>> GetComicScript(Guid projectId, CancellationToken cancellationToken)
+    {
+        var result = await GetProjectAsync(projectId, cancellationToken);
+        if (result.Result is not null)
+            return result.Result;
+        if (result.Project!.Type != ProjectType.Comic)
+            return NotFound();
+
+        var draft = ProjectService.ReadComicScript(result.Project);
+        if (draft is null)
+            return NoContent();
+        if (draft.SchemaVersion != ComicScriptDraft.CurrentSchemaVersion)
+            return Conflict(new ProblemDetails { Detail = "This comic script uses an unsupported schema." });
+        return Ok(draft);
+    }
+
+    [HttpPost("{projectId:guid}/comic-script/proposals")]
+    [RequestSizeLimit(64 * 1024)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<IReadOnlyList<ComicScriptDraft>>> CreateComicScriptProposals(
+        Guid projectId, ComicScriptProposalRequest request, [FromServices] ComicScriptCreator creator,
+        CancellationToken cancellationToken)
+    {
+        var result = await GetProjectAsync(projectId, cancellationToken);
+        if (result.Result is not null)
+            return result.Result;
+        if (result.Project!.Type != ProjectType.Comic)
+            return NotFound();
+
+        try
+        {
+            return Ok(await creator.CreateAsync(result.Project, request, cancellationToken));
+        }
+        catch (ArgumentException exception)
+        {
+            return BadRequest(new ProblemDetails { Title = "Invalid comic-script proposal request", Detail = exception.Message });
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict(new ProblemDetails
+            {
+                Title = "Comic script revision conflict",
+                Detail = "The saved script changed or uses an unsupported schema. Reload it before requesting proposals."
+            });
+        }
+        catch (FoundryGenerationException exception)
+        {
+            return Problem(statusCode: StatusCodes.Status502BadGateway, title: "Comic-script creation failed", detail: exception.Message);
+        }
+    }
+
+    [HttpPut("{projectId:guid}/comic-script")]
+    [RequestSizeLimit(256 * 1024)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<ComicScriptDraft>> SaveComicScript(
+        Guid projectId, ComicScriptDraft draft, CancellationToken cancellationToken)
+    {
+        var result = await GetProjectAsync(projectId, cancellationToken);
+        if (result.Result is not null)
+            return result.Result;
+        if (result.Project!.Type != ProjectType.Comic)
+            return NotFound();
+
+        if (BoardSubmissionLease.IsActive(result.Project, DateTimeOffset.UtcNow))
+        {
+            return Conflict(new ProblemDetails
+            {
+                Title = "Board submission in progress",
+                Detail = "Wait for the board submission to finish, then retry saving the script."
+            });
+        }
+
+        try
+        {
+            return Ok(await projectService.SaveComicScriptAsync(result.Project, draft, cancellationToken));
+        }
+        catch (ArgumentException exception)
+        {
+            return BadRequest(new ProblemDetails { Title = "Invalid comic script", Detail = exception.Message });
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict(new ProblemDetails
+            {
+                Title = "Comic script save conflict",
+                Detail = "The project changed or the draft version is unsupported. Reopen the project before saving again."
+            });
+        }
     }
 
     [HttpPut("{projectId:guid}")]
@@ -486,7 +581,11 @@ public sealed class ProjectsController(
             }
         }
 
-    private string? GetOwnerId() => httpContextAccessor.GetUserId();
+    private string? GetOwnerId()
+    {
+        var ownerId = httpContextAccessor.GetUserId();
+        return string.IsNullOrWhiteSpace(ownerId) ? null : ownerId;
+    }
 
     private async Task<ProjectLookup> GetProjectAsync(Guid projectId, CancellationToken cancellationToken)
     {

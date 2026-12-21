@@ -58,16 +58,63 @@
             </aside>
             <div class="studio-workspace">
                 <div class="segments studio-tabs" role="group" aria-label="Étapes de la planche">
-                    <button class="segment" aria-pressed="@(activeTab == StudioTab.Scenes ? "true" : "false")" @onclick="() => activeTab = StudioTab.Scenes">1. Les scènes</button>
-                    <button class="segment" aria-pressed="@(activeTab == StudioTab.Characters ? "true" : "false")" @onclick="() => activeTab = StudioTab.Characters">2. Les personnages</button>
-                    <button class="segment" aria-pressed="@(activeTab == StudioTab.Preview ? "true" : "false")" @onclick="() => activeTab = StudioTab.Preview">3. La planche</button>
+                    @if (project is not null)
+                    {
+                        <button class="segment" aria-pressed="@(activeTab is StudioTab.Story or StudioTab.Characters ? "true" : "false")" @onclick="() => activeTab = StudioTab.Story">1. Histoire</button>
+                        <button class="segment" aria-pressed="@(activeTab == StudioTab.Scenes ? "true" : "false")" @onclick="() => activeTab = StudioTab.Scenes">2. Storyboard</button>
+                        <button class="segment" aria-pressed="@(activeTab == StudioTab.Preview ? "true" : "false")" @onclick="() => activeTab = StudioTab.Preview">3. Résultat</button>
+                    }
+                    else
+                    {
+                        <button class="segment" aria-pressed="@(activeTab == StudioTab.Scenes ? "true" : "false")" @onclick="() => activeTab = StudioTab.Scenes">1. Les scènes</button>
+                        <button class="segment" aria-pressed="@(activeTab == StudioTab.Characters ? "true" : "false")" @onclick="() => activeTab = StudioTab.Characters">2. Les personnages</button>
+                        <button class="segment" aria-pressed="@(activeTab == StudioTab.Preview ? "true" : "false")" @onclick="() => activeTab = StudioTab.Preview">3. La planche</button>
+                    }
                 </div>
+                @if (project is not null)
+                {
+                    @if (activeTab is StudioTab.Story or StudioTab.Characters)
+                    {
+                        <div class="row-actions" role="group" aria-label="Édition de l’histoire">
+                            <button class="btn quiet" aria-pressed="@(activeTab == StudioTab.Story ? "true" : "false")" @onclick="() => activeTab = StudioTab.Story">Scénario</button>
+                            <button class="btn quiet" aria-pressed="@(activeTab == StudioTab.Characters ? "true" : "false")" @onclick="() => activeTab = StudioTab.Characters">Personnages</button>
+                        </div>
+                    }
+                    <div hidden="@(activeTab != StudioTab.Story)">
+                        <ComicScriptEditor @key="project.ProjectId" ProjectId="project.ProjectId" Active="@(activeTab == StudioTab.Story)"
+                                           Locked="isSubmitting" Idea="project.SourceIdea" Template="selectedTemplate" Characters="characters"
+                                           SourceBoard="generationResult" DirtyChanged="dirty => isScriptDirty = dirty"
+                                           ContinueToStoryboard="() => activeTab = StudioTab.Scenes" />
+                    </div>
+                }
                 @if (generationResult is { } result)
                 {
                     <CreativeExecutionSummary Executions="result.Executions" />
                     <section class="surface" role="status" aria-label="Diagnostic du résultat">
                         <strong>@ResultLabel</strong>
                         <p>@StatusLabel(result.Status) · @result.CompletedPanelCount illustrées · @ResultFailedPanelCount en échec · @result.PanelCount au total</p>
+                        @if (result.Budget is { } budget)
+                        {
+                            <details>
+                                <summary>Étapes et limites de génération · @budget.ReservedModelCalls / @budget.MaxModelCalls appels réservés</summary>
+                                <p>Tentatives : @budget.ReservedAttempts / @budget.MaxAttempts · Limite de temps : @budget.Deadline.ToString("u")</p>
+                                @if (!budget.HistoricalConsumptionKnown)
+                                {
+                                    <p>Consommation historique inconnue avant l'activation des limites.</p>
+                                }
+                                @if (budget.StopReason is not null)
+                                {
+                                    <p>@result.Error (@budget.StopReason)</p>
+                                }
+                                <ul>
+                                    @foreach (var stage in budget.Stages)
+                                    {
+                                        <li>@stage.Id · @stage.Operation · @stage.Status · @stage.ReservedCalls appels · @stage.UpdatedAt.ToString("u")</li>
+                                    }
+                                </ul>
+                                <p>Coût indisponible : aucune source tarifaire versionnée configurée. Une réponse perdue peut avoir consommé un appel.</p>
+                            </details>
+                        }
                         @foreach (var entry in panels.Select((panel, index) => (panel, index)).Where(entry => entry.panel.Error is not null))
                         {
                             var panelIndex = entry.index;
@@ -227,7 +274,7 @@
                         </section>
                     </div>
                 }
-                else
+                else if (activeTab == StudioTab.Preview)
                 {
                     <section class="board-images" aria-label="Planche assemblée">
                         @if (boardDataUrl is not null)
@@ -240,7 +287,7 @@
                         {
                             <div class="surface" role="status">
                                 <h2>@(isGenerating ? "Votre planche prend vie…" : "La planche assemblée n'est pas encore disponible.")</h2>
-                                <p class="hint">@(isGenerating ? progressMessage : "Retrouvez vos scènes et les images déjà créées dans l'onglet « 1. Les scènes ».")</p>
+                                <p class="hint">@(isGenerating ? progressMessage : "Retrouvez vos scènes et les images déjà créées dans le storyboard.")</p>
                                 <button class="btn" @onclick="() => activeTab = StudioTab.Scenes">Voir les scènes</button>
                             </div>
                         }

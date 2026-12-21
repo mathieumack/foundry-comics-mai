@@ -1,11 +1,12 @@
 # Functional guide
+
 Language: **English** | [Français](functional-guide.fr.md)
 
 ## Purpose and scope
 
 MAI Comic Studio is a training application for discovering Azure services and MAI models through comic and illustrated-book creation. It is not a production publishing tool. Use synthetic, non-sensitive stories and reference images you are authorized to process. Read the [responsible AI FAQ](responsible-ai.md) before a workshop.
 
-The interface currently uses French labels. This guide uses English descriptions of the implemented actions.
+Most interface labels are currently French; the harness execution disclosure uses English. This guide uses English descriptions of the implemented actions.
 
 ## Navigate the workshop
 
@@ -31,17 +32,41 @@ The [editable Excalidraw source](images/functional-workflow.excalidraw) accompan
 ## Create a comic
 
 1. Start a new story, enter the idea, and select the comic format.
-2. Let the wizard prepare a title, context, style, and scene prompts, then review and edit them.
-3. Open the created project's board editor. The scaffold is an in-memory draft, not a saved board: submit generation to persist it.
-4. Add named project characters and optionally upload PNG/JPEG reference images. Select the characters appearing in each scene.
-5. Choose a layout and edit or reorder scene prompts. Changing the layout rebuilds the scene slots; review the editor before submitting.
+2. Choose **Open my script** (`Ouvrir mon scénario`) to write before generating artwork, or ask MAI to prepare scene prompts. These prompt suggestions are an in-memory draft until you submit a board.
+3. In **Story** (`Histoire`), write and save the script independently of artwork. Under **Characters** (`Personnages`), add named project characters and optionally upload PNG/JPEG reference images.
+4. Continue to **Storyboard** to prepare visual prompts and select the characters appearing in each panel. The script does not write or update those prompts automatically.
+5. Choose a layout and edit or reorder panel prompts. Changing the layout rebuilds the panel slots; review the editor before submitting.
 6. Choose whether to rewrite prompts, then generate a new board version.
-7. In **Scenes** (`1. Les scènes`), follow per-panel progress: the selected illustration and layout thumbnails update as each image becomes available, without waiting for the composed board. Changing the selected scene remains your choice.
-8. Inspect the effective prompts and any panel errors. **The board** (`3. La planche`) shows the assembled PNG after composition; download available panel PNGs and the composed board PNG.
+7. In **Storyboard**, follow per-panel progress: the selected illustration and layout thumbnails update as each image becomes available, without waiting for the composed board. Changing the selected panel remains your choice.
+8. Inspect effective prompts and any panel errors. **Result** (`Résultat`) shows the assembled PNG after composition; download available panel PNGs and the composed board PNG.
 
 Character references guide identity but do not guarantee visual consistency. New submissions freeze the reviewed prompts, context, layout, selected character names/descriptions, reference bytes, and generation settings before queueing. Later character edits or reference replacement/deletion apply only to future submissions. Saved versions display their accepted character selections. Legacy versions without a snapshot keep historical live-metadata behavior and do not claim frozen inputs.
 
 Accepted runs retain private copies of their references until permanent project deletion; removing a source character/reference does not erase those copies. Generation detail responses expose run/attempt IDs, deployment/template versions, settings, and reference content hashes for correlation, without private blob paths. Unknown actual model versions remain unknown. Reproducible inputs do not promise identical model output; provider upgrades and model nondeterminism still apply.
+
+### Save an editable script
+
+The brief starts with a general audience, adventure tone, the chosen length (six panels by default), and left-to-right reading. Edit the story promise and ending, then open each scene to describe the character's goal, obstacle, and what changes. In each panel, describe a single instant, the visible action, and what the reader should understand. Framing, character positions, continuity, transitions, and separate visual notes are optional. Add dialogue as ordered lines with speakers selected from the project's characters. An unspecified dialogue is distinct from a panel explicitly marked silent.
+
+Save the script in **Story** and reopen the project to pick up the latest saved revision. Each scene needs at least one panel, and the total must match the selected format: a three-panel strip, a five-panel dynamic page, a six-panel page, or a custom length of one to eight panels. Move panels within or between scenes without losing their dialogue or character associations. A stale save is rejected; reload to discard your unsaved changes and see the latest saved version. To delete a character used by the script, first remove their appearances and dialogue references and save.
+
+Older prompt-only boards open as before. If the project has no saved script, open one of its boards and choose **Story → Adapt this board** (`Adapter cette planche`). Adaptation copies saved prompts into the separate visual note fields and carries over available character IDs. It leaves missing positions, story facts, and dialogue unspecified; it does not modify the board. `/boards/new` remains available for free-form prompt-only generation.
+
+### Request script proposals
+
+In the script editor, enter the idea, format/length, audience, tone, and reading direction, then select any project characters to include. **Propose a script** (`Proposer un scénario`) requests one structured proposal with a story promise, ending, scenes, panels, and dialogue. **Request two variants** (`Demander deux variantes`) explicitly requests two alternatives to the first proposal. This uses the text model, not image generation or the older prompt-only scaffold.
+
+Inspect the proposal before choosing **Replace the draft with this proposal**. That action replaces only the displayed draft; save explicitly to replace the saved script. No proposal silently overwrites your work, submits a board, or updates storyboard prompts. Invalid output gets at most one format-repair request; a refusal or persistent failure leaves the existing draft available. A stale revision requires reloading. These foreground calls are outside the comic board run budget and execution ledger; they are not evidence of calibrated story quality.
+
+See [script creator and reviewer](comic-script-creator.md) for request contracts, preview lifetime, and the separate offline reviewer-evaluation procedure.
+
+### Request optional editorial advice
+
+Save your script, then open **Optional editorial review** (`Relecture éditoriale facultative`) and choose **Ask AI for advice** (`Demander l’avis de l’IA`). You may supply up to 800 characters describing intentional creative choices. Review is an explicit, foreground text-model call on the saved revision in separate context, not an automatic illustration gate or an image inspection.
+
+Up to eight located findings can address redundant panels, scenes without change, skipped action, premature reveals, explanatory dialogue, or ambiguous reading order. Each gives a rationale, optional local edit, severity, and indicative confidence. Confidence is an uncalibrated model judgment, not a measured probability. Intentional silence, repetition, ambiguity, flashbacks, and delayed information are not automatically defects; unspecified fields are unknown.
+
+Accepting or rejecting advice records your decision without applying edits, approving the story, or generating images. Make any desired changes yourself and save. No findings does not certify quality; an unavailable/failed review is not an empty successful review. You can continue without advice. A saved review is reused for the same script revision and exception notes; changed notes or stale script/review revisions can return a conflict. The project keeps at most 20 reviews; reaching that limit does not block editing or generation. This advisory history is separate from the harness's explicit panel-candidate selection and is outside the board budget/ledger. No automatic correction or autonomous quality approval is implemented.
 
 ### Layouts and limits
 
@@ -64,9 +89,9 @@ flowchart TD
     Validate -->|No| Correct[Show error and correct inputs]
     Correct --> Edit
     Validate -->|Yes| Queue[Save Pending board and enqueue work]
-    Queue --> Worker[Background job starts Processing]
+    Queue --> Worker[Budgeted background job starts Processing]
     Worker --> Prepare[Prepare effective prompts and character references]
-    Prepare --> Panel[Generate independent panels within the concurrency limit]
+    Prepare --> Panel[Generate panels within run and operation budgets and concurrency limit]
     Panel --> Result{Panel outcome}
     Result -->|Generated| Save[Save PNG and panel status]
     Result -->|Transient provider failure| Retry{Image retries remaining?}
@@ -95,7 +120,7 @@ The saved result diagnosis appears in every board tab and in the board navigator
 - **Technical failure:** a fixed, safe explanation suggests generating a new version.
 - **Content-safety rejection:** the affected panel explicitly asks you to review the scene and references before creating a new version. Safety controls are not bypassed.
 
-Available illustrations remain visible in Scenes, with an individual **Download panel** action, even when other panels or board composition fail. The assembled PNG remains downloadable when available, but may contain placeholders. Failed panels have actionable guidance in the result diagnosis and beside the selected scene. Historical records without a saved issue category use a generic technical-failure explanation rather than exposing old provider details.
+Available illustrations remain visible in Storyboard, with an individual **Download panel** action, even when other panels or board composition fail. The assembled PNG remains downloadable when available, but may contain placeholders. Failed panels have actionable guidance in the result diagnosis and beside the selected scene. Historical records without a saved issue category use a generic technical-failure explanation rather than exposing old provider details.
 
 Board generation continues if the page closes. Reopen the project or generation to retrieve the same durable completeness, counts, and panel diagnoses. Both started and completed progress events only request an API refresh; they cannot change the diagnosis themselves. A notification can arrive before the latest image/status is visible, so the frontend performs bounded refresh retries and explicitly renders each downloaded image. While a board is pending or processing, a five-second status refresh also recovers missed events and detects final composition. Failed artifact downloads do not change saved panel counts or prevent other images from loading; periodic refresh keeps retrying missing downloads. Normal progress does not require a manual refresh.
 
@@ -116,15 +141,23 @@ Legacy saved boards without retained inputs remain readable and downloadable. Cr
 
 Stable attempt IDs and durable checkpoints avoid additional artifacts for committed duplicate work and reuse saved PNGs after interruption. They do **not** guarantee exactly-once provider requests or billing: a timeout after the provider accepted a request but before its image was saved can have an uncertain outcome, and retrying may incur another request.
 
+### Run limits and stage diagnostics
+
+Automatic comic generation has server-controlled model-call, execution-attempt, per-stage retry, and time limits. The same saved budget covers queue redelivery and later candidate-panel corrections; neither retrying a delivery nor reopening the editor replenishes it. The time limit includes queue/backoff time. When exhausted, the board saves a plain-language stop reason and keeps already-created artwork rather than retrying indefinitely. Create a new board run if more model work is needed. You can still select and compose successfully saved panel versions without spending model-call budget.
+
+Expand **Étapes et limites de génération** in the result diagnostic to see reserved calls, execution attempts, the absolute deadline, and each stage's status and last update. A stage left processing with an old timestamp may indicate interrupted work; its persisted metadata and run/stage/attempt correlation let an operator investigate without reading your story or model prompts. Legacy runs disclose unknown historical consumption.
+
+A reservation may correspond to a failed or uncertain provider request, not an available image. Trace details retain **unknown** provider outcomes and unavailable token usage explicitly. Cost remains unavailable: no configured, versioned pricing source backs a monetary estimate. See [durable comic run budgets](architecture.md#durable-comic-run-budgets) for operator settings, rollout, and accounting limits.
+
 ### Inspect creative harness execution
 
 Saved comic boards expose **Creative harness execution** above the result diagnosis. Expand it to see each initial-board, panel-candidate and composition execution, including reserved model calls, started attempts and safe stop guidance. Older boards may have no ledger until new work executes; no historical approval or spending facts are invented.
 
-New initial boards permit up to 64 reserved application model calls, targeted candidates 8, and composition 0. Each permits at most 5 started executions across recovery, with a 25-minute deadline per execution. Counts remain consumed after interruption; they do not represent invoices, token usage, or a project-wide budget. Provider retries reserve another call. Starting a new explicit candidate creates a new spending decision, not a reset of the old execution.
+This additional per-execution ledger does not replace or replenish the shared run budget above; both controls apply. Initial boards permit up to 64 reserved application model calls, targeted candidates 8, and composition 0. Each permits at most 5 started executions across recovery, with a 25-minute deadline per started execution, also bounded by the run's absolute deadline for model work. Counts remain consumed after interruption; they do not represent invoices, token usage, or a project-wide budget. Provider retries reserve another call. Starting a new explicit candidate creates a new bounded execution within the remaining run budget, not a reset of either control.
 
 **Awaiting your selection** means a usable candidate was saved, not that it has replaced the selected image or passed a creative-quality evaluation. Explicit selection records **Explicitly selected** and queues model-free composition. **Needs intervention** asks you to inspect the saved issue and versions, then retry/revise only the affected scene. Persistent failure or exhausted limits cannot silently loop forever. Closing the page does not cancel queued work; worker interruption/deadline recovery retains saved progress.
 
-Snapshot-backed board inputs are bounded: 16,000 characters of shared context, 4,000 per scene/effective prompt, 16 selected identities of up to 2,000 characters each, and 16 distinct references per scene. Oversized new input is rejected rather than truncated. The system does not yet have locked visual-attribute bibles, independent dialogue overlays, an automatic quality reviewer, an owner stop button, or these execution-ledger limits for book stages.
+Snapshot-backed board inputs are bounded: 16,000 characters of shared context, 4,000 per scene/effective prompt, 16 selected identities of up to 2,000 characters each, and 16 distinct references per scene. Oversized new input is rejected rather than truncated. The system does not yet have locked visual-attribute bibles, independent dialogue overlays, an automatic quality gate, an owner stop button, or these execution-ledger limits for book stages. The optional script advice above does not fill those gaps.
 
 ## Export as an EPUB eBook
 
@@ -168,7 +201,7 @@ flowchart TD
     Input[Scene prompt and project context] --> Rewrite{Prompt rewriting enabled?}
     Rewrite -->|Yes| Thinking[MAI-Thinking-1 prepares the effective prompt]
     Rewrite -->|No| Original[Keep the original prompt]
-    Thinking --> Characters[Resolve selected project characters]
+    Thinking --> Characters[Resolve accepted snapshot characters or legacy live metadata]
     Original --> Characters
     Characters --> References{Reference images available?}
     References -->|Yes| Sheet[Build a reference sheet and identity guidance]
@@ -183,7 +216,7 @@ flowchart TD
     Delay --> MAI
     Retry -->|No| Error[Store Failed status and visible error]
     Outcome -->|Permanent failure or content safety rejection| Error
-    Store --> Progress[Notify owner and display this image in Scenes]
+    Store --> Progress[Notify owner and display this image in Storyboard]
     Store --> Board[Crop to the board slot without distortion]
     Error --> Blank[Use a placeholder in the board]
 ```

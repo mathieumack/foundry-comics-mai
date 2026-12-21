@@ -1,5 +1,6 @@
 using Azure.Messaging.ServiceBus;
 using MaiImageGenerator.Shared.Messages;
+using MaiImageGenerator.Shared.Telemetry;
 
 namespace MaiImageGenerator.Jobs.BoardGeneration.Services;
 
@@ -15,7 +16,7 @@ public sealed class PanelGenerationNotifier(
         string? commandId = null) =>
         startedQueue.SendMessageAsync(
             CreateMessage(
-                new PanelGenerationStarted(ownerId, boardId, panelNumber),
+                new PanelGenerationStarted(ownerId, boardId, panelNumber, OperationTelemetry.CurrentTraceParent),
                 $"{boardId}:{panelNumber}:{(commandId is null ? "" : commandId + ":")}started"),
             cancellationToken);
 
@@ -27,7 +28,7 @@ public sealed class PanelGenerationNotifier(
         string? commandId = null) =>
         completedQueue.SendMessageAsync(
             CreateMessage(
-                new PanelGenerationCompleted(ownerId, boardId, panelNumber),
+                new PanelGenerationCompleted(ownerId, boardId, panelNumber, OperationTelemetry.CurrentTraceParent),
                 $"{boardId}:{panelNumber}:{(commandId is null ? "" : commandId + ":")}completed"),
             cancellationToken);
 

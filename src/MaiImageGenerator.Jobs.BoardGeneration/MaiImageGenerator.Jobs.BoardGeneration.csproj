@@ -38,14 +38,16 @@
 	<PackageReference Include="OpenAI" Version="2.13.0" />
 
 	<!-- Image Processing -->
-	<PackageReference Include="SixLabors.ImageSharp" Version="3.1.12" />
-	<PackageReference Include="SixLabors.ImageSharp.Drawing" Version="2.1.7" />
+	<PackageReference Include="SkiaSharp" Version="4.159.0" />
+	<PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="4.159.0" />
 	<PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
 	<PackageReference Include="ServiceCollectionHelpers.AssemblyFinder" Version="1.8.0" />
   </ItemGroup>
 
   <ItemGroup>
     <Compile Include="..\MaiImageGenerator.Shared\Generation\FoundryChatTraceClient.cs" Link="Generation\FoundryChatTraceClient.cs" />
+    <Compile Include="..\MaiImageGenerator.Shared\Imaging\SkiaImageComposer.cs" Link="Imaging\SkiaImageComposer.cs" />
+    <Content Include="..\MaiImageGenerator.Shared\Imaging\Fonts\*" Link="Fonts\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <ProjectReference Include="..\MaiImageGenerator.Shared\MaiImageGenerator.Shared.csproj" />
   </ItemGroup>
 

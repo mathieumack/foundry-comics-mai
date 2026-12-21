@@ -11,4 +11,4 @@ public sealed class StoryDraftState
     public PreparedComic? Take(Guid projectId) => drafts.Remove(projectId, out var draft) ? draft : null;
 }
 
-public sealed record PreparedComic(BoardTemplate Template, ProjectScaffoldResponse Scaffold);
+public sealed record PreparedComic(BoardTemplate Template, ProjectScaffoldResponse? Scaffold);

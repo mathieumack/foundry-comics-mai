@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using MaiImageGenerator.Api.Configuration;
+using Microsoft.Extensions.Logging;
 
 namespace MaiImageGenerator.Shared.Services;
 
@@ -36,9 +37,11 @@ public sealed class ImageGenerationCoordinator
     private readonly int _maxParallelImages;
     private readonly int _retryCount;
     private readonly int _retryBaseDelayMilliseconds;
+    private readonly ILogger? _logger;
 
-    public ImageGenerationCoordinator(FoundryOptions options)
+    public ImageGenerationCoordinator(FoundryOptions options, ILogger? logger = null)
     {
+        _logger = logger;
         _maxParallelImages = options.MaxParallelImages is >= 1 and <= 16
             ? options.MaxParallelImages
             : throw new InvalidOperationException("Foundry:MaxParallelImages must be between 1 and 16.");
@@ -111,6 +114,7 @@ public sealed class ImageGenerationCoordinator
             var generationStarted = Stopwatch.GetTimestamp();
             TimeSpan? retryDelay = null;
             Exception? retryException = null;
+            using var scope = _logger?.BeginScope("Attempt:{Attempt}", attempt + 1);
             ActiveRequests.Add(1, new KeyValuePair<string, object?>("workflow", workflow));
             try
             {
@@ -145,6 +149,10 @@ public sealed class ImageGenerationCoordinator
                 {
                     retryDelay = providerDelay;
                 }
+                _logger?.LogWarning(
+                    "Operation {OperationName} ended at {GenerationStage} ({DependencyType}) with {Outcome} after {ElapsedMs} ms; retry in {RetryDelayMs} ms ({SafeErrorCode}).",
+                    workflow, "ImageRetry", "AI", "RetryScheduled", Stopwatch.GetElapsedTime(generationStarted).TotalMilliseconds,
+                    retryDelay.Value.TotalMilliseconds, exception.GetType().Name);
                 retryException = exception;
             }
             finally

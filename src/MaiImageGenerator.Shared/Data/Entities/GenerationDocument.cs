@@ -9,6 +9,7 @@ public sealed class GenerationDocument
     public GenerationInputSnapshot? InputSnapshot { get; set; }
     public List<GenerationAttempt> Attempts { get; set; } = [];
     public List<CreativeExecution> Executions { get; set; } = [];
+    public GenerationRunBudget? Budget { get; set; }
     public string Title { get; set; } = string.Empty;
     public string? Description { get; set; }
     public string? Context { get; set; }

@@ -4,8 +4,10 @@ using MaiImageGenerator.Api.Configuration;
 using MaiImageGenerator.Api.Contracts;
 using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Generation;
+using MaiImageGenerator.Shared.Telemetry;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Logging.Abstractions;
 using OpenAI;
 using OpenAI.Chat;
 
@@ -25,11 +27,14 @@ public sealed class ProjectScaffolder
 
     private readonly ChatClient _client;
     private readonly string _model;
+    private readonly ILogger _logger;
 
-    public ProjectScaffolder(OpenAIClient client, IOptions<FoundryOptions> options)
+    public ProjectScaffolder(OpenAIClient client, IOptions<FoundryOptions> options,
+        ILogger<ProjectScaffolder>? logger = null)
     {
         _model = options.Value.PromptModel;
         _client = client.GetChatClient(_model);
+        _logger = logger ?? NullLogger<ProjectScaffolder>.Instance;
     }
 
     public async Task<ProjectScaffoldResponse> CreateAsync(
@@ -49,6 +54,9 @@ public sealed class ProjectScaffolder
 
         trace ??= new AiGenerationTrace();
         using var capture = AiTraceCapture.Begin(trace, "project-scaffold", _model);
+        using var provider = _logger.BeginScope("Provider:{Provider} Model:{Model}",
+            "AzureFoundry", OperationTelemetry.Token(_model));
+        var operation = new OperationTelemetry(_logger, "ScaffoldComic", "WriteScaffold", "AI");
         try
         {
             var agent = new FoundryChatTraceClient(_client, trace).AsAIAgent(
@@ -58,22 +66,31 @@ public sealed class ProjectScaffolder
                 cancellationToken: cancellationToken);
             var scaffold = Parse(response.ToString(), request.PanelCount);
             capture.Complete();
+            operation.Complete();
             return scaffold with { Traces = [trace], ScaffoldId = null };
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException exception)
         {
+            operation.Fail(exception, cancellationToken, requestId: trace.RequestId);
             capture.Cancel();
             throw;
         }
         catch (ClientResultException exception)
         {
+            operation.Fail(exception, cancellationToken, status: exception.Status, requestId: trace.RequestId);
             throw new FoundryGenerationException(
                 $"Project scaffolding failed with HTTP status {exception.Status}.",
                 exception);
         }
         catch (JsonException exception)
         {
+            operation.Fail(exception, cancellationToken, requestId: trace.RequestId);
             throw new FoundryGenerationException("The prompt model returned an invalid project scaffold.", exception);
+        }
+        catch (Exception exception)
+        {
+            operation.Fail(exception, cancellationToken, requestId: trace.RequestId);
+            throw;
         }
     }
 

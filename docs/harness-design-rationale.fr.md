@@ -55,6 +55,8 @@ La sixième a été de distinguer un candidat du travail accepté. Produire une 
 
 Enfin, l'interface expose les contrôles. Un opérateur peut examiner les réservations d'appels et les tentatives d'exécution sans les confondre avec l'usage des jetons, des scores de qualité ou une facture.
 
+L'intégration à l'application actuelle préserve le budget global E05 comme autorité supplémentaire : un registre d'opération ne peut réinitialiser dépenses, reprises ou échéance d'une génération. L'éditeur de scénario typé E06/E07 et ses propositions explicites restent séparés des entrées d'image immuables. E08 ajoute une relecture facultative consultative dans un contexte distinct ; accepter un conseil enregistre une décision humaine, pas une approbation du scénario ou une autorisation de générer des images. SkiaSharp reste la frontière de rendu déterministe et la télémétrie opérationnelle structurée reste distincte du contenu créatif privé.
+
 ## Un scénario concret d'interruption
 
 Prenons une planche de six cases dont la troisième nécessite une image révisée.
@@ -110,4 +112,4 @@ Le principe directeur est le suivant :
 
 > Un harness d'IA créative ne vise pas d'abord à faire produire davantage au modèle. Il rend explicites ce que le système autorise le modèle à modifier, ce qu'il doit préserver et les moments où un humain doit décider.
 
-Les itérations suivantes doivent gagner des garanties plus fortes, un parcours vertical testé à la fois : véritables bibles versionnées, scripts/storyboards typés, composition de texte indépendante, adoption par les étapes du livre, reprise de distribution, puis correction de qualité calibrée et explicitement autorisée.
+Les itérations suivantes doivent gagner des garanties plus fortes, un parcours vertical testé à la fois : véritables bibles versionnées, dépendances explicites des scénarios typés déjà livrés vers les entrées de planche acceptées, composition de texte indépendante, adoption par les étapes du livre, reprise de distribution, puis correction de qualité calibrée et explicitement autorisée. La relecture consultative facultative existe déjà ; la réparation autonome calibrée n'existe pas.

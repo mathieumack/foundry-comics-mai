@@ -1,4 +1,7 @@
+using System.Text;
+using System.Text.Json;
 using MaiImageGenerator.Api.Contracts;
+using MaiImageGenerator.Shared.Comics;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Services;
@@ -41,6 +44,45 @@ public sealed class ProjectService(MaiImageGeneratorDbContext dbContext, Scaffol
         return dbContext.Projects
             .WithPartitionKey(ownerId)
             .SingleOrDefaultAsync(item => item.Id == id && item.OwnerId == ownerId, cancellationToken);
+    }
+
+    public static ComicScriptDraft? ReadComicScript(ProjectDocument project) =>
+        project.ComicScriptJson is { } json
+            ? JsonSerializer.Deserialize<ComicScriptDraft>(json, JsonSerializerOptions.Web)
+            : null;
+
+    public async Task<ComicScriptDraft> SaveComicScriptAsync(
+        ProjectDocument project,
+        ComicScriptDraft draft,
+        CancellationToken cancellationToken)
+    {
+        EnsureComicScriptRevision(project, draft.Revision);
+
+        if (ComicScriptValidator.FindError(draft, project.Characters.Select(character => character.Id)) is { } error)
+            throw new ArgumentException(error);
+
+        var saved = draft with { Revision = checked(draft.Revision + 1) };
+        project.ComicScriptJson = SerializeComicScript(saved);
+        project.UpdatedAt = DateTimeOffset.UtcNow;
+        await dbContext.SaveChangesAsync(cancellationToken);
+        return saved;
+    }
+
+    internal static void EnsureComicScriptRevision(ProjectDocument project, int revision)
+    {
+        var current = ReadComicScript(project);
+        if ((current?.Revision ?? 0) != revision ||
+            current is not null && current.SchemaVersion != ComicScriptDraft.CurrentSchemaVersion)
+            throw new DbUpdateConcurrencyException();
+    }
+
+    internal static string SerializeComicScript(ComicScriptDraft draft)
+    {
+        var json = JsonSerializer.Serialize(draft, JsonSerializerOptions.Web);
+        if (Encoding.UTF8.GetByteCount(json) > 128 * 1024)
+            throw new ArgumentException("The comic script is too long. Shorten it before saving.");
+
+        return json;
     }
 
     public async Task<IReadOnlyList<ProjectResponse>> ListAsync(
@@ -119,6 +161,13 @@ public sealed class ProjectService(MaiImageGeneratorDbContext dbContext, Scaffol
         {
             return false;
         }
+
+        if (ReadComicScript(project) is { } script &&
+            (script.SchemaVersion != ComicScriptDraft.CurrentSchemaVersion ||
+             script.Scenes.SelectMany(scene => scene.Panels).Any(panel =>
+                 panel.Characters.Any(item => item.CharacterId == characterId) ||
+                 panel.Dialogue?.Any(line => line.SpeakerId == characterId) == true)))
+            throw new ArgumentException("This character is used by a comic script or the script version is unsupported. Update the script first.");
 
         project.Characters.Remove(character);
         project.UpdatedAt = DateTimeOffset.UtcNow;

@@ -1,3 +1,4 @@
+using System.ClientModel;
 using System.Text.Json;
 using Azure.Storage.Blobs;
 using MaiImageGenerator.Api.Configuration;
@@ -7,6 +8,7 @@ using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Generation;
 using MaiImageGenerator.Shared.Messages;
 using MaiImageGenerator.Shared.Services;
+using MaiImageGenerator.Shared.Telemetry;
 using Microsoft.Agents.AI;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -66,12 +68,15 @@ public sealed class BookService
         }
 
         var requestId = Guid.NewGuid().ToString("N");
+        using var operationScope = _logger.BeginScope("OperationId:{OperationId} ProjectId:{ProjectId}",
+            OperationTelemetry.Id(requestId), OperationTelemetry.Id(project.Id));
         project.BookPlan ??= new BookPlan();
         project.BookPlan.GenerationRequestId = requestId;
         project.BookPlan.Status = GenerationStatus.Pending;
         project.BookPlan.Prompt = null;
         project.BookPlan.Error = null;
-        await SaveAsync(project, cancellationToken);
+        await OperationTelemetry.TrackAsync(_logger, "SubmitBookPlan", "PersistPendingPlan", "Database",
+            () => SaveAsync(project, cancellationToken), cancellationToken);
 
         try
         {
@@ -80,16 +85,19 @@ public sealed class BookService
                 RequestId = requestId,
                 ProjectId = project.Id,
                 OwnerId = project.OwnerId,
-                ChapterCount = chapterCount
+                ChapterCount = chapterCount,
+                TraceParent = OperationTelemetry.CurrentTraceParent
             };
-            await _generationQueue.EnqueueAsync(message, cancellationToken);
+            await OperationTelemetry.TrackAsync(_logger, "SubmitBookPlan", "Enqueue", "Queue",
+                () => _generationQueue.EnqueueAsync(message, cancellationToken), cancellationToken);
         }
         catch (Exception)
         {
             project.BookPlan.Status = GenerationStatus.Failed;
             project.BookPlan.Error = "The book plan could not be queued. Retry planning to try again.";
             project.UpdatedAt = DateTimeOffset.UtcNow;
-            await _dbContext.SaveChangesAsync(CancellationToken.None);
+            await OperationTelemetry.TrackAsync(_logger, "SubmitBookPlan", "PersistFailure", "Database",
+                () => _dbContext.SaveChangesAsync(CancellationToken.None), CancellationToken.None);
             throw;
         }
 
@@ -171,6 +179,8 @@ public sealed class BookService
     {
         BookImageGenerationLease.EnsureInactive(project);
         var chapter = FindChapter(project, chapterId);
+        using var operationScope = _logger.BeginScope("ProjectId:{ProjectId} ChapterId:{ChapterId}",
+            OperationTelemetry.Id(project.Id), OperationTelemetry.Id(chapter.Id));
         chapter.ProseStatus = GenerationStatus.Processing;
         chapter.ProseError = null;
         chapter.ProsePrompt = BuildProsePrompt(project, chapter);
@@ -179,8 +189,12 @@ public sealed class BookService
             Operation = "chapter-prose", Model = _promptModel, StartedAt = DateTimeOffset.UtcNow
         };
         chapter.ProseTraces.Add(trace);
-        await SaveAsync(project, cancellationToken);
+        await OperationTelemetry.TrackAsync(_logger, "GenerateChapterProse", "PersistProcessing", "Database",
+            () => SaveAsync(project, cancellationToken), cancellationToken);
 
+        using var provider = _logger.BeginScope("Provider:{Provider} Model:{Model}",
+            "AzureFoundry", OperationTelemetry.Token(_promptModel));
+        var operation = new OperationTelemetry(_logger, "GenerateChapterProse", "WriteProse", "AI");
         try
         {
             using var capture = AiTraceCapture.Begin(trace, "chapter-prose", _promptModel);
@@ -198,9 +212,11 @@ public sealed class BookService
                 chapter.Prose = prose;
                 chapter.ProseStatus = GenerationStatus.Completed;
                 capture.Complete();
+                operation.Complete();
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException exception)
             {
+                operation.Fail(exception, cancellationToken, requestId: trace.RequestId);
                 capture.Cancel();
                 throw;
             }
@@ -209,16 +225,20 @@ public sealed class BookService
         {
             chapter.ProseStatus = GenerationStatus.Pending;
             chapter.ProseError = "Chapter prose generation was interrupted and can be retried.";
-            await SaveAsync(project, CancellationToken.None);
+            await OperationTelemetry.TrackAsync(_logger, "GenerateChapterProse", "PersistInterrupted", "Database",
+                () => SaveAsync(project, CancellationToken.None), CancellationToken.None);
             throw;
         }
-        catch (Exception)
+        catch (Exception exception)
         {
+            operation.Fail(exception, cancellationToken, status: (exception as ClientResultException)?.Status,
+                requestId: trace.RequestId);
             chapter.ProseStatus = GenerationStatus.Failed;
             chapter.ProseError = "Chapter prose generation failed. This chapter can be retried independently.";
         }
 
-        await SaveAsync(project, CancellationToken.None);
+        await OperationTelemetry.TrackAsync(_logger, "GenerateChapterProse", "PersistResult", "Database",
+            () => SaveAsync(project, CancellationToken.None), CancellationToken.None);
         return ToResponse(project);
     }
 
@@ -325,6 +345,9 @@ public sealed class BookService
                 async (workItem, token) =>
                 {
                     var chapter = workItem.Chapter;
+                    using var operationScope = _logger.BeginScope(
+                        "OperationId:{OperationId} ProjectId:{ProjectId} ChapterId:{ChapterId}",
+                        OperationTelemetry.Id(workItem.RequestId), OperationTelemetry.Id(project.Id), OperationTelemetry.Id(chapter.Id));
                     byte[]? image = null;
                     string? error = null;
                     var blobName = ArtifactPathBuilder.GetGenerationBlobName(
@@ -343,8 +366,9 @@ public sealed class BookService
                             IsTransient,
                             IsThrottled,
                             token);
-                        await _container.GetBlobClient(blobName)
-                            .UploadAsync(BinaryData.FromBytes(image), overwrite: true, token);
+                        await OperationTelemetry.TrackAsync(_logger, "PersistChapterImage", "Upload", "Storage",
+                            () => _container.GetBlobClient(blobName)
+                                .UploadAsync(BinaryData.FromBytes(image), overwrite: true, token), token);
                     }
                     catch (Exception exception) when (
                         exception is not OperationCanceledException || !token.IsCancellationRequested)
@@ -373,16 +397,12 @@ public sealed class BookService
                         {
                             chapter.ImageStatus = GenerationStatus.Failed;
                             chapter.ImageError = "Chapter image generation failed. This image can be retried independently.";
-                            _logger.LogError(
-                                "Chapter image generation failed for project {ProjectId}, chapter {ChapterId}; failure type {FailureType}.",
-                                project.Id,
-                                chapter.Id,
-                                error);
                         }
 
                         chapter.ImageGenerationRequestId = null;
                         chapter.ImageGenerationStartedAt = null;
-                        await SaveAsync(project, CancellationToken.None);
+                        await OperationTelemetry.TrackAsync(_logger, "PersistChapterImage", "Checkpoint", "Database",
+                            () => SaveAsync(project, CancellationToken.None), CancellationToken.None);
                     }
                     finally
                     {

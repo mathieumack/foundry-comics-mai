@@ -2,12 +2,16 @@ using MaiImageGenerator.Api.Configuration;
 using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Generation;
 using MaiImageGenerator.Shared.Services;
+using MaiImageGenerator.Shared.Telemetry;
 using Azure.Core;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using OpenAI;
 using OpenAI.Chat;
 using OpenAI.Images;
+using OpenTelemetry;
 using System.ClientModel;
 using System.ClientModel.Primitives;
 using System.Net.Http.Headers;
@@ -20,7 +24,8 @@ public sealed class FoundryImageClient(
     ImageClient imageClient,
     HttpClient httpClient,
     TokenCredential credential,
-    IOptions<FoundryOptions> options)
+    IOptions<FoundryOptions> options,
+    ILogger<FoundryImageClient>? logger = null)
 {
     private const int LandscapeWidth = 1365;
     private const int LandscapeHeight = 768;
@@ -28,6 +33,7 @@ public sealed class FoundryImageClient(
     internal const string RewriteInstructions = BoardInputVersions.RewriteInstructions;
 
     private readonly FoundryOptions _options = options.Value;
+    private readonly ILogger _logger = logger ?? NullLogger<FoundryImageClient>.Instance;
     private readonly Uri _generationsEndpoint = GetGenerationsEndpoint(options.Value.Endpoint);
     private readonly int _squareImageSize = options.Value.ImageSize == 1024
         ? options.Value.ImageSize
@@ -35,7 +41,7 @@ public sealed class FoundryImageClient(
 
     public FoundryImageClient ForSnapshot(GenerationInputSnapshot snapshot) =>
         new(openAIClient, imageClient, httpClient, credential,
-            Options.Create(snapshot.Settings.ToOptions(_options.Endpoint)));
+            Options.Create(snapshot.Settings.ToOptions(_options.Endpoint)), logger);
 
     public async Task<string> RewritePromptAsync(
         string? context,
@@ -45,6 +51,8 @@ public sealed class FoundryImageClient(
     {
         trace ??= new AiGenerationTrace();
         using var capture = AiTraceCapture.Begin(trace, "prompt-rewrite", _options.PromptModel);
+        using var provider = ProviderScope(_options.PromptModel, new Uri(_options.Endpoint), trace);
+        var operation = new OperationTelemetry(_logger, "RewritePanelPrompt", "PromptRewrite", "AI");
         try
         {
             var promptAgent = new FoundryChatTraceClient(openAIClient.GetChatClient(_options.PromptModel), trace)
@@ -59,22 +67,28 @@ public sealed class FoundryImageClient(
             }
 
             capture.Complete();
+            operation.Complete();
             return rewrittenPrompt;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException exception)
         {
+            operation.Fail(exception, cancellationToken, requestId: trace.RequestId);
             capture.Cancel();
             throw;
         }
         catch (ClientResultException exception)
         {
+            CaptureFailureRequestId(exception, trace);
             if (exception.Status == 400 &&
                 exception.Message.Contains("content_safety_violation", StringComparison.OrdinalIgnoreCase))
             {
+                operation.Fail(exception, cancellationToken, "ContentSafetyRejected", exception.Status,
+                    trace.RequestId, "content_safety_violation");
                 throw new FoundryContentSafetyException(
                     "The prompt was blocked by the content safety policy.",
                     exception);
             }
+            operation.Fail(exception, cancellationToken, status: exception.Status, requestId: trace.RequestId);
             throw new FoundryGenerationException(
                 $"Prompt rewriting failed with HTTP status {exception.Status}.",
                 exception,
@@ -84,6 +98,11 @@ public sealed class FoundryImageClient(
                     exception.GetRawResponse() is { } response &&
                     response.Headers.TryGetValue(name, out var value) ? value : null)
             };
+        }
+        catch (Exception exception)
+        {
+            operation.Fail(exception, cancellationToken, requestId: trace.RequestId);
+            throw;
         }
     }
 
@@ -97,12 +116,16 @@ public sealed class FoundryImageClient(
         trace ??= new AiGenerationTrace();
         var (width, height) = GetImageDimensions(landscape);
         using var capture = AiTraceCapture.Begin(trace, "panel-image", _options.ImageModel, $"{width}x{height}");
+        using var provider = ProviderScope(_options.ImageModel, _generationsEndpoint, trace);
+        var operation = new OperationTelemetry(_logger, "GeneratePanelImage",
+            referenceSheet is null ? "ImageGeneration" : "ImageEdit", "AI");
         try
         {
             if (referenceSheet is null)
             {
                 var bytes = await GenerateFromPromptAsync(prompt, width, height, cancellationToken, trace);
                 capture.Complete();
+                operation.Complete();
                 return bytes;
             }
             else
@@ -145,7 +168,12 @@ public sealed class FoundryImageClient(
                 else if (image.TryGetProperty("url", out var url) && url.ValueKind == JsonValueKind.String &&
                     url.GetString() is { } imageUrl)
                 {
-                    bytes = await httpClient.GetByteArrayAsync(new Uri(imageUrl), cancellationToken);
+                    bytes = await OperationTelemetry.TrackAsync(_logger, "DownloadPanelImage", "Download", "Storage",
+                        async () =>
+                        {
+                            using var suppression = SuppressInstrumentationScope.Begin();
+                            return await httpClient.GetByteArrayAsync(new Uri(imageUrl), cancellationToken);
+                        }, cancellationToken);
                 }
                 else
                 {
@@ -153,16 +181,19 @@ public sealed class FoundryImageClient(
                 }
 
                 capture.Complete();
+                operation.Complete();
                 return bytes;
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException exception)
         {
+            operation.Fail(exception, cancellationToken, requestId: trace.RequestId);
             capture.Cancel();
             throw;
         }
         catch (HttpRequestException exception)
         {
+            operation.Fail(exception, cancellationToken, status: (int?)exception.StatusCode, requestId: trace.RequestId);
             throw new FoundryGenerationException(
                 "Image generation request failed.",
                 exception,
@@ -170,21 +201,20 @@ public sealed class FoundryImageClient(
         }
         catch (ClientResultException exception)
         {
-            AiTraceCapture.CaptureRequestId(trace, name =>
-            {
-                var response = exception.GetRawResponse();
-                return response is not null && response.Headers.TryGetValue(name, out var value) ? value : null;
-            });
+            CaptureFailureRequestId(exception, trace);
             AiTraceCapture.CaptureImageResponse(trace, () =>
                 JsonDocument.Parse(exception.GetRawResponse()!.Content.ToMemory()));
             if (exception.Status == 400 &&
                 exception.Message.Contains("content_safety_violation", StringComparison.OrdinalIgnoreCase))
             {
+                operation.Fail(exception, cancellationToken, "ContentSafetyRejected", exception.Status,
+                    trace.RequestId, "content_safety_violation");
                 throw new FoundryContentSafetyException(
                     "The image was not generated because its prompt or references were blocked by the content safety policy.",
                     exception);
             }
 
+            operation.Fail(exception, cancellationToken, status: exception.Status, requestId: trace.RequestId);
             throw new FoundryGenerationException(
                 $"Image generation failed with HTTP status {exception.Status}.",
                 exception,
@@ -195,7 +225,29 @@ public sealed class FoundryImageClient(
                     response.Headers.TryGetValue(name, out var value) ? value : null)
             };
         }
+        catch (FoundryContentSafetyException exception)
+        {
+            operation.Fail(exception, cancellationToken, "ContentSafetyRejected", 400, trace.RequestId,
+                "content_safety_violation");
+            throw;
+        }
+        catch (Exception exception)
+        {
+            operation.Fail(exception, cancellationToken,
+                status: (exception as FoundryGenerationException)?.Status, requestId: trace.RequestId);
+            throw;
+        }
     }
+
+    private IDisposable? ProviderScope(string model, Uri endpoint, AiGenerationTrace trace) =>
+        _logger.BeginScope("Provider:{Provider} Model:{Model} UpstreamEndpoint:{UpstreamEndpoint} AttemptId:{AttemptId} StageId:{StageId}",
+            "AzureFoundry", OperationTelemetry.Token(model), OperationTelemetry.Endpoint(endpoint),
+            OperationTelemetry.Id(trace.AttemptId), trace.StageId);
+
+    private static void CaptureFailureRequestId(ClientResultException exception, AiGenerationTrace trace) =>
+        AiTraceCapture.CaptureRequestId(trace, name =>
+            exception.GetRawResponse() is { } response && response.Headers.TryGetValue(name, out var value)
+                ? value : null);
 
     private async Task<byte[]> GenerateFromPromptAsync(
         string prompt,

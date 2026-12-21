@@ -1,12 +1,13 @@
 using Azure;
 using Azure.Storage.Blobs.Models;
+using MaiImageGenerator.Imaging;
 using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Generation;
 using MaiImageGenerator.Shared.Messages;
 using MaiImageGenerator.Shared.Services;
+using MaiImageGenerator.Shared.Telemetry;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
-using SixLabors.ImageSharp;
 
 namespace MaiImageGenerator.Jobs.BoardGeneration.Services;
 
@@ -16,6 +17,7 @@ public sealed partial class GenerationService
         BoardGenerationRequestMessage request,
         GenerationDocument document,
         ProjectDocument project,
+        GenerationRunGuard guard,
         CancellationToken cancellationToken)
     {
         if (project.DeletionRequestedAt is not null ||
@@ -29,12 +31,15 @@ public sealed partial class GenerationService
         var executionId = PanelVersionCommands.Claim(document, _commandTime.GetUtcNow());
         var execution = CreativeExecutionControl.GetOrCreate(
             document, request.CommandId!, request.Operation!, _commandTime.GetUtcNow());
+        guard.Execution = execution;
+        guard.Fence = EnsureOwnership;
         var attempt = new GenerationAttempt { Id = executionId, ExecutionId = execution.Id, StartedAt = _commandTime.GetUtcNow() };
         document.Attempts.Add(attempt);
         using var executionTimeout = new CancellationTokenSource(PanelVersionCommands.ExecutionTimeout, _commandTime);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, executionTimeout.Token);
         var token = deadline.Token;
         PanelVersion? version = null;
+        var operation = new OperationTelemetry(logger, "ProcessPanelCommand", "ExecuteCommand", "Worker");
         try
         {
             if (request.Operation == "panel")
@@ -69,10 +74,11 @@ public sealed partial class GenerationService
                         ValidateArtifactOwner(panel.ImageBlobName);
                         var bytes = (await _container.GetBlobClient(panel.ImageBlobName)
                             .DownloadContentAsync(token)).Value.Content.ToArray();
-                        await ValidateImageAsync(bytes, token);
+                        ValidateImage(bytes, token);
                         images.Add(bytes);
                     }
-                    board = await composer.BuildBoardAsync(snapshot.Title, images, snapshot.Template, token);
+                    board = await guard.StageAsync($"compose-{request.CommandId}", "compose", executionId,
+                        composeToken => composer.BuildBoardAsync(snapshot.Title, images, snapshot.Template, composeToken), token);
                     EnsureOwnership();
                     await UploadCommandArtifactAsync(name, board, token);
                 }
@@ -83,6 +89,7 @@ public sealed partial class GenerationService
                     Finish(GenerationStatus.Completed, "completed");
                 }, token);
                 await NotifyCompletedAsync(request, request.PanelNumber!.Value, CancellationToken.None);
+                operation.Complete();
                 return;
             }
 
@@ -93,7 +100,7 @@ public sealed partial class GenerationService
             if (recovered is null)
             {
                 var client = foundryClient.ForSnapshot(snapshot);
-                var coordinator = new ImageGenerationCoordinator(settings);
+                var coordinator = new ImageGenerationCoordinator(settings, logger);
                 await CheckpointAsync(() =>
                 {
                     version.Status = PanelGenerationStatus.Processing;
@@ -113,14 +120,11 @@ public sealed partial class GenerationService
                             version.EffectivePrompt = source.EffectivePrompt;
                         else if (snapshot.RewritePrompt)
                         {
-                            var trace = new AiGenerationTrace { Operation = "prompt-rewrite", AttemptId = executionId };
-                            await CheckpointAsync(() =>
-                            {
-                                CreativeExecutionControl.ReserveInvocation(execution, _commandTime.GetUtcNow());
-                                version.Traces.Add(trace);
-                            }, token);
-                            version.EffectivePrompt = await client.RewritePromptAsync(
-                                taskContext!.StoryContext, taskContext.Prompt, token, trace);
+                            version.EffectivePrompt = await guard.InvokeAsync(
+                                $"panel-{target.Number}/version-{version.Id}/prompt-rewrite",
+                                "prompt-rewrite", executionId, 0, version.Traces,
+                                (trace, callToken) => client.RewritePromptAsync(
+                                    taskContext!.StoryContext, taskContext.Prompt, callToken, trace), token);
                         }
                         else
                             version.EffectivePrompt = version.Prompt;
@@ -140,14 +144,12 @@ public sealed partial class GenerationService
                     "comic-panel",
                     async retryToken =>
                     {
-                        var trace = new AiGenerationTrace { Operation = "panel-image", AttemptId = executionId };
-                        await CheckpointAsync(() =>
-                        {
-                            CreativeExecutionControl.ReserveInvocation(execution, _commandTime.GetUtcNow());
-                            version.Issue = null;
-                            version.Traces.Add(trace);
-                        }, retryToken);
-                        return await client.GenerateAsync(prompt!, sheet, slot.ColumnSpan > slot.RowSpan, retryToken, trace);
+                        await CheckpointAsync(() => version.Issue = null, retryToken);
+                        return await guard.InvokeAsync(
+                            $"panel-{target.Number}/version-{version.Id}/panel-image", "panel-image",
+                            executionId, snapshot.Settings.ImageRetryCount, version.Traces,
+                            (trace, callToken) => client.GenerateAsync(
+                                prompt!, sheet, slot.ColumnSpan > slot.RowSpan, callToken, trace), retryToken);
                     },
                     IsTransient,
                     IsThrottled,
@@ -157,7 +159,7 @@ public sealed partial class GenerationService
                         if (IsThrottled(exception))
                             await CheckpointAsync(() => version.Issue = PanelGenerationIssue.ProviderThrottled, retryToken);
                     });
-                await ValidateImageAsync(bytes, token);
+                ValidateImage(bytes, token);
                 EnsureOwnership();
                 await UploadCommandArtifactAsync(artifactName, bytes, token);
             }
@@ -170,15 +172,19 @@ public sealed partial class GenerationService
                 Finish(GenerationStatus.Completed, "completed");
             }, token);
             await NotifyCompletedAsync(request, target.Number, CancellationToken.None);
+            operation.Complete();
         }
         catch (Exception exception) when (exception is DbUpdateConcurrencyException or
-                                        PanelCommandCheckpointException or PanelCommandLostException)
+                                        PanelCommandCheckpointException or PanelCommandLostException or
+                                        GenerationBudgetExceededException or GenerationBudgetCheckpointException)
         {
             // In particular, do not attempt a failure checkpoint with a stale ETag/claim.
+            operation.Fail(exception, cancellationToken);
             throw;
         }
-        catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+        catch (OperationCanceledException exception) when (deadline.IsCancellationRequested)
         {
+            operation.Fail(exception, cancellationToken);
             await CheckpointAsync(() =>
             {
                 if (version is not null)
@@ -198,6 +204,7 @@ public sealed partial class GenerationService
         }
         catch (Exception exception)
         {
+            operation.Fail(exception, cancellationToken, exception is FoundryContentSafetyException ? "ContentSafetyRejected" : null);
             await CheckpointAsync(() =>
             {
                 if (version is not null)
@@ -288,7 +295,7 @@ public sealed partial class GenerationService
         try
         {
             var bytes = (await _container.GetBlobClient(name).DownloadContentAsync(cancellationToken)).Value.Content.ToArray();
-            await ValidateImageAsync(bytes, cancellationToken);
+            ValidateImage(bytes, cancellationToken);
             return bytes;
         }
         catch (RequestFailedException exception) when (exception.Status == 404)
@@ -315,10 +322,9 @@ public sealed partial class GenerationService
         }
     }
 
-    private static async Task ValidateImageAsync(byte[] bytes, CancellationToken cancellationToken)
+    private static void ValidateImage(byte[] bytes, CancellationToken cancellationToken)
     {
-        using var stream = new MemoryStream(bytes, writable: false);
-        using var image = await Image.LoadAsync(stream, cancellationToken);
+        using var image = SkiaImageComposer.Decode(bytes, cancellationToken);
     }
 }
 

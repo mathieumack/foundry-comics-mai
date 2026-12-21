@@ -6,6 +6,7 @@ using Azure.Core;
 using MaiImageGenerator.Api.Configuration;
 using MaiImageGenerator.Jobs.BoardGeneration.Services;
 using MaiImageGenerator.Shared.Data.Entities;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using OpenAI;
 
@@ -27,7 +28,8 @@ public sealed class BoardPanelDiagnosisTests
         int status, string operation, PanelGenerationIssue expected)
     {
         using var http = new HttpClient(new FailureHandler(status));
-        var client = CreateClient(http);
+        var logger = new RecordingLogger();
+        var client = CreateClient(http, logger);
         var exception = await Assert.ThrowsAnyAsync<FoundryGenerationException>(async () =>
         {
             if (operation == "rewrite")
@@ -42,6 +44,15 @@ public sealed class BoardPanelDiagnosisTests
         Assert.Equal(expected, issue);
         Assert.DoesNotContain("private-provider-response", GenerationResult.GetPanelError(panel));
         Assert.DoesNotContain("private-provider-response", exception.Message);
+        var terminal = Assert.Single(logger.Events, item => item.ContainsKey("Outcome"));
+        Assert.Equal(status, terminal["UpstreamStatus"]);
+        Assert.Equal("AzureFoundry", terminal["Provider"]);
+        Assert.Equal("https://example.test", terminal["UpstreamEndpoint"]);
+        Assert.Equal(status == 400 ? "ContentSafetyRejected" : "TerminalFailure", terminal["Outcome"]);
+        Assert.Equal("request-safe-123", terminal["ProviderRequestId"]);
+        var logged = System.Text.Json.JsonSerializer.Serialize(terminal);
+        Assert.DoesNotContain("private-provider-response", logged);
+        Assert.DoesNotContain("Synthetic scene", logged);
         if (status == 429)
         {
             Assert.Equal(429, exception.Status);
@@ -65,7 +76,7 @@ public sealed class BoardPanelDiagnosisTests
         }
     }
 
-    private static FoundryImageClient CreateClient(HttpClient http)
+    private static FoundryImageClient CreateClient(HttpClient http, ILogger<FoundryImageClient> logger)
     {
         var openAI = new OpenAIClient(new ApiKeyCredential("unused-test-value"), new OpenAIClientOptions
         {
@@ -79,7 +90,31 @@ public sealed class BoardPanelDiagnosisTests
                 Endpoint = "https://example.test",
                 PromptModel = "test-prompt",
                 ImageModel = "test-image"
-            }));
+            }), logger);
+    }
+
+    private sealed class RecordingLogger : ILogger<FoundryImageClient>
+    {
+        private readonly LoggerExternalScopeProvider _scopes = new();
+        public List<Dictionary<string, object?>> Events { get; } = [];
+        public IDisposable BeginScope<TState>(TState state) where TState : notnull => _scopes.Push(state);
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            Assert.Null(exception);
+            var properties = new Dictionary<string, object?>();
+            _scopes.ForEachScope((scope, target) => CopyProperties(scope, target), properties);
+            CopyProperties(state, properties);
+            Events.Add(properties);
+        }
+
+        private static void CopyProperties(object? source, Dictionary<string, object?> target)
+        {
+            foreach (var item in Assert.IsAssignableFrom<IEnumerable<KeyValuePair<string, object?>>>(source))
+                target[item.Key] = item.Value;
+        }
     }
 
     private sealed class FailureHandler(int status) : HttpMessageHandler
@@ -94,6 +129,7 @@ public sealed class BoardPanelDiagnosisTests
                     System.Text.Encoding.UTF8, "application/json")
             };
             response.Headers.TryAddWithoutValidation("retry-after-ms", "1");
+            response.Headers.TryAddWithoutValidation("x-request-id", "request-safe-123");
             return Task.FromResult(response);
         }
     }

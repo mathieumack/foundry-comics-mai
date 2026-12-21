@@ -27,7 +27,19 @@ public sealed class AiTracePersistenceTests
             .FindNavigation(nameof(GenerationDocument.Executions))!.TargetEntityType;
         Assert.True(mapping.IsOwned());
         Assert.Equal("executions", mapping.GetContainingPropertyName());
-        var document = new GenerationDocument { Id = Guid.NewGuid().ToString("D"), OwnerId = "private-owner" };
+        var budgetMapping = context.Model.FindEntityType(typeof(GenerationDocument))!
+            .FindNavigation(nameof(GenerationDocument.Budget))!.TargetEntityType;
+        Assert.True(budgetMapping.IsOwned());
+        Assert.Equal("budget", budgetMapping.GetContainingPropertyName());
+        Assert.Equal("stages", budgetMapping.FindNavigation(nameof(GenerationRunBudget.Stages))!
+            .TargetEntityType.GetContainingPropertyName());
+        var document = new GenerationDocument
+        {
+            Id = Guid.NewGuid().ToString("D"), OwnerId = "private-owner",
+            Budget = new GenerationBudgetOptions { MaxModelCalls = 12 }.Create(DateTimeOffset.UtcNow)
+        };
+        document.Budget.ReservedModelCalls = 7; // Run history is distinct from this execution.
+        document.Budget.Stages.Add(new() { Id = "panel-1/panel-image", Operation = "panel-image", ReservedCalls = 2 });
         var execution = CreativeExecutionControl.GetOrCreate(document, document.Id, "board", DateTimeOffset.UtcNow);
         CreativeExecutionControl.Start(execution, DateTimeOffset.UtcNow);
         CreativeExecutionControl.ReserveInvocation(execution, DateTimeOffset.UtcNow);
@@ -39,6 +51,9 @@ public sealed class AiTracePersistenceTests
         Assert.Equal(1, mapped.ReservedInvocations);
         Assert.Equal(1, mapped.StartedAttempts);
         Assert.Equal("legacy-live/1", mapped.ContextVersion);
+        Assert.Equal(12, response.Budget!.MaxModelCalls);
+        Assert.Equal(7, response.Budget.ReservedModelCalls);
+        Assert.Equal(2, Assert.Single(response.Budget.Stages).ReservedCalls);
         Assert.DoesNotContain("private-owner", json);
         Assert.DoesNotContain("blobName", json, StringComparison.OrdinalIgnoreCase);
     }
@@ -94,6 +109,14 @@ public sealed class AiTracePersistenceTests
             """{"schemaVersion":2,"panels":[{"number":1}]}""", JsonSerializerOptions.Web)!;
         Assert.Empty(document.ScaffoldTraces);
         Assert.Empty(Assert.Single(document.Panels).Traces);
+        Assert.Empty(document.Executions);
+        Assert.Null(document.Budget);
+        document.Id = Guid.NewGuid().ToString("D");
+        var legacyResponse = JsonSerializer.Deserialize<WebGenerationResponse>(
+            JsonSerializer.Serialize(GenerationService.ToResponse(document, new()), JsonSerializerOptions.Web),
+            JsonSerializerOptions.Web)!;
+        Assert.Empty(legacyResponse.Executions!);
+        Assert.Null(legacyResponse.Budget);
         var project = JsonSerializer.Deserialize<ProjectDocument>(
             """{"schemaVersion":2,"bookPlan":{"chapters":[{"number":1}]}}""", JsonSerializerOptions.Web)!;
         Assert.Empty(project.BookPlan!.Traces);

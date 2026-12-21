@@ -1,0 +1,471 @@
+@implements IDisposable
+@inject GenerationApiClient GenerationClient
+@using System.Text.Json
+
+<section class="surface" aria-label="Scénario">
+    <h2>Scénario</h2>
+    <p class="hint">Enregistrez votre histoire et vos dialogues sans lancer d’images. Les champs narratifs laissés vides restent non renseignés.</p>
+    @if (error is not null) { <p class="error" role="alert">@error</p> }
+    @if (loading) { <p role="status">Ouverture du scénario…</p> }
+    else if (!loaded)
+    {
+        <button type="button" class="btn" @onclick="LoadAsync">Réessayer l’ouverture</button>
+    }
+    else if (draft is null)
+    {
+        <button type="button" class="btn primary" disabled="@Locked" @onclick="() => StartAsync(null)">Écrire un scénario</button>
+        @if (SourceBoard is { Panels.Count: > 0 } board)
+        {
+            <button type="button" class="btn" disabled="@Locked" @onclick="() => StartAsync(board)">Adapter cette planche</button>
+            <p class="hint">L’adaptation copie les consignes visuelles, sans déduire de faits narratifs ni de dialogues.</p>
+        }
+    }
+    else
+    {
+        <fieldset disabled="@DraftLocked">
+            <legend>Brief</legend>
+            <label class="field">Idée<textarea class="text" rows="2" placeholder="Non renseignée" @bind="draft.Brief.Idea" @bind:event="oninput" @bind:after="BriefChangedAsync"></textarea></label>
+            <label class="field">Format
+                <select class="text" @bind="draft.Brief.Format" @bind:after="FormatChangedAsync">
+                    <option value="@ComicScriptFormat.Page">Planche · 6 cases</option>
+                    <option value="@ComicScriptFormat.DynamicPage">Planche dynamique · 5 cases</option>
+                    <option value="@ComicScriptFormat.Strip">Strip · 3 cases</option>
+                    <option value="@ComicScriptFormat.Custom">Personnalisé · 1 à 8 cases</option>
+                </select>
+            </label>
+            @if (draft.Brief.Format == ComicScriptFormat.Custom)
+            {
+                <label class="field">Nombre de cases<input class="text" type="number" min="1" max="8" @bind="draft.Brief.TargetPanelCount" @bind:after="BriefChangedAsync" /></label>
+            }
+            <p class="hint">@PanelCount / @draft.Brief.TargetPanelCount cases. Ajoutez, retirez ou déplacez les cases sans modifier leurs consignes.</p>
+            <details>
+                <summary>Public, genre et sens de lecture</summary>
+                <label class="field">Public<input class="text" @bind="draft.Brief.Audience" @bind:event="oninput" @bind:after="BriefChangedAsync" /></label>
+                <label class="field">Genre et ton<input class="text" @bind="draft.Brief.GenreTone" @bind:event="oninput" @bind:after="BriefChangedAsync" /></label>
+                <label class="field">Sens de lecture
+                    <select class="text" @bind="draft.Brief.ReadingDirection" @bind:after="BriefChangedAsync">
+                        <option value="@ComicReadingDirection.LeftToRight">Gauche à droite</option>
+                        <option value="@ComicReadingDirection.RightToLeft">Droite à gauche</option>
+                    </select>
+                </label>
+            </details>
+            <label class="field">Promesse narrative<textarea class="text" rows="2" placeholder="Non renseignée" @bind="draft.StoryPromise" @bind:event="oninput" @bind:after="ChangedAsync"></textarea></label>
+            <label class="field">Fin<textarea class="text" rows="2" placeholder="Non renseignée" @bind="draft.Ending" @bind:event="oninput" @bind:after="ChangedAsync"></textarea></label>
+        </fieldset>
+
+        <fieldset disabled="@DraftLocked">
+            <legend>Propositions de scénario</legend>
+            <p class="hint">MAI propose une histoire sans lancer d’images. Vos textes ne changent pas avant votre choix.</p>
+            @if (Characters.Count > 0)
+            {
+                <details>
+                    <summary>Personnages à inclure (@creatorCharacterIds.Count)</summary>
+                    @foreach (var character in Characters)
+                    {
+                        <label class="field" @key="character.Id">
+                            <input type="checkbox" checked="@creatorCharacterIds.Contains(character.Id)"
+                                   @onchange="args => SelectCreatorCharacter(character.Id, args.Value is true)" /> @character.Name
+                        </label>
+                    }
+                </details>
+            }
+            <button type="button" class="btn" disabled="@(reloadRequired || string.IsNullOrWhiteSpace(draft.Brief.Idea))"
+                    @onclick="() => CreateProposalsAsync(false)">Proposer un scénario</button>
+            @if (proposals.Count == 1)
+            {
+                <button type="button" class="btn" disabled="@reloadRequired" @onclick="() => CreateProposalsAsync(true)">Demander deux variantes</button>
+            }
+            @if (generating) { <p role="status">Création de propositions en cours…</p> }
+            @if (proposals.Count > 0)
+            {
+                <p class="hint">Utiliser une proposition remplace le brouillon affiché. Elle ne remplace la version enregistrée qu’après un enregistrement.</p>
+                @foreach (var (proposal, index) in proposals.Select((proposal, index) => (proposal, index + 1)))
+                {
+                    <details @key="proposal">
+                        <summary>@(index == 1 ? "Proposition principale" : $"Variante {index - 1}")</summary>
+                        <p><strong>Promesse :</strong> @proposal.StoryPromise</p>
+                        <p><strong>Fin :</strong> @proposal.Ending</p>
+                        <ol>
+                            @foreach (var panel in proposal.Scenes.SelectMany(scene => scene.Panels))
+                            {
+                                <li>@panel.VisibleAction</li>
+                            }
+                        </ol>
+                        <button type="button" class="btn" disabled="@reloadRequired" @onclick="() => UseProposalAsync(proposal)">Remplacer le brouillon par cette proposition</button>
+                    </details>
+                }
+            }
+        </fieldset>
+
+        <fieldset disabled="@DraftLocked">
+            <legend>Scènes</legend>
+            @foreach (var scene in draft.Scenes)
+            {
+                <details @key="scene.Id" id="@ComicScriptReviewPanel.Anchor(scene.Id)">
+                    <summary>Scène @scene.Order · @scene.Panels.Count case(s)</summary>
+                    <button type="button" class="btn quiet" disabled="@(scene.Order == 1)" @onclick="() => MoveAsync(draft.Scenes, scene, -1)">Monter la scène</button>
+                    <button type="button" class="btn quiet" disabled="@(scene.Order == draft.Scenes.Count)" @onclick="() => MoveAsync(draft.Scenes, scene, 1)">Descendre la scène</button>
+                    @if (scene.Panels.Count == 0)
+                    {
+                        <button type="button" class="btn quiet" @onclick="() => RemoveAsync(draft.Scenes, scene)">Retirer la scène vide</button>
+                    }
+                    <label class="field">Objectif du personnage<input class="text" placeholder="Non renseigné" @bind="scene.Goal" @bind:event="oninput" @bind:after="ChangedAsync" /></label>
+                    <label class="field">Obstacle<input class="text" placeholder="Non renseigné" @bind="scene.Obstacle" @bind:event="oninput" @bind:after="ChangedAsync" /></label>
+                    <label class="field">Ce qui change<input class="text" placeholder="Non renseigné" @bind="scene.Change" @bind:event="oninput" @bind:after="ChangedAsync" /></label>
+                    @foreach (var panel in scene.Panels)
+                    {
+                        <details @key="panel.Id" id="@ComicScriptReviewPanel.Anchor(panel.Id)">
+                            <summary>Case @panel.Order</summary>
+                            <button type="button" class="btn quiet" disabled="@(panel.Order == 1)" @onclick="() => MoveAsync(scene.Panels, panel, -1)">Monter la case</button>
+                            <button type="button" class="btn quiet" disabled="@(panel.Order == scene.Panels.Count)" @onclick="() => MoveAsync(scene.Panels, panel, 1)">Descendre la case</button>
+                            @if (draft.Scenes.Count > 1)
+                            {
+                                <label class="field">Déplacer la case vers une scène
+                                    <select class="text" value="" @onchange="args => MovePanelAsync(scene, panel, args.Value?.ToString())">
+                                        <option value="">Choisir une scène</option>
+                                        @foreach (var other in draft.Scenes.Where(item => item != scene))
+                                        {
+                                            <option value="@other.Id">Scène @other.Order</option>
+                                        }
+                                    </select>
+                                </label>
+                            }
+                            <button type="button" class="btn quiet" @onclick="() => RemoveAsync(scene.Panels, panel)">Retirer la case</button>
+                            <label class="field">Instant représenté<input class="text" placeholder="Non renseigné" @bind="panel.DepictedInstant" @bind:event="oninput" @bind:after="ChangedAsync" /></label>
+                            <label class="field">Action visible<textarea class="text" rows="2" placeholder="Non renseignée" @bind="panel.VisibleAction" @bind:event="oninput" @bind:after="ChangedAsync"></textarea></label>
+                            <label class="field">Ce que le lecteur comprend<input class="text" placeholder="Non renseigné" @bind="panel.ReaderTakeaway" @bind:event="oninput" @bind:after="ChangedAsync" /></label>
+                            <fieldset>
+                                <legend>Dialogue</legend>
+                                @if (panel.Dialogue is null)
+                                {
+                                    <p class="hint">Non renseigné.</p>
+                                    <button type="button" class="btn quiet" @onclick="() => SetDialogueAsync(panel, [])">Marquer sans dialogue</button>
+                                }
+                                else if (panel.Dialogue.Count == 0)
+                                {
+                                    <p class="hint">Sans dialogue.</p>
+                                    <button type="button" class="btn quiet" @onclick="() => SetDialogueAsync(panel, null)">Marquer non renseigné</button>
+                                }
+                                @foreach (var line in panel.Dialogue ?? [])
+                                {
+                                    var dialogue = panel.Dialogue!;
+                                    <div @key="line">
+                                        <label class="field">Personnage · réplique @line.Order
+                                            <select class="text" @bind="line.SpeakerId" @bind:after="ChangedAsync">
+                                                <option value="">Choisir un personnage</option>
+                                                @if (!string.IsNullOrEmpty(line.SpeakerId) && Characters.All(c => c.Id != line.SpeakerId))
+                                                {
+                                                    <option value="@line.SpeakerId">Personnage indisponible</option>
+                                                }
+                                                @foreach (var character in Characters)
+                                                {
+                                                    <option value="@character.Id">@character.Name</option>
+                                                }
+                                            </select>
+                                        </label>
+                                        <label class="field">Texte de la réplique @line.Order<textarea class="text" rows="2" @bind="line.Text" @bind:event="oninput" @bind:after="ChangedAsync"></textarea></label>
+                                        <button type="button" class="btn quiet" disabled="@(line.Order == 1)" @onclick="() => MoveAsync(dialogue, line, -1)">Monter la réplique</button>
+                                        <button type="button" class="btn quiet" disabled="@(line.Order == dialogue.Count)" @onclick="() => MoveAsync(dialogue, line, 1)">Descendre la réplique</button>
+                                        <button type="button" class="btn quiet" @onclick="() => RemoveAsync(dialogue, line)">Retirer la réplique</button>
+                                    </div>
+                                }
+                                <button type="button" class="btn" disabled="@(Characters.Count == 0)" @onclick="() => AddLineAsync(panel)">Ajouter une réplique</button>
+                                @if (Characters.Count == 0) { <p class="hint">Ajoutez d’abord un personnage au projet.</p> }
+                            </fieldset>
+                            <details>
+                                <summary>Cadrage, continuité et personnages visibles</summary>
+                                <label class="field">Fonction narrative<input class="text" placeholder="Non renseignée" @bind="panel.NarrativeFunction" @bind:event="oninput" @bind:after="ChangedAsync" /></label>
+                                <label class="field">Cadrage<input class="text" placeholder="Non renseigné" @bind="panel.Framing" @bind:event="oninput" @bind:after="ChangedAsync" /></label>
+                                <label class="field">Contraintes de continuité<input class="text" placeholder="Non renseignées" @bind="panel.Continuity" @bind:event="oninput" @bind:after="ChangedAsync" /></label>
+                                <label class="field">Transition<input class="text" placeholder="Non renseignée" @bind="panel.Transition" @bind:event="oninput" @bind:after="ChangedAsync" /></label>
+                                @foreach (var character in panel.Characters)
+                                {
+                                    <div @key="character">
+                                        <label class="field">Position · @(Characters.FirstOrDefault(c => c.Id == character.CharacterId)?.Name ?? "Personnage indisponible")
+                                            <input class="text" placeholder="Non renseignée" @bind="character.Position" @bind:event="oninput" @bind:after="ChangedAsync" />
+                                        </label>
+                                        <button type="button" class="btn quiet" @onclick="() => RemoveAsync(panel.Characters, character)">Retirer le personnage de la case</button>
+                                    </div>
+                                }
+                                <label class="field">Ajouter un personnage à la case
+                                    <select @key="panel.Characters.Count" class="text" value="" @onchange="args => AddCharacterAsync(panel, args.Value?.ToString())">
+                                        <option value="">Choisir un personnage</option>
+                                        @foreach (var character in Characters.Where(c => panel.Characters.All(item => item.CharacterId != c.Id)))
+                                        {
+                                            <option value="@character.Id">@character.Name</option>
+                                        }
+                                    </select>
+                                </label>
+                            </details>
+                            <details>
+                                <summary>Consigne visuelle (séparée du dialogue)</summary>
+                                <textarea class="text" rows="3" aria-label="Consigne visuelle" placeholder="Non renseignée" @bind="panel.ImagePrompt" @bind:event="oninput" @bind:after="ChangedAsync"></textarea>
+                            </details>
+                        </details>
+                    }
+                    <button type="button" class="btn" disabled="@(PanelCount >= 8)" @onclick="() => AddPanelAsync(scene)">Ajouter une case</button>
+                </details>
+            }
+            <button type="button" class="btn" disabled="@(draft.Scenes.Count >= 8)" @onclick="AddSceneAsync">Ajouter une scène</button>
+        </fieldset>
+        <button type="button" class="btn primary" disabled="@(!dirty || DraftLocked)" @onclick="SaveAsync">Enregistrer le scénario</button>
+        @if (dirty || reloadRequired)
+        {
+            <button type="button" class="btn quiet" disabled="@DraftLocked" @onclick="LoadAsync">
+                @(dirty ? "Recharger et abandonner les modifications" : "Recharger le scénario enregistré")
+            </button>
+        }
+        @if (saving) { <p role="status">Enregistrement…</p> }
+        else if (!dirty && draft.Revision > 0)
+        {
+            <p role="status">Version @draft.Revision enregistrée.</p>
+            <ComicScriptReviewPanel @key="draft" ProjectId="ProjectId" Draft="draft" Locked="DraftLocked"
+                                    ReloadScript="LoadAsync" />
+            <button type="button" class="btn" @onclick="ContinueToStoryboard">Continuer vers le storyboard</button>
+        }
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public Guid ProjectId { get; set; }
+    [Parameter] public bool Active { get; set; }
+    [Parameter] public bool Locked { get; set; }
+    [Parameter] public string? Idea { get; set; }
+    [Parameter] public BoardTemplate Template { get; set; }
+    [Parameter] public GenerationResponse? SourceBoard { get; set; }
+    [Parameter] public IReadOnlyList<CharacterDraft> Characters { get; set; } = [];
+    [Parameter] public EventCallback<bool> DirtyChanged { get; set; }
+    [Parameter] public EventCallback ContinueToStoryboard { get; set; }
+
+    private readonly CancellationTokenSource lifetime = new();
+    private readonly HashSet<string> creatorCharacterIds = new(StringComparer.Ordinal);
+    private ComicScriptDraft? draft;
+    private IReadOnlyList<ComicScriptDraft> proposals = [];
+    private string? error;
+    private int proposalInputVersion;
+    private bool loading, loaded, attempted, dirty, saving, generating, reloadRequired;
+    private bool DraftLocked => Locked || saving || generating;
+    private int PanelCount => draft?.Scenes.Sum(scene => scene.Panels.Count) ?? 0;
+
+    protected override Task OnParametersSetAsync()
+    {
+        if (creatorCharacterIds.RemoveWhere(id => Characters.All(character => character.Id != id)) > 0)
+            ClearProposals();
+        return Active && !attempted ? LoadAsync() : Task.CompletedTask;
+    }
+
+    private async Task LoadAsync()
+    {
+        if (loading || saving || generating) return;
+        attempted = loading = true;
+        error = null;
+        var token = lifetime.Token;
+        try
+        {
+            var result = await GenerationClient.GetComicScriptAsync(ProjectId, token);
+            token.ThrowIfCancellationRequested();
+            draft = result;
+            ClearProposals();
+            reloadRequired = false;
+            loaded = true;
+            if (dirty)
+            {
+                dirty = false;
+                await DirtyChanged.InvokeAsync(false);
+            }
+        }
+        catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
+        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or System.Text.Json.JsonException)
+        { error = exception.Message; }
+        catch (OperationCanceledException)
+        {
+            if (!token.IsCancellationRequested) error = "L’ouverture du scénario a expiré. Réessayez.";
+        }
+        finally { loading = false; }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (draft is null || DraftLocked || !dirty) return;
+        saving = true;
+        error = null;
+        var token = lifetime.Token;
+        try
+        {
+            var saved = await GenerationClient.SaveComicScriptAsync(ProjectId, draft, token);
+            token.ThrowIfCancellationRequested();
+            draft = saved;
+            ClearProposals();
+            reloadRequired = false;
+            dirty = false;
+            await DirtyChanged.InvokeAsync(false);
+        }
+        catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
+        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or System.Text.Json.JsonException)
+        { error = exception.Message; }
+        catch (OperationCanceledException)
+        {
+            if (!token.IsCancellationRequested) error = "L’enregistrement n’a pas été confirmé. Réessayez.";
+        }
+        finally { saving = false; }
+    }
+
+    private Task StartAsync(GenerationResponse? board)
+    {
+        if (Locked || draft is not null) return Task.CompletedTask;
+        draft = ComicScriptDraft.Start(Idea, Template, board, Characters);
+        return ChangedAsync();
+    }
+
+    private Task FormatChangedAsync()
+    {
+        if (draft!.Brief.Format != ComicScriptFormat.Custom)
+            draft.Brief.TargetPanelCount = (int)draft.Brief.Format;
+        return BriefChangedAsync();
+    }
+
+    private Task BriefChangedAsync()
+    {
+        ClearProposals();
+        return ChangedAsync();
+    }
+
+    private void ClearProposals()
+    {
+        proposals = [];
+        proposalInputVersion++;
+    }
+
+    private void SelectCreatorCharacter(string characterId, bool selected)
+    {
+        if (selected ? creatorCharacterIds.Add(characterId) : creatorCharacterIds.Remove(characterId))
+            ClearProposals();
+    }
+
+    private async Task CreateProposalsAsync(bool alternatives)
+    {
+        if (draft is null || DraftLocked || reloadRequired || string.IsNullOrWhiteSpace(draft.Brief.Idea) ||
+            alternatives && proposals.Count != 1) return;
+
+        generating = true;
+        error = null;
+        var token = lifetime.Token;
+        var inputVersion = proposalInputVersion;
+        var characterIds = creatorCharacterIds.ToArray();
+        var primary = alternatives ? new ComicScriptProposalSummary(proposals[0].StoryPromise!, proposals[0].Ending!) : null;
+        try
+        {
+            var result = await GenerationClient.CreateComicScriptProposalsAsync(ProjectId,
+                new(draft.SchemaVersion, draft.Revision, draft.Brief, characterIds, primary), token);
+            token.ThrowIfCancellationRequested();
+            if (inputVersion != proposalInputVersion)
+            {
+                error = "Le brief ou les personnages ont changé. Demandez une nouvelle proposition.";
+                return;
+            }
+            proposals = alternatives ? [proposals[0], .. result] : result;
+        }
+        catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
+        catch (GenerationApiException exception) when (exception.StatusCode == System.Net.HttpStatusCode.Conflict)
+        {
+            reloadRequired = true;
+            error = "Le scénario enregistré a changé ou sa version n’est pas prise en charge. Rechargez-le avant de demander une proposition.";
+        }
+        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or JsonException)
+        { error = exception.Message; }
+        catch (OperationCanceledException)
+        {
+            if (!token.IsCancellationRequested) error = "La création des propositions a expiré. Réessayez.";
+        }
+        finally { generating = false; }
+    }
+
+    private Task UseProposalAsync(ComicScriptDraft proposal)
+    {
+        if (DraftLocked || reloadRequired || !proposals.Contains(proposal)) return Task.CompletedTask;
+        var snapshot = JsonSerializer.SerializeToElement(proposal, JsonSerializerOptions.Web);
+        draft = snapshot.Deserialize<ComicScriptDraft>(JsonSerializerOptions.Web)!;
+        error = null;
+        return ChangedAsync();
+    }
+
+    private Task AddSceneAsync()
+    {
+        draft!.Scenes.Add(new() { Id = Guid.NewGuid() });
+        return ChangedAsync();
+    }
+
+    private Task AddPanelAsync(ComicScriptScene scene)
+    {
+        scene.Panels.Add(new() { Id = Guid.NewGuid() });
+        return ChangedAsync();
+    }
+
+    private Task MovePanelAsync(ComicScriptScene scene, ComicScriptPanel panel, string? target)
+    {
+        if (!Guid.TryParse(target, out var id) || draft!.Scenes.Find(item => item.Id == id) is not { } destination)
+            return Task.CompletedTask;
+        if (!scene.Panels.Remove(panel)) return Task.CompletedTask;
+        destination.Panels.Add(panel);
+        return ChangedAsync();
+    }
+
+    private Task AddLineAsync(ComicScriptPanel panel)
+    {
+        (panel.Dialogue ??= []).Add(new());
+        return ChangedAsync();
+    }
+
+    private Task SetDialogueAsync(ComicScriptPanel panel, List<ComicScriptLine>? dialogue)
+    {
+        panel.Dialogue = dialogue;
+        return ChangedAsync();
+    }
+
+    private Task AddCharacterAsync(ComicScriptPanel panel, string? id)
+    {
+        if (string.IsNullOrEmpty(id) || panel.Characters.Any(character => character.CharacterId == id))
+            return Task.CompletedTask;
+        panel.Characters.Add(new() { CharacterId = id });
+        return ChangedAsync();
+    }
+
+    private Task MoveAsync<T>(List<T> items, T item, int offset)
+    {
+        var index = items.IndexOf(item);
+        if (index < 0 || index + offset < 0 || index + offset >= items.Count) return Task.CompletedTask;
+        (items[index], items[index + offset]) = (items[index + offset], items[index]);
+        return ChangedAsync();
+    }
+
+    private Task RemoveAsync<T>(List<T> items, T item)
+    {
+        items.Remove(item);
+        return ChangedAsync();
+    }
+
+    private Task ChangedAsync()
+    {
+        var scenes = draft!.Scenes;
+        for (var s = 0; s < scenes.Count; s++)
+        {
+            scenes[s].Order = s + 1;
+            var panels = scenes[s].Panels;
+            for (var p = 0; p < panels.Count; p++)
+            {
+                panels[p].Order = p + 1;
+                if (panels[p].Dialogue is { } dialogue)
+                    for (var line = 0; line < dialogue.Count; line++) dialogue[line].Order = line + 1;
+            }
+        }
+        if (dirty) return Task.CompletedTask;
+        dirty = true;
+        return DirtyChanged.InvokeAsync(true);
+    }
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
+}

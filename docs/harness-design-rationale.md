@@ -55,6 +55,8 @@ The sixth was to distinguish a candidate from accepted work. Producing a new ima
 
 Finally, the UI exposes the controls. An operator can inspect call reservations and execution attempts without mistaking them for token usage, quality scores, or an invoice.
 
+Integration with the current application preserves the existing E05 run-wide budget as an additional authority: an operation ledger cannot reset a run's spending, retries or deadline. The E06/E07 typed script editor and explicit creator proposals remain separate from immutable image inputs. E08 adds optional advisory review in a separate context; accepting advice records a human decision, not approval of the script or authority to generate images. SkiaSharp remains the deterministic rendering boundary, and structured operational telemetry stays separate from private creative content.
+
 ## A concrete interruption story
 
 Consider a six-panel board whose third panel needs a revised image.
@@ -110,4 +112,4 @@ The governing principle is:
 
 > A creative AI harness is not primarily about making the model do more. It is about making the surrounding system explicit about what the model is allowed to change, what it must preserve, and when a human must decide.
 
-The next iterations should earn stronger guarantees one tested vertical slice at a time: real versioned bibles, typed scripts/storyboards, independent text composition, book-stage adoption, dispatch recovery, then calibrated and explicitly authorized quality correction.
+The next iterations should earn stronger guarantees one tested vertical slice at a time: real versioned bibles, explicit dependencies from the already-delivered typed scripts to accepted board inputs, independent text composition, book-stage adoption, dispatch recovery, then calibrated and explicitly authorized quality correction. Optional advisory review already exists; calibrated autonomous repair does not.

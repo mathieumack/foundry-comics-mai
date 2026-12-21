@@ -4,6 +4,7 @@ Language: **English** | [Français](README.fr.md)
 
 - [Functional guide](functional-guide.md): workshop navigation, comic and book journeys, board/image processing flows, limits, save/resume behavior, and failures.
 - [Architecture](architecture.md): application components, Azure resources, data flow, identity, and networking.
+- [Comic-script creator](comic-script-creator.md): typed editable scripts, explicit draft proposals, and optional advisory review without approval or image-generation authority.
 - [Creative harness](creative-harness.md): implemented comic control policy, construction logic, creative-role catalog, bounded context, recovery/budget semantics, capability matrix, and roadmap.
 - [Harness design rationale](harness-design-rationale.md): engineering motivation, trade-offs, and a tested failure/recovery example; not a measured production case study.
 - [Requirements](requirements.md): local tools, Azure permissions, model availability, quota, and operational considerations.

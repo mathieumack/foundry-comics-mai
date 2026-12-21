@@ -32,6 +32,76 @@ public sealed class GenerationApiClient(HttpClient httpClient)
             ?? throw new GenerationApiException("The API returned no project.");
     }
 
+    public async Task<ComicScriptDraft?> GetComicScriptAsync(Guid projectId, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.GetAsync($"api/projects/{projectId:D}/comic-script", cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
+        return response.StatusCode == System.Net.HttpStatusCode.NoContent
+            ? null
+            : await response.Content.ReadFromJsonAsync<ComicScriptDraft>(cancellationToken)
+                ?? throw new GenerationApiException("The API returned no comic script.");
+    }
+
+    public async Task<ComicScriptDraft> SaveComicScriptAsync(
+        Guid projectId, ComicScriptDraft draft, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PutAsJsonAsync($"api/projects/{projectId:D}/comic-script", draft, cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
+        return await response.Content.ReadFromJsonAsync<ComicScriptDraft>(cancellationToken)
+            ?? throw new GenerationApiException("The API returned no saved comic script.");
+    }
+
+    public async Task<ComicScriptDraft[]> CreateComicScriptProposalsAsync(
+        Guid projectId, ComicScriptProposalRequest request, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsJsonAsync($"api/projects/{projectId:D}/comic-script/proposals", request, cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
+        var proposals = await response.Content.ReadFromJsonAsync<ComicScriptDraft[]>(cancellationToken);
+        if (proposals is null || proposals.Length != (request.AlternativeTo is null ? 1 : 2) ||
+            proposals.Any(proposal => proposal is null || proposal.SchemaVersion != request.SchemaVersion ||
+                proposal.Revision != request.Revision || string.IsNullOrWhiteSpace(proposal.StoryPromise) ||
+                string.IsNullOrWhiteSpace(proposal.Ending)))
+            throw new GenerationApiException("The API returned invalid comic-script proposals.");
+        return proposals;
+    }
+
+    public async Task<ComicScriptReview?> GetComicScriptReviewAsync(
+        Guid projectId, int scriptRevision, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.GetAsync(
+            $"api/projects/{projectId:D}/comic-script/review?scriptRevision={scriptRevision}", cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
+        return response.StatusCode == System.Net.HttpStatusCode.NoContent
+            ? null
+            : await ReadComicScriptReviewAsync(response, cancellationToken);
+    }
+
+    public async Task<ComicScriptReview> CreateComicScriptReviewAsync(
+        Guid projectId, int scriptRevision, string? intentionalExceptions, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsJsonAsync($"api/projects/{projectId:D}/comic-script/review",
+            new { SchemaVersion = ComicScriptReview.CurrentSchemaVersion, ScriptRevision = scriptRevision, IntentionalExceptions = intentionalExceptions },
+            cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
+        return await ReadComicScriptReviewAsync(response, cancellationToken);
+    }
+
+    public async Task<ComicScriptReview> DecideComicScriptFindingAsync(
+        Guid projectId, ComicScriptReview review, Guid findingId, string disposition, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PutAsJsonAsync(
+            $"api/projects/{projectId:D}/comic-script/review/{review.Id:D}/findings/{findingId:D}/decision",
+            new { review.SchemaVersion, review.ScriptRevision, ReviewRevision = review.Revision, Disposition = disposition },
+            cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
+        return await ReadComicScriptReviewAsync(response, cancellationToken);
+    }
+
+    private static async Task<ComicScriptReview> ReadComicScriptReviewAsync(
+        HttpResponseMessage response, CancellationToken cancellationToken) =>
+        await response.Content.ReadFromJsonAsync<ComicScriptReview>(cancellationToken)
+            ?? throw new GenerationApiException("The API returned no comic-script review.");
+
     public async Task<ProjectResponse> UpdateProjectAsync(
         Guid projectId,
         CreateProjectRequest request,

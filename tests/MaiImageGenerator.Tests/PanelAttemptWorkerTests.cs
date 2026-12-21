@@ -21,14 +21,210 @@ using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using OpenAI;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
+using SkiaSharp;
 using Worker = MaiImageGenerator.Jobs.BoardGeneration.Services;
 
 namespace MaiImageGenerator.Tests;
 
 public sealed class PanelAttemptWorkerTests
 {
+    [Fact]
+    public async Task ParallelBoardPanels_ReserveExactlyTheRunCeiling_AndKeepItOnRedelivery()
+    {
+        var h = new Harness();
+        h.Saved.Status = GenerationStatus.Pending;
+        h.Saved.Budget = new GenerationBudgetOptions { MaxModelCalls = 2 }.Create(h.Clock.GetUtcNow());
+        foreach (var panel in h.Saved.Panels)
+            panel.Status = PanelGenerationStatus.Pending;
+        h.Message = new()
+        {
+            SchemaVersion = 3, BoardId = h.Saved.Id, RunId = h.Saved.Id,
+            OwnerId = h.Saved.OwnerId, ProjectId = h.Saved.ProjectId
+        };
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        h.Provider.BeforeResponseAsync = async token =>
+        {
+            if (Interlocked.Increment(ref calls) == 2) entered.TrySetResult();
+            await release.Task.WaitAsync(token);
+        };
+        // Avoid artifact side effects in this call-ceiling test.
+        h.Provider.Response = (_, _) => Json("{}", 400);
+        var run = h.RunAsync();
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(2, Volatile.Read(ref calls));
+            Assert.Equal(2, h.Saved.Budget!.ReservedModelCalls);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await run;
+        }
+        Assert.Equal(2, calls);
+        Assert.Equal(2, h.Saved.Budget!.ReservedModelCalls);
+        Assert.Equal("call-limit", h.Saved.Budget.StopReason);
+        Assert.Equal(GenerationStatus.Failed, h.Saved.Status);
+        var execution = Assert.Single(h.Saved.Executions);
+        Assert.Equal(2, execution.ReservedInvocations);
+        Assert.Equal(CreativeExecutionState.NeedsIntervention, execution.State);
+        Assert.Equal("run-call-limit", execution.StopReason);
+        await h.RunAsync();
+        Assert.Equal(2, calls);
+        Assert.Equal(2, h.Saved.Budget.ReservedModelCalls);
+        Assert.Equal(2, Assert.Single(h.Saved.Executions).ReservedInvocations);
+    }
+
+    [Theory]
+    [InlineData("call-limit")]
+    [InlineData("attempt-limit")]
+    [InlineData("deadline")]
+    public async Task ExhaustedRun_StopsDurablyBeforeProvider_AndRedeliveryCannotReset(string reason)
+    {
+        var h = new Harness();
+        h.Attempt();
+        var projection = h.Projection();
+        h.Saved.Budget = new GenerationBudgetOptions().Create(h.Clock.GetUtcNow());
+        var budget = h.Saved.Budget;
+        if (reason == "call-limit") budget.ReservedModelCalls = budget.MaxModelCalls;
+        if (reason == "attempt-limit") budget.ReservedAttempts = budget.MaxAttempts;
+        if (reason == "deadline") budget.Deadline = h.Clock.GetUtcNow();
+        await h.RunAsync();
+
+        Assert.Equal(0, h.Provider.ImageCalls);
+        Assert.Equal(0, h.Provider.RewriteCalls);
+        Assert.Equal(GenerationStatus.Failed, h.Saved.Status);
+        Assert.Equal(reason, h.Saved.Budget!.StopReason);
+        Assert.Equal(GenerationRunGuard.DescribeStop(reason), h.Saved.Error);
+        Assert.Equal(PanelGenerationStatus.Failed, h.Candidate.Status);
+        Assert.Equal(projection, h.Projection());
+        var execution = Assert.Single(h.Saved.Executions);
+        Assert.Equal(CreativeExecutionState.NeedsIntervention, execution.State);
+        Assert.Equal($"run-{reason}", execution.StopReason);
+        Assert.Equal(0, execution.ReservedInvocations);
+        var saved = Serialize(h.Saved.Budget);
+        await h.RunAsync();
+        Assert.Equal(saved, Serialize(h.Saved.Budget));
+        Assert.Equal(0, h.Provider.ImageCalls);
+    }
+
+    [Fact]
+    public async Task RunDeadline_CancelsAcceptedCall_WithDurableStopAndUnknownProviderOutcome()
+    {
+        var h = new Harness();
+        h.Attempt();
+        h.Saved.Budget = new GenerationBudgetOptions { MaxDurationSeconds = 10 }.Create(h.Clock.GetUtcNow());
+        h.Provider.BeforeResponseAsync = token =>
+        {
+            h.Clock.Advance(TimeSpan.FromSeconds(10));
+            token.ThrowIfCancellationRequested();
+            return Task.CompletedTask;
+        };
+        await h.RunAsync();
+
+        Assert.Equal(1, h.Provider.ImageCalls);
+        Assert.Equal(1, h.Saved.Budget!.ReservedModelCalls);
+        Assert.Equal("deadline", h.Saved.Budget.StopReason);
+        Assert.Equal(GenerationStatus.Failed, h.Saved.Status);
+        Assert.Null(h.Saved.PendingCommandId);
+        Assert.Equal(CreativeExecutionState.NeedsIntervention, Assert.Single(h.Saved.Executions).State);
+        Assert.Equal("run-deadline", Assert.Single(h.Saved.Executions).StopReason);
+        Assert.Equal(1, Assert.Single(h.Saved.Executions).ReservedInvocations);
+        var trace = Assert.Single(h.Candidate.Traces);
+        Assert.Equal("unknown", trace.ProviderOutcome);
+        Assert.Equal("deadline", trace.StopReason);
+        Assert.Equal("unavailable", trace.UsageSource);
+        Assert.Null(trace.TotalTokens);
+        await h.RunAsync();
+        Assert.Equal(1, h.Provider.ImageCalls);
+    }
+
+    [Fact]
+    public async Task CorrectionsShareRunCallBudget_ButSavedVersionSelectionStillComposes()
+    {
+        var h = new Harness();
+        h.Saved.Budget = new GenerationBudgetOptions { MaxModelCalls = 1 }.Create(h.Clock.GetUtcNow());
+        h.Attempt();
+        await h.RunAsync();
+        Assert.Equal(1, h.Saved.Budget!.ReservedModelCalls);
+        Assert.Throws<PanelCommandConflictException>(() => h.Attempt());
+        h.Saved.Budget.StopReason = "call-limit";
+        h.Saved.Budget.Deadline = h.Clock.GetUtcNow().AddSeconds(-1);
+        h.Select();
+        await h.RunAsync();
+
+        Assert.Equal(1, h.Provider.ImageCalls);
+        Assert.Equal(1, h.Saved.Budget.ReservedModelCalls);
+        Assert.Equal(GenerationStatus.Completed, h.Saved.Status);
+        Assert.Equal(h.CommandPath("board"), h.Saved.BoardBlobName);
+        Assert.Equal(CreativeExecutionState.Accepted, h.Saved.Executions[0].State);
+        Assert.Equal(1, h.Saved.Executions[0].ReservedInvocations);
+        Assert.Equal(CreativeExecutionState.Completed, h.Saved.Executions[1].State);
+        Assert.Equal(0, h.Saved.Executions[1].ReservedInvocations);
+        Assert.Equal(1, h.Saved.Budget.ReservedAttempts);
+    }
+
+    [Fact]
+    public async Task LegacyBudget_ImportsHistoryOnceWithoutDuplicatingSelectedVersionTraces()
+    {
+        var h = new Harness();
+        h.Saved.Panels[2].Traces.Add(new() { Operation = "panel-image", Status = "completed" });
+        h.Attempt();
+        h.Saved.Panels[2].Versions.Add(new()
+        {
+            Id = Guid.NewGuid().ToString("D"), Prompt = "Historical unselected scene",
+            Status = PanelGenerationStatus.Failed,
+            Traces = [new() { Operation = "panel-image", Status = "failed" }]
+        });
+        h.Saved.Attempts.Add(new() { Id = Guid.NewGuid().ToString("D"), Status = "failed" });
+
+        await h.RunAsync();
+
+        Assert.False(h.Saved.Budget!.HistoricalConsumptionKnown);
+        Assert.Equal(3, h.Saved.Budget.ReservedModelCalls);
+        Assert.Equal(2, h.Saved.Budget.ReservedAttempts);
+        Assert.Equal(1, Assert.Single(h.Saved.Executions).ReservedInvocations);
+        var savedBudget = Serialize(h.Saved.Budget);
+        await h.RunAsync();
+        Assert.Equal(savedBudget, Serialize(h.Saved.Budget));
+        Assert.Equal(1, h.Provider.ImageCalls);
+    }
+
+    [Fact]
+    public async Task LegacyHarnessWithUnknownConsumption_RecoversArtifactWithoutResettingEitherLedger()
+    {
+        var h = new Harness();
+        h.Attempt();
+        var execution = Assert.Single(h.Saved.Executions);
+        execution.State = CreativeExecutionState.Suspended;
+        execution.StartedAttempts = 1;
+        execution.ReservedInvocations = 3; // Includes calls whose outcome was never checkpointed.
+        h.Saved.Attempts.Add(new() { Id = Guid.NewGuid().ToString("D"), ExecutionId = execution.Id, Status = "canceled" });
+        h.Candidate.Traces.Add(new() { Operation = "panel-image", Status = "canceled", ProviderOutcome = "unknown" });
+        h.FailSave = document => document.PendingCommandId is null;
+
+        await Assert.ThrowsAsync<Worker.PanelCommandCheckpointException>(() => h.RunAsync());
+
+        Assert.False(h.Saved.Budget!.HistoricalConsumptionKnown);
+        Assert.Equal(4, h.Saved.Budget.ReservedModelCalls);
+        Assert.Equal(4, Assert.Single(h.Saved.Executions).ReservedInvocations);
+        var deadline = h.Saved.Budget.Deadline;
+        h.FailSave = null;
+        h.ExpireClaim();
+        await h.RunAsync();
+
+        Assert.Equal(1, h.Provider.ImageCalls);
+        Assert.Equal(4, h.Saved.Budget.ReservedModelCalls);
+        Assert.Equal(3, h.Saved.Budget.ReservedAttempts);
+        Assert.Equal(deadline, h.Saved.Budget.Deadline);
+        execution = Assert.Single(h.Saved.Executions);
+        Assert.Equal(4, execution.ReservedInvocations);
+        Assert.Equal(3, execution.StartedAttempts);
+        Assert.Equal(CreativeExecutionState.AwaitingReview, execution.State);
+    }
+
     [Fact]
     public async Task SixPanels_GeneratesOnlyTarget_WithoutSelectingOrRewritingLiteralPrompt()
     {
@@ -884,9 +1080,7 @@ public sealed class PanelAttemptWorkerTests
         Assert.Equal(originalPath, h.Saved.Panels[2].Versions[0].ImageBlobName);
         Assert.Equal(GenerationStatus.Pending, h.Saved.Status);
         Assert.Equal(h.Candidate.Id, h.Saved.PendingCommandId);
-        Assert.Equal(1, h.Blobs.Uploads);
-        Assert.Contains(h.Blobs.Content.Keys, name => name.EndsWith(
-            $"initial-panel-03-{Guid.Parse(h.Running!.Attempts.Last().Id):N}.png", StringComparison.Ordinal));
+        Assert.Equal(0, h.Blobs.Uploads);
     }
 
     [Fact]
@@ -985,10 +1179,10 @@ public sealed class PanelAttemptWorkerTests
     private static T Copy<T>(T value) => JsonSerializer.Deserialize<T>(Serialize(value), JsonOptions)!;
     private static byte[] Png(byte red = 1)
     {
-        using var image = new Image<Rgba32>(2, 2, new Rgba32(red, 2, 3));
-        using var stream = new MemoryStream();
-        image.SaveAsPng(stream);
-        return stream.ToArray();
+        using var image = new SKBitmap(2, 2);
+        image.Erase(new SKColor(red, 2, 3));
+        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+        return data.ToArray();
     }
     private static string ImageResponse(string? usage = null) =>
         $$"""{"data":[{"b64_json":"{{Convert.ToBase64String(Png())}}"}]{{(usage is null ? "" : ",\"usage\":" + usage)}}}""";
@@ -1182,11 +1376,16 @@ public sealed class PanelAttemptWorkerTests
         public Func<CancellationToken, Task>? BeforeResponseAsync { get; set; }
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
-            Requests.Add(await request.Content!.ReadAsStringAsync(token));
+            var body = await request.Content!.ReadAsStringAsync(token);
             var rewrite = request.RequestUri!.AbsolutePath.Contains("/chat/", StringComparison.Ordinal);
-            if (rewrite) RewriteCalls++; else ImageCalls++;
+            int callNumber;
+            lock (Requests)
+            {
+                Requests.Add(body);
+                callNumber = rewrite ? ++RewriteCalls : ++ImageCalls;
+            }
             if (BeforeResponseAsync is not null) await BeforeResponseAsync(token);
-            return Response?.Invoke(rewrite, rewrite ? RewriteCalls : ImageCalls) ??
+            return Response?.Invoke(rewrite, callNumber) ??
                    Json(rewrite ? ChatResponse("Prepared frozen scene") : ImageResponse());
         }
         // A harness uses a fresh HttpClient per execution but deliberately reuses this double.
