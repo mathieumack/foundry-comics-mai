@@ -4,15 +4,20 @@ public sealed class ProjectDocument
 {
     public string Id { get; set; } = string.Empty;
     public string OwnerId { get; set; } = string.Empty;
-    public int SchemaVersion { get; set; } = 1;
+    public int SchemaVersion { get; set; } = 3;
     public ProjectType Type { get; set; }
     public string Title { get; set; } = string.Empty;
     public string? Context { get; set; }
     public string? SourceIdea { get; set; }
+    public Guid? ScaffoldId { get; set; }
+    public List<AiGenerationTrace> ScaffoldTraces { get; set; } = [];
     public BookPlan? BookPlan { get; set; }
     public List<ProjectCharacter> Characters { get; set; } = [];
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
+    public DateTimeOffset? DeletionRequestedAt { get; set; }
+    public string? BoardSubmissionId { get; set; }
+    public DateTimeOffset? BoardSubmissionStartedAt { get; set; }
     public string? ETag { get; set; }
 }
 
@@ -24,15 +29,20 @@ public enum ProjectType
 
 public sealed class BookPlan
 {
+    public List<AiGenerationTrace> Traces { get; set; } = [];
     public string? GenerationRequestId { get; set; }
     public string? Prompt { get; set; }
     public GenerationStatus Status { get; set; }
     public string? Error { get; set; }
+    public string? ImageGenerationRequestId { get; set; }
+    public DateTimeOffset? ImageGenerationStartedAt { get; set; }
     public List<BookChapter> Chapters { get; set; } = [];
 }
 
 public sealed class BookChapter
 {
+    public List<AiGenerationTrace> ProseTraces { get; set; } = [];
+    public List<AiGenerationTrace> ImageTraces { get; set; } = [];
     public string Id { get; set; } = string.Empty;
     public int Number { get; set; }
     public string Title { get; set; } = string.Empty;
@@ -47,6 +57,8 @@ public sealed class BookChapter
     public string? ImageBlobName { get; set; }
     public GenerationStatus ImageStatus { get; set; }
     public string? ImageError { get; set; }
+    public string? ImageGenerationRequestId { get; set; }
+    public DateTimeOffset? ImageGenerationStartedAt { get; set; }
 }
 
 public sealed class ProjectCharacter

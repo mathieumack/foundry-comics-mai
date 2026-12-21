@@ -31,10 +31,14 @@ public partial class Home : IAsyncDisposable
     private readonly List<GenerationSummaryResponse> projectBoards = [];
     private readonly CancellationTokenSource lifetime = new();
     private HubConnection? notificationConnection;
+    private Task statusRefreshTask = Task.CompletedTask;
     private CancellationTokenSource? boardCancellation;
     private Guid? activeGenerationId, loadedProjectId, loadedGenerationId;
     private ElementReference imageViewerDialog;
     private ProjectResponse? project;
+    private GenerationResponse? generationResult;
+    private IReadOnlyList<AiGenerationTrace>? scaffoldTraces;
+    private Guid? scaffoldId;
     private string boardTitle = "Nouvelle planche", newCharacterName = string.Empty;
     private string? storyDescription, projectDescription, context, boardDataUrl, progressMessage, projectError, workspaceError, viewerImageUrl, viewerImageAlt;
     private string baseline = string.Empty, characterBaseline = string.Empty;
@@ -43,13 +47,34 @@ public partial class Home : IAsyncDisposable
     private StudioTab activeTab;
     private bool initialized, rewritePrompt = true, isGenerating, isSubmitting, isRefreshing, isScaffolding, isProjectLoading, isBoardLoading = true, isCharacterSaving;
     private bool refreshRequested, allowNavigation, viewerOpening;
-    private bool EditingLocked => isGenerating || isSubmitting || isScaffolding || isCharacterSaving || isBoardLoading;
-    private bool HasUnsavedChanges => !allowNavigation && initialized && (isScaffolding || isCharacterSaving || !string.IsNullOrWhiteSpace(newCharacterName) || CaptureDraft() != baseline || CaptureCharacters() != characterBaseline);
+    private bool EditingLocked => isGenerating || isSubmitting || isScaffolding || isCharacterSaving || isBoardLoading || isPanelCommandSubmitting;
+    private bool HasUnsavedChanges => !allowNavigation && initialized && (isScaffolding || isCharacterSaving || !string.IsNullOrWhiteSpace(newCharacterName) || revisedPanelPrompts.Values.Any(value => !string.IsNullOrWhiteSpace(value)) || CaptureDraft() != baseline || CaptureCharacters() != characterBaseline);
     private BoardTemplateDefinition DisplayTemplateDefinition => BoardTemplateDefinitions.Resolve(selectedTemplate, panels.Count);
     private string BoardGridStyle => $"grid-template-columns:repeat({DisplayTemplateDefinition.Columns},minmax(0,1fr));";
+    private bool HasPendingArtifacts => generationResult is { } result &&
+        (result.BoardUri is not null && (boardDataUrl is null || loadedBoardUri != result.BoardUri) ||
+         result.Panels.Any(panel => panel.ImageUri is not null &&
+             (PanelForGenerationNumber(panel.Number).ImageDataUrl is null || PanelForGenerationNumber(panel.Number).LoadedImageUri != panel.ImageUri)));
+    private GenerationCompleteness ResultCompleteness => generationResult?.Completeness ??
+        (generationResult?.Panels.Count(panel => panel.Status == PanelGenerationStatus.Completed && panel.ImageUri is not null) is not > 0
+            ? GenerationCompleteness.None
+            : generationResult.Panels.All(panel => panel.Status == PanelGenerationStatus.Completed && panel.ImageUri is not null)
+                ? GenerationCompleteness.Complete : GenerationCompleteness.Partial);
+    private int ResultFailedPanelCount => generationResult is { } result
+        ? result.Completeness is null
+            ? result.Panels.Count(panel => panel.Status == PanelGenerationStatus.Failed)
+            : result.FailedPanelCount
+        : 0;
+    private string ResultLabel => ResultCompleteness switch
+    {
+        GenerationCompleteness.Complete => "Résultat complet",
+        GenerationCompleteness.Partial => "Résultat partiel",
+        _ => isGenerating ? "Aucune image disponible pour le moment" : "Aucune image utilisable"
+    };
 
     protected override async Task OnInitializedAsync()
     {
+        statusRefreshTask = RefreshActiveGenerationPeriodicallyAsync();
         notificationConnection = new HubConnectionBuilder()
             .WithUrl(new Uri(new Uri(Configuration["ApiBaseUrl"] ?? throw new InvalidOperationException("ApiBaseUrl is required.")), "hubs/notifications"), options =>
             {
@@ -62,23 +87,14 @@ public partial class Home : IAsyncDisposable
                     return result.TryGetToken(out var token) ? token.Value : throw new AccessTokenNotAvailableException(Navigation, result, []);
                 };
             }).WithAutomaticReconnect().Build();
-        notificationConnection.On<PanelNotification>("PanelGenerationStarted", n => InvokeAsync(() =>
-        {
-            if (TryGetNotifiedPanel(n, out var panel))
-            {
-                panel.Status = PanelUiStatus.Generating;
-                isGenerating = true;
-                progressMessage = $"Illustration de la case {n.PanelNumber} sur {panels.Count}";
-                StateHasChanged();
-            }
-        }));
+        notificationConnection.On<PanelNotification>("PanelGenerationStarted", n => InvokeAsync(() => HandlePanelStartedAsync(n)));
         notificationConnection.On<PanelNotification>("PanelGenerationCompleted", n => InvokeAsync(() => HandlePanelCompletedAsync(n)));
         notificationConnection.Reconnected += _ => InvokeAsync(RefreshGenerationAsync);
         try { await notificationConnection.StartAsync(lifetime.Token); }
         catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
         catch (Exception exception) when (exception is HttpRequestException or HubException)
         {
-            Notify(NotificationSeverity.Warning, "Suivi en direct indisponible", $"{exception.Message} Utilisez Actualiser la planche.");
+            Notify(NotificationSeverity.Warning, "Suivi en direct indisponible", $"{exception.Message} L'avancement sera actualisé automatiquement.");
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
     }
@@ -137,6 +153,7 @@ public partial class Home : IAsyncDisposable
                 panels.AddRange(generation.Panels.OrderBy(p => p.Number).Select(p => new ComicPanelDraft
                 {
                     Prompt = p.Prompt,
+                    GenerationPanelNumber = p.Number,
                     CharacterIds = p.CharacterIds.Where(id => characters.Any(c => c.Id == id)).ToArray()
                 }));
                 await ApplyGenerationAsync(generation, token);
@@ -170,7 +187,11 @@ public partial class Home : IAsyncDisposable
 
     private void ResetBoard()
     {
+        ResetPanelVersionState();
         activeGenerationId = null;
+        generationResult = null;
+        scaffoldTraces = null;
+        scaffoldId = null;
         boardTitle = "Nouvelle planche";
         projectDescription = context = storyDescription = boardDataUrl = progressMessage = viewerImageUrl = viewerImageAlt = null;
         viewerOpening = false;
@@ -188,6 +209,7 @@ public partial class Home : IAsyncDisposable
     {
         context = project!.Context;
         storyDescription = project.SourceIdea;
+        scaffoldTraces = project.ScaffoldTraces;
         characters.AddRange(project.Characters.Select(c => ToDraft(c.CharacterId, c.Name, c.References)));
     }
 
@@ -201,7 +223,7 @@ public partial class Home : IAsyncDisposable
     private async Task CreateScaffoldAsync()
     {
         if (string.IsNullOrWhiteSpace(storyDescription)) { workspaceError = "Décrivez votre idée avant de proposer les scènes."; return; }
-        if (panels.Any(p => !string.IsNullOrWhiteSpace(p.Prompt)) && !await ConfirmAsync("Remplacer vos descriptions actuelles par de nouvelles propositions ?")) return;
+        if (panels.Any(p => !string.IsNullOrWhiteSpace(p.Prompt)) && !await ConfirmAsync("Remplacer vos descriptions et consignes révisées actuelles par de nouvelles propositions ?")) return;
         isScaffolding = true;
         workspaceError = null;
         try
@@ -218,18 +240,32 @@ public partial class Home : IAsyncDisposable
 
     private void ApplyScaffold(ProjectScaffoldResponse scaffold, bool preserveTitle = false)
     {
+        ResetPanelVersionState();
         boardTitle = preserveTitle ? project!.Title : scaffold.Title;
         projectDescription = scaffold.Description;
         context = preserveTitle ? project!.Context : scaffold.Context;
+        scaffoldTraces = scaffold.Traces;
+        if (preserveTitle)
+        {
+            // Wizard scaffolds already belong to the saved project, not its first board.
+            scaffoldId = null;
+            scaffoldTraces = project!.ScaffoldTraces is { Count: > 0 } savedTraces ? savedTraces : scaffold.Traces;
+        }
+        else
+        {
+            scaffoldId = scaffold.ScaffoldId;
+        }
         panels.Clear();
         panels.AddRange(scaffold.PanelPrompts.Select(prompt => new ComicPanelDraft { Prompt = prompt }));
         selectedPanel = 0;
         boardDataUrl = null;
         activeGenerationId = null;
+        generationResult = null;
     }
 
     private async Task GenerateBoardAsync()
     {
+        if (EditingLocked || isRefreshing) return;
         workspaceError = null;
         var emptyPanel = panels.FindIndex(p => string.IsNullOrWhiteSpace(p.Prompt));
         if (string.IsNullOrWhiteSpace(boardTitle)) { workspaceError = "Donnez un titre à votre planche."; return; }
@@ -246,6 +282,9 @@ public partial class Home : IAsyncDisposable
             activeTab = StudioTab.Characters;
             return;
         }
+        if (revisedPanelPrompts.Values.Any(value => !string.IsNullOrWhiteSpace(value)) &&
+            !await ConfirmAsync("Les consignes révisées des versions de cases ne font pas partie de cette nouvelle planche et seront effacées du brouillon. Continuer ?")) return;
+        if (EditingLocked || isRefreshing) return;
         isSubmitting = true;
         try
         {
@@ -256,19 +295,22 @@ public partial class Home : IAsyncDisposable
                 if (project.Context != context?.Trim())
                     project = await GenerationClient.UpdateProjectAsync(projectId, new CreateProjectRequest(project.Title, context?.Trim(), ProjectType.Comic, project.SourceIdea), lifetime.Token);
                 generation = await GenerationClient.CreateBoardAsync(projectId,
-                    new CreateBoardRequest(boardTitle.Trim(), projectDescription?.Trim(), rewritePrompt, selectedTemplate, requests), lifetime.Token);
+                    new CreateBoardRequest(boardTitle.Trim(), projectDescription?.Trim(), rewritePrompt, selectedTemplate, requests, scaffoldId), lifetime.Token);
                 projectBoards.Insert(0, new(generation.GenerationId, generation.Title, generation.CreatedAt, generation.Status, null));
             }
             else
             {
                 generation = await GenerationClient.CreateAsync(new CreateGenerationRequest(boardTitle.Trim(), projectDescription?.Trim(),
                     context?.Trim(), rewritePrompt, selectedTemplate, requests,
-                    characters.Select(c => new CharacterRequest(c.Id, c.Name.Trim(), c.References.Select(r => r.ReferenceId).ToArray())).ToArray()), lifetime.Token);
+                    characters.Select(c => new CharacterRequest(c.Id, c.Name.Trim(), c.References.Select(r => r.ReferenceId).ToArray())).ToArray(), scaffoldId), lifetime.Token);
             }
+            scaffoldId = null;
             activeGenerationId = generation.GenerationId;
             loadedGenerationId = activeGenerationId;
             boardDataUrl = null;
-            foreach (var panel in panels) { panel.ImageDataUrl = panel.EffectivePrompt = panel.Error = null; panel.Status = PanelUiStatus.Pending; }
+            ResetPanelVersionState();
+            foreach (var panel in panels) { panel.LoadedImageUri = null; panel.ImageDataUrl = panel.EffectivePrompt = panel.Error = null; panel.Traces = null; panel.Issue = null; panel.Status = PanelUiStatus.Pending; }
+            for (var index = 0; index < panels.Count; index++) panels[index].GenerationPanelNumber = index + 1;
             baseline = CaptureDraft();
             characterBaseline = CaptureCharacters();
             await ApplyGenerationAsync(generation, lifetime.Token);
@@ -288,6 +330,7 @@ public partial class Home : IAsyncDisposable
     private async Task RefreshGenerationAsync()
     {
         if (activeGenerationId is not Guid id) return;
+        if (isPanelCommandSubmitting) { refreshRequested = true; return; }
         if (isRefreshing) { refreshRequested = true; return; }
         var token = boardCancellation?.Token ?? lifetime.Token;
         isRefreshing = true;
@@ -304,36 +347,102 @@ public partial class Home : IAsyncDisposable
         catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
         catch (Exception exception) when (exception is GenerationApiException or HttpRequestException) { workspaceError = exception.Message; }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        finally { isRefreshing = false; }
+        finally
+        {
+            isRefreshing = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task RefreshActiveGenerationPeriodicallyAsync()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(lifetime.Token))
+            {
+                await InvokeAsync(async () =>
+                {
+                    if ((!isGenerating && !HasPendingArtifacts) || isBoardLoading) return;
+                    await RefreshGenerationAsync();
+                });
+            }
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
     }
 
     private async Task ApplyGenerationAsync(GenerationResponse generation, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
+        if (generationResult is { } current && current.GenerationId == generation.GenerationId && current.Revision > generation.Revision) return;
         workspaceError = null;
-        isGenerating = generation.Status is GenerationStatus.Pending or GenerationStatus.Processing;
+        generationResult = generation;
+        scaffoldTraces = generation.ScaffoldTraces is { Count: > 0 } boardTraces
+            ? boardTraces
+            : project?.ScaffoldTraces;
+        isGenerating = generation.Status is GenerationStatus.Pending or GenerationStatus.Processing ||
+            generation.Panels.Any(p => p.Versions?.Any(v =>
+                v.Status is PanelGenerationStatus.Pending or PanelGenerationStatus.Processing) == true);
         generatedPanelCount = generation.CompletedPanelCount;
         progressMessage = generation.Status == GenerationStatus.Pending ? "En attente d'un atelier de génération disponible…" : $"{generatedPanelCount} / {generation.PanelCount} cases illustrées";
         var boardIndex = projectBoards.FindIndex(b => b.GenerationId == generation.GenerationId);
-        if (boardIndex >= 0) projectBoards[boardIndex] = projectBoards[boardIndex] with { Status = generation.Status };
+        if (boardIndex >= 0) projectBoards[boardIndex] = projectBoards[boardIndex] with
+        {
+            Status = generation.Status, PanelCount = generation.PanelCount,
+            CompletedPanelCount = generation.CompletedPanelCount, FailedPanelCount = ResultFailedPanelCount,
+            Completeness = ResultCompleteness
+        };
         foreach (var status in generation.Panels)
         {
-            var panel = panels[status.Number - 1];
+            var panel = PanelForGenerationNumber(status.Number);
+            panel.GenerationPanelNumber = status.Number;
             panel.Status = status.Status switch { PanelGenerationStatus.Processing => PanelUiStatus.Generating, PanelGenerationStatus.Completed => PanelUiStatus.Ready, PanelGenerationStatus.Failed => PanelUiStatus.Error, _ => PanelUiStatus.Pending };
             panel.EffectivePrompt = status.EffectivePrompt;
-            panel.Error = status.Error;
-            if (panel.ImageDataUrl is null && status.ImageUri is not null)
-                panel.ImageDataUrl = await GenerationClient.DownloadDataUrlAsync(status.ImageUri, token);
+            panel.Issue = status.Issue;
+            panel.Error = PanelErrorLabel(status);
+            panel.Traces = status.Traces;
         }
-        if (generation.Status == GenerationStatus.Completed && generation.BoardUri is not null && boardDataUrl is null)
-            boardDataUrl = await GenerationClient.DownloadDataUrlAsync(generation.BoardUri, token);
+        StateHasChanged();
+        foreach (var status in generation.Panels)
+        {
+            var panel = PanelForGenerationNumber(status.Number);
+            if (status.ImageUri is not null && (panel.ImageDataUrl is null || panel.LoadedImageUri != status.ImageUri))
+            {
+                var data = await DownloadArtifactAsync(status.ImageUri, token);
+                token.ThrowIfCancellationRequested();
+                if (!ReferenceEquals(generationResult, generation)) return;
+                if (data is not null) { panel.ImageDataUrl = data; panel.LoadedImageUri = status.ImageUri; }
+                StateHasChanged();
+            }
+        }
+        if (generation.BoardUri is not null && (boardDataUrl is null || loadedBoardUri != generation.BoardUri))
+        {
+            var data = await DownloadArtifactAsync(generation.BoardUri, token);
+            token.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(generationResult, generation)) return;
+            if (data is not null) { boardDataUrl = data; loadedBoardUri = generation.BoardUri; }
+        }
         if (generation.Status is GenerationStatus.Failed or GenerationStatus.Canceled)
             workspaceError = generation.Error ?? (generation.Status == GenerationStatus.Failed ? "La planche n'a pas pu être générée. Vous pouvez créer une nouvelle version." : "La génération a été annulée.");
     }
 
+    private async Task<string?> DownloadArtifactAsync(Uri uri, CancellationToken token)
+    {
+        try { return await GenerationClient.DownloadDataUrlAsync(uri, token); }
+        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException)
+        {
+            workspaceError = "Une image n'a pas pu être téléchargée. L'actualisation réessaiera sans modifier le diagnostic sauvegardé.";
+            return null;
+        }
+    }
+
+    private Task HandlePanelStartedAsync(PanelNotification notification) =>
+        TryGetNotifiedPanel(notification, out _) ? RefreshGenerationAsync() : Task.CompletedTask;
+
     private bool TryGetNotifiedPanel(PanelNotification n, out ComicPanelDraft panel)
     {
         if (Guid.TryParse(n.BoardId, out var id) && id == activeGenerationId && n.PanelNumber > 0 && n.PanelNumber <= panels.Count)
-        { panel = panels[n.PanelNumber - 1]; return true; }
+        { panel = PanelForGenerationNumber(n.PanelNumber); return true; }
         panel = null!;
         return false;
     }
@@ -355,11 +464,15 @@ public partial class Home : IAsyncDisposable
     private async Task ChangeTemplateAsync(ChangeEventArgs args)
     {
         if (!Enum.TryParse<BoardTemplate>(args.Value?.ToString(), out var template) || template == selectedTemplate) return;
-        if (panels.Any(p => !string.IsNullOrWhiteSpace(p.Prompt)) && !await ConfirmAsync("Changer de mise en page réinitialise les descriptions des cases. Continuer ?")) return;
+        if (panels.Any(p => !string.IsNullOrWhiteSpace(p.Prompt)) && !await ConfirmAsync("Changer de mise en page réinitialise les descriptions et consignes révisées des cases. Continuer ?")) return;
+        ResetPanelVersionState();
         selectedTemplate = template;
         panels.Clear();
         panels.AddRange(Enumerable.Range(0, BoardTemplateDefinitions.Get(template).Slots.Count).Select(_ => new ComicPanelDraft()));
+        scaffoldTraces = null;
+        scaffoldId = null;
         activeGenerationId = null;
+        generationResult = null;
         boardDataUrl = null;
         selectedPanel = generatedPanelCount = 0;
     }
@@ -389,6 +502,8 @@ public partial class Home : IAsyncDisposable
         viewerOpening = false;
     }
     private void SelectPanel(int index) { selectedPanel = index; activeTab = StudioTab.Scenes; }
+    private ComicPanelDraft PanelForGenerationNumber(int number) =>
+        panels.FirstOrDefault(panel => panel.GenerationPanelNumber == number) ?? panels[number - 1];
     private void MovePanel(int offset)
     {
         var next = selectedPanel + offset;
@@ -509,19 +624,42 @@ public partial class Home : IAsyncDisposable
         NotificationService.Notify(new NotificationMessage { Severity = severity, Summary = summary, Detail = detail, Duration = 6000 });
     private static string StatusLabel(GenerationStatus status) => status switch
     {
-        GenerationStatus.Pending => "En attente", GenerationStatus.Processing => "En cours", GenerationStatus.Completed => "Prête à lire",
-        GenerationStatus.Failed => "À relancer", GenerationStatus.Canceled => "Annulée", _ => status.ToString()
+        GenerationStatus.Pending => "En attente dans la file", GenerationStatus.Processing => "Traitement en cours", GenerationStatus.Completed => "Traitement terminé",
+        GenerationStatus.Failed => "Échec technique du traitement", GenerationStatus.Canceled => "Annulée", _ => status.ToString()
+    };
+    private static string StatusLabel(GenerationSummaryResponse board) => board.Completeness switch
+    {
+        GenerationCompleteness.Partial => $"Résultat partiel · {board.CompletedPanelCount}/{board.PanelCount} illustrées · {board.FailedPanelCount} en échec",
+        GenerationCompleteness.Complete => "Résultat complet",
+        GenerationCompleteness.None when board.Status is GenerationStatus.Completed or GenerationStatus.Failed => "Aucune image utilisable",
+        _ => StatusLabel(board.Status)
     };
     private static string PanelStatusClass(PanelUiStatus status) => status switch
     { PanelUiStatus.Generating => "is-generating", PanelUiStatus.Ready => "is-ready", PanelUiStatus.Error => "has-error", _ => string.Empty };
-    private static string PanelStatusLabel(PanelUiStatus status) => status switch
-    { PanelUiStatus.Generating => "Illustration en cours…", PanelUiStatus.Ready => "Illustrée", PanelUiStatus.Error => "Image indisponible", _ => "Votre scène, bientôt illustrée" };
+    private static string PanelStatusLabel(ComicPanelDraft panel) => panel.Status switch
+    {
+        PanelUiStatus.Ready => "Illustrée",
+        _ when panel.Issue == PanelGenerationIssue.ProviderThrottled => "Limite du fournisseur atteinte",
+        PanelUiStatus.Error when panel.Issue == PanelGenerationIssue.ContentSafetyRejected => "Refus de sécurité du contenu",
+        PanelUiStatus.Error => "Échec technique de l'image",
+        PanelUiStatus.Generating => "Illustration en cours…",
+        _ => "En attente de traitement"
+    };
+    private static string? PanelErrorLabel(PanelGenerationResponse panel) => panel.Issue switch
+    {
+        PanelGenerationIssue.ContentSafetyRejected => "Image refusée par la sécurité du contenu. Revoyez la scène et les références avant de créer une nouvelle version.",
+        PanelGenerationIssue.ProviderThrottled when panel.Status == PanelGenerationStatus.Processing => "Le fournisseur limite les requêtes. Attente avant une nouvelle tentative automatique.",
+        PanelGenerationIssue.ProviderThrottled => "Le fournisseur est occupé. Créez une nouvelle version plus tard.",
+        _ when panel.Status == PanelGenerationStatus.Failed => "Échec technique de cette image. Vous pouvez générer une nouvelle version.",
+        _ => null
+    };
     private enum StudioTab { Scenes, Characters, Preview }
     private sealed record PanelNotification(string BoardId, int PanelNumber);
     public async ValueTask DisposeAsync()
     {
         lifetime.Cancel();
         boardCancellation?.Cancel();
+        await statusRefreshTask;
         boardCancellation?.Dispose();
         if (notificationConnection is not null) await notificationConnection.DisposeAsync();
         lifetime.Dispose();

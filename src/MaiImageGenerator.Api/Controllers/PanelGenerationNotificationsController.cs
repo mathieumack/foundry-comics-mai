@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Dapr.Client;
 using MaiImageGenerator.Shared.Messages;
 using MaiImageGenerator.Shared.Telemetry;
@@ -25,11 +24,11 @@ public sealed class PanelGenerationNotificationsController(
 
         await SendToUserAsync(
             notification.OwnerId,
+            nameof(PanelGenerationStarted),
+            new { notification.OwnerId, notification.BoardId, notification.PanelNumber },
             notification.BoardId,
             notification.PanelNumber,
             notification.TraceParent,
-            nameof(PanelGenerationStarted),
-            notification,
             cancellationToken);
         return Ok();
     }
@@ -46,11 +45,11 @@ public sealed class PanelGenerationNotificationsController(
 
         await SendToUserAsync(
             notification.OwnerId,
+            nameof(PanelGenerationCompleted),
+            new { notification.OwnerId, notification.BoardId, notification.PanelNumber },
             notification.BoardId,
             notification.PanelNumber,
             notification.TraceParent,
-            nameof(PanelGenerationCompleted),
-            notification,
             cancellationToken);
         return Ok();
     }
@@ -62,67 +61,28 @@ public sealed class PanelGenerationNotificationsController(
 
     private async Task SendToUserAsync(
         string ownerId,
+        string target,
+        object notification,
         string boardId,
         int panelNumber,
         string? traceParent,
-        string target,
-        object notification,
         CancellationToken cancellationToken)
     {
-        using var activity = OperationTelemetry.StartConsumerActivity("Deliver panel notification", traceParent);
-        var generationId = Guid.Parse(boardId).ToString("D");
-        using var scope = logger.BeginScope(
-            "OperationId:{OperationId} GenerationId:{GenerationId} PanelNumber:{PanelNumber}",
-            generationId,
-            generationId,
-            panelNumber);
-        var stopwatch = Stopwatch.StartNew();
-        logger.LogInformation(
-            "Async dependency {DependencyType} started at stage {GenerationStage} for notification {NotificationType}.",
-            "DaprSignalR",
-            "NotificationDelivery",
-            target);
+        using var activity = OperationTelemetry.StartConsumerActivity(target, traceParent);
+        using var scope = logger.BeginScope("GenerationId:{GenerationId} PanelNumber:{PanelNumber}",
+            OperationTelemetry.Id(boardId), panelNumber);
         var message = new
         {
             Target = target,
             Arguments = new[] { notification }
         };
 
-        try
-        {
-            await daprClient.InvokeBindingAsync(
-                SignalRBindingName,
-                "create",
-                message,
-                new Dictionary<string, string> { ["user"] = ownerId },
-                cancellationToken);
-            logger.LogInformation(
-                "Async dependency {DependencyType} completed with outcome {Outcome} for notification {NotificationType} in {ElapsedMs} ms.",
-                "DaprSignalR",
-                "Succeeded",
-                target,
-                stopwatch.ElapsedMilliseconds);
-        }
-        catch (OperationCanceledException exception)
-        {
-            logger.LogWarning(
-                exception,
-                "Async dependency {DependencyType} ended with outcome {Outcome} at stage {GenerationStage} after {ElapsedMs} ms.",
-                "DaprSignalR",
-                cancellationToken.IsCancellationRequested ? "Canceled" : "TimedOut",
-                "NotificationDelivery",
-                stopwatch.ElapsedMilliseconds);
-            throw;
-        }
-        catch (Exception exception)
-        {
-            logger.LogError(
-                exception,
-                "Async dependency {DependencyType} failed at stage {GenerationStage} after {ElapsedMs} ms.",
-                "DaprSignalR",
-                "NotificationDelivery",
-                stopwatch.ElapsedMilliseconds);
-            throw;
-        }
+        await OperationTelemetry.TrackAsync(logger, target, "DeliverSignalR", "Notification",
+            () => daprClient.InvokeBindingAsync(
+            SignalRBindingName,
+            "create",
+            message,
+            new Dictionary<string, string> { ["user"] = ownerId },
+            cancellationToken), cancellationToken);
     }
 }

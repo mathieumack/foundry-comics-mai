@@ -46,6 +46,28 @@ public sealed class GenerationApiClient(HttpClient httpClient)
             ?? throw new GenerationApiException("The API returned no project.");
     }
 
+    public async Task DeleteProjectAsync(Guid projectId, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.DeleteAsync($"api/projects/{projectId:D}", cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
+    }
+
+    public async Task<HttpResponseMessage> ExportEpubAsync(Guid projectId, CancellationToken cancellationToken)
+    {
+        var response = await httpClient.GetAsync(
+            $"api/projects/{projectId:D}/export/epub", HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        try
+        {
+            await EnsureSuccessAsync(response, cancellationToken);
+            return response;
+        }
+        catch
+        {
+            response.Dispose();
+            throw;
+        }
+    }
+
     public async Task<BookPlanResponse> GetBookPlanAsync(Guid projectId, CancellationToken cancellationToken)
     {
         using var response = await httpClient.GetAsync($"api/projects/{projectId:D}/book/plan", cancellationToken);
@@ -141,6 +163,13 @@ public sealed class GenerationApiClient(HttpClient httpClient)
             $"api/projects/{projectId:D}/book/chapters/{Uri.EscapeDataString(chapterId)}/image/generate",
             cancellationToken);
 
+    public Task<BookPlanResponse> GenerateRemainingChapterImagesAsync(
+        Guid projectId,
+        CancellationToken cancellationToken) =>
+        GenerateBookPartAsync(
+            $"api/projects/{projectId:D}/book/images/generate",
+            cancellationToken);
+
     public async Task<IReadOnlyList<GenerationSummaryResponse>> ListBoardsAsync(
         Guid projectId,
         CancellationToken cancellationToken)
@@ -208,6 +237,36 @@ public sealed class GenerationApiClient(HttpClient httpClient)
             ?? throw new GenerationApiException("The API returned no generation status.");
     }
 
+    public async Task<GenerationResponse> CreatePanelAttemptAsync(
+        Guid generationId, int panelNumber, CreatePanelAttemptRequest request, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsJsonAsync(
+            $"api/generations/{generationId:D}/panels/{panelNumber}/attempts", request, cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
+        return await response.Content.ReadFromJsonAsync<GenerationResponse>(cancellationToken)
+            ?? throw new GenerationApiException("The API returned no generation status.");
+    }
+
+    public async Task<GenerationResponse> SelectPanelVersionAsync(
+        Guid generationId, int panelNumber, SelectPanelVersionRequest request, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PutAsJsonAsync(
+            $"api/generations/{generationId:D}/panels/{panelNumber}/selection", request, cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
+        return await response.Content.ReadFromJsonAsync<GenerationResponse>(cancellationToken)
+            ?? throw new GenerationApiException("The API returned no generation status.");
+    }
+
+    public async Task<GenerationResponse> ResumePanelCommandAsync(
+        Guid generationId, Guid commandId, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsync(
+            $"api/generations/{generationId:D}/commands/{commandId:D}/resume", null, cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
+        return await response.Content.ReadFromJsonAsync<GenerationResponse>(cancellationToken)
+            ?? throw new GenerationApiException("The API returned no generation status.");
+    }
+
     public async Task<IReadOnlyList<GenerationSummaryResponse>> ListAsync(CancellationToken cancellationToken)
     {
         using var response = await httpClient.GetAsync("api/generations", cancellationToken);
@@ -236,7 +295,7 @@ public sealed class GenerationApiClient(HttpClient httpClient)
 
         var details = await response.Content.ReadAsStringAsync(cancellationToken);
         throw new GenerationApiException(
-            $"The API returned {(int)response.StatusCode} ({response.ReasonPhrase}). {details}");
+            $"The API returned {(int)response.StatusCode} ({response.ReasonPhrase}). {details}", response.StatusCode);
     }
 
     private async Task<BookPlanResponse> GenerateBookPartAsync(
@@ -250,4 +309,7 @@ public sealed class GenerationApiClient(HttpClient httpClient)
     }
 }
 
-public sealed class GenerationApiException(string message) : Exception(message);
+public sealed class GenerationApiException(string message, System.Net.HttpStatusCode? statusCode = null) : Exception(message)
+{
+    public System.Net.HttpStatusCode? StatusCode { get; } = statusCode;
+}

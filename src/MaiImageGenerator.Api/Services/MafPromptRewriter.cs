@@ -1,14 +1,16 @@
-using System.Diagnostics;
 using MaiImageGenerator.Api.Configuration;
+using MaiImageGenerator.Shared.Data.Entities;
+using MaiImageGenerator.Shared.Generation;
+using MaiImageGenerator.Shared.Telemetry;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.Options;
+using OpenAI;
+using OpenAI.Chat;
 using System.ClientModel;
 
 namespace MaiImageGenerator.Api.Services;
 
-public sealed class MafPromptRewriter(
-    AIAgent agent,
-    IOptions<FoundryOptions> options,
+public sealed class MafPromptRewriter(OpenAIClient client, IOptions<FoundryOptions> options,
     ILogger<MafPromptRewriter> logger) : IPromptRewriter
 {
     internal const string Instructions = """
@@ -20,76 +22,47 @@ public sealed class MafPromptRewriter(
     public async Task<string> RewriteAsync(
         string? context,
         string prompt,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        AiGenerationTrace? trace = null)
     {
-        var stopwatch = Stopwatch.StartNew();
-        var endpoint = new Uri(options.Value.Endpoint).GetLeftPart(UriPartial.Authority);
-        logger.LogInformation(
-            "AI operation {OperationName} started for provider {Provider} model {Model} at stage {GenerationStage} using endpoint {UpstreamEndpoint}.",
-            "RewritePrompt",
-            "AzureFoundry",
-            options.Value.PromptModel,
-            "PromptRewrite",
-            endpoint);
+        trace ??= new AiGenerationTrace();
+        using var capture = AiTraceCapture.Begin(trace, "prompt-rewrite", options.Value.PromptModel);
+        using var provider = logger.BeginScope("Provider:{Provider} Model:{Model}",
+            "AzureFoundry", OperationTelemetry.Token(options.Value.PromptModel));
+        var operation = new OperationTelemetry(logger, "RewriteApiPrompt", "PromptRewrite", "AI");
         try
         {
+            var agent = new FoundryChatTraceClient(client.GetChatClient(options.Value.PromptModel), trace)
+                .AsAIAgent(instructions: Instructions, name: "PromptRewriter");
             var response = await agent.RunAsync(
                 $"Global context:\n{context ?? "None"}\n\nPanel prompt:\n{prompt}",
                 cancellationToken: cancellationToken);
             var rewrittenPrompt = response.ToString().Trim();
-            var result = string.IsNullOrWhiteSpace(rewrittenPrompt)
-                ? throw new FoundryGenerationException("The prompt model returned no content.")
-                : rewrittenPrompt;
-            logger.LogInformation(
-                "AI operation {OperationName} completed with outcome {Outcome} for provider {Provider} model {Model} in {ElapsedMs} ms.",
-                "RewritePrompt",
-                "Succeeded",
-                "AzureFoundry",
-                options.Value.PromptModel,
-                stopwatch.ElapsedMilliseconds);
-            return result;
+            if (string.IsNullOrWhiteSpace(rewrittenPrompt))
+            {
+                throw new FoundryGenerationException("The prompt model returned no content.");
+            }
+
+            capture.Complete();
+            operation.Complete();
+            return rewrittenPrompt;
         }
         catch (OperationCanceledException exception)
         {
-            logger.LogWarning(
-                exception,
-                "AI operation {OperationName} ended with outcome {Outcome} for provider {Provider} model {Model} at stage {GenerationStage} after {ElapsedMs} ms.",
-                "RewritePrompt",
-                cancellationToken.IsCancellationRequested ? "Canceled" : "TimedOut",
-                "AzureFoundry",
-                options.Value.PromptModel,
-                "PromptRewrite",
-                stopwatch.ElapsedMilliseconds);
+            operation.Fail(exception, cancellationToken, requestId: trace.RequestId);
+            capture.Cancel();
             throw;
         }
         catch (ClientResultException exception)
         {
-            var safeException = new FoundryGenerationException(
-                $"Prompt rewriting failed with HTTP status {exception.Status}.");
-            logger.LogError(
-                safeException,
-                "AI operation {OperationName} failed for provider {Provider} model {Model} at stage {GenerationStage} using endpoint {UpstreamEndpoint} with status {UpstreamStatus} and code {SafeErrorCode} after {ElapsedMs} ms.",
-                "RewritePrompt",
-                "AzureFoundry",
-                options.Value.PromptModel,
-                "PromptRewrite",
-                endpoint,
-                exception.Status,
-                "ClientResult",
-                stopwatch.ElapsedMilliseconds);
-            throw safeException;
+            operation.Fail(exception, cancellationToken, status: exception.Status, requestId: trace.RequestId);
+            throw new FoundryGenerationException(
+                $"Prompt rewriting failed with HTTP status {exception.Status}.",
+                exception);
         }
         catch (Exception exception)
         {
-            logger.LogError(
-                exception,
-                "AI operation {OperationName} failed for provider {Provider} model {Model} at stage {GenerationStage} with code {SafeErrorCode} after {ElapsedMs} ms.",
-                "RewritePrompt",
-                "AzureFoundry",
-                options.Value.PromptModel,
-                "PromptRewrite",
-                exception.GetType().Name,
-                stopwatch.ElapsedMilliseconds);
+            operation.Fail(exception, cancellationToken, requestId: trace.RequestId);
             throw;
         }
     }

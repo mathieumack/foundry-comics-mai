@@ -1,21 +1,24 @@
-using System.Diagnostics;
 using Azure.Storage.Blobs;
-using Azure.Storage.Queues;
+using Azure.Messaging.ServiceBus;
 using MaiImageGenerator.Api.Contracts;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Messages;
 using MaiImageGenerator.Shared.Telemetry;
+using MaiImageGenerator.Shared.Services;
 using Microsoft.EntityFrameworkCore;
 
 namespace MaiImageGenerator.Api.Services;
 
-public sealed class GenerationService(
+public sealed partial class GenerationService(
     MaiImageGeneratorDbContext dbContext,
     ReferenceService referenceService,
     BlobServiceClient blobServiceClient,
-    QueueClient jobsQueue,
-    ILogger<GenerationService> logger)
+    ServiceBusSender jobsQueue,
+    ScaffoldTraceStore scaffoldTraceStore,
+    GenerationSnapshotStore snapshotStore,
+    ILogger<GenerationService> logger,
+    Microsoft.Extensions.Options.IOptions<GenerationBudgetOptions>? budgetOptions = null)
 {
     private readonly BlobContainerClient _container = blobServiceClient.GetBlobContainerClient("generations");
 
@@ -33,13 +36,16 @@ public sealed class GenerationService(
             throw new ArgumentException(string.Join(" ", validationErrors.SelectMany(item => item.Value)));
         }
 
+        var scaffoldTraces = await scaffoldTraceStore.ReadAsync(ownerId, request.ScaffoldId, cancellationToken);
         var now = DateTimeOffset.UtcNow;
         var document = new GenerationDocument
         {
             Id = Guid.NewGuid().ToString("D"),
             OwnerId = ownerId,
             ProjectId = project.Id,
-            SchemaVersion = 2,
+            SchemaVersion = 4,
+            ScaffoldId = request.ScaffoldId,
+            ScaffoldTraces = scaffoldTraces,
             Title = request.Title.Trim(),
             Description = request.Description?.Trim(),
             Context = project.Context,
@@ -57,48 +63,8 @@ public sealed class GenerationService(
             }).ToList()
         };
 
-        using var scope = logger.BeginScope(
-            "OperationId:{OperationId} GenerationId:{GenerationId} ProjectId:{ProjectId}",
-            document.Id,
-            document.Id,
-            project.Id);
-        var stopwatch = Stopwatch.StartNew();
-        logger.LogInformation(
-            "Async operation {OperationName} started at stage {GenerationStage}.",
-            "CreateBoard",
-            "DatabasePersist");
-        try
-        {
-            dbContext.Generations.Add(document);
-            await dbContext.SaveChangesAsync(cancellationToken);
-            await QueueAsync(document, project, cancellationToken);
-            logger.LogInformation(
-                "Async operation {OperationName} completed with outcome {Outcome} in {ElapsedMs} ms.",
-                "CreateBoard",
-                "Succeeded",
-                stopwatch.ElapsedMilliseconds);
-            return ToResponse(document, project);
-        }
-        catch (OperationCanceledException exception)
-        {
-            logger.LogWarning(
-                exception,
-                "Async operation {OperationName} canceled at stage {GenerationStage} after {ElapsedMs} ms.",
-                "CreateBoard",
-                "DatabaseOrQueue",
-                stopwatch.ElapsedMilliseconds);
-            throw;
-        }
-        catch (Exception exception)
-        {
-            logger.LogError(
-                exception,
-                "Async operation {OperationName} failed at stage {GenerationStage} after {ElapsedMs} ms.",
-                "CreateBoard",
-                "DatabaseOrQueue",
-                stopwatch.ElapsedMilliseconds);
-            throw;
-        }
+        await SubmitAsync(document, project, cancellationToken);
+        return ToResponse(document, project);
     }
 
     public async Task<GenerationResponse> GenerateAsync(
@@ -113,6 +79,7 @@ public sealed class GenerationService(
         }
 
         var references = await LoadReferencesAsync(ownerId, request, cancellationToken);
+        var scaffoldTraces = await scaffoldTraceStore.ReadAsync(ownerId, request.ScaffoldId, cancellationToken);
         var now = DateTimeOffset.UtcNow;
         var project = new ProjectDocument
         {
@@ -138,7 +105,9 @@ public sealed class GenerationService(
             Id = Guid.NewGuid().ToString("D"),
             OwnerId = ownerId,
             ProjectId = project.Id,
-            SchemaVersion = 2,
+            SchemaVersion = 4,
+            ScaffoldId = request.ScaffoldId,
+            ScaffoldTraces = scaffoldTraces,
             Title = request.Title.Trim(),
             Description = request.Description?.Trim(),
             Context = request.Context?.Trim(),
@@ -156,49 +125,10 @@ public sealed class GenerationService(
             }).ToList()
         };
 
-        using var scope = logger.BeginScope(
-            "OperationId:{OperationId} GenerationId:{GenerationId} ProjectId:{ProjectId}",
-            document.Id,
-            document.Id,
-            project.Id);
-        var stopwatch = Stopwatch.StartNew();
-        logger.LogInformation(
-            "Async operation {OperationName} started at stage {GenerationStage}.",
-            "CreateLegacyGeneration",
-            "DatabasePersist");
-        try
-        {
-            dbContext.Projects.Add(project);
-            dbContext.Generations.Add(document);
-            await dbContext.SaveChangesAsync(cancellationToken);
-            await QueueAsync(document, project, cancellationToken);
-            logger.LogInformation(
-                "Async operation {OperationName} completed with outcome {Outcome} in {ElapsedMs} ms.",
-                "CreateLegacyGeneration",
-                "Succeeded",
-                stopwatch.ElapsedMilliseconds);
-            return ToResponse(document, project);
-        }
-        catch (OperationCanceledException exception)
-        {
-            logger.LogWarning(
-                exception,
-                "Async operation {OperationName} canceled at stage {GenerationStage} after {ElapsedMs} ms.",
-                "CreateLegacyGeneration",
-                "DatabaseOrQueue",
-                stopwatch.ElapsedMilliseconds);
-            throw;
-        }
-        catch (Exception exception)
-        {
-            logger.LogError(
-                exception,
-                "Async operation {OperationName} failed at stage {GenerationStage} after {ElapsedMs} ms.",
-                "CreateLegacyGeneration",
-                "DatabaseOrQueue",
-                stopwatch.ElapsedMilliseconds);
-            throw;
-        }
+        dbContext.Projects.Add(project);
+        await SubmitAsync(document, project, cancellationToken);
+
+        return ToResponse(document, project);
     }
 
     public async Task<GenerationResponse?> GetAsync(
@@ -213,6 +143,11 @@ public sealed class GenerationService(
         if (document is null)
         {
             return null;
+        }
+
+        if (document.InputSnapshot is not null)
+        {
+            return ToResponse(document, new ProjectDocument());
         }
 
         var project = await dbContext.Projects
@@ -261,116 +196,199 @@ public sealed class GenerationService(
         var blobName = panelNumber is null
             ? document?.BoardBlobName
             : document?.Panels.SingleOrDefault(panel => panel.Number == panelNumber)?.ImageBlobName;
+        if (blobName is not null && !blobName.StartsWith(
+                ArtifactPathBuilder.GetGenerationBlobName(ownerId, generationId, string.Empty), StringComparison.Ordinal))
+            throw new InvalidDataException("The generation has an invalid artifact path.");
         return blobName is null
             ? null
             : (await _container.GetBlobClient(blobName).OpenReadAsync(cancellationToken: cancellationToken), "image/png");
     }
 
-    private async Task<IReadOnlyDictionary<string, GenerationDocumentReference>> LoadReferencesAsync(
+    public async Task<(Stream Content, string ContentType)?> OpenReferenceAsync(
+        string ownerId,
+        Guid generationId,
+        string referenceId,
+        CancellationToken cancellationToken)
+    {
+        var id = generationId.ToString("D");
+        var document = await dbContext.Generations
+            .WithPartitionKey(ownerId)
+            .SingleOrDefaultAsync(item => item.Id == id && item.OwnerId == ownerId, cancellationToken);
+        var reference = document?.InputSnapshot?.Characters.SelectMany(character => character.References)
+            .FirstOrDefault(item => item.Id == referenceId);
+        return reference is null ? null :
+            (await snapshotStore.OpenReferenceAsync(ownerId, generationId, reference, cancellationToken), reference.ContentType);
+    }
+
+    private async Task<IReadOnlyDictionary<string, ReferenceDocument>> LoadReferencesAsync(
         string ownerId,
         CreateGenerationRequest request,
         CancellationToken cancellationToken)
     {
-        var references = new Dictionary<string, GenerationDocumentReference>(StringComparer.Ordinal);
+        var references = new Dictionary<string, ReferenceDocument>(StringComparer.Ordinal);
         foreach (var referenceId in request.Characters.SelectMany(character => character.ReferenceIds).Distinct())
         {
             var reference = await referenceService.GetAsync(ownerId, referenceId, cancellationToken)
                 ?? throw new ArgumentException($"Reference '{referenceId}' was not found.");
-            references[referenceId] = new(reference.FileName);
+            references[referenceId] = reference;
         }
 
         return references;
     }
 
-    private async Task QueueAsync(
+    private async Task SubmitAsync(
         GenerationDocument document,
         ProjectDocument project,
         CancellationToken cancellationToken)
     {
-        var stopwatch = Stopwatch.StartNew();
-        logger.LogInformation(
-            "Async dependency {DependencyType} started at stage {GenerationStage}.",
-            "Queue",
-            "EnqueueBoard");
+        if (project.OwnerId != document.OwnerId)
+        {
+            throw new ArgumentException("The generation does not belong to this owner.");
+        }
+        using var operationScope = logger.BeginScope("OperationId:{OperationId} GenerationId:{GenerationId} ProjectId:{ProjectId}",
+            OperationTelemetry.Id(document.Id), OperationTelemetry.Id(document.Id), OperationTelemetry.Id(project.Id));
+        var submissionId = BoardSubmissionLease.Acquire(project, DateTimeOffset.UtcNow);
+        await OperationTelemetry.TrackAsync(logger, "SubmitBoard", "AcquireSubmissionLease", "Database",
+            () => dbContext.SaveChangesAsync(cancellationToken), cancellationToken);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(BoardSubmissionLease.SubmissionTimeout);
         try
         {
+            document.Budget = (budgetOptions?.Value ?? new GenerationBudgetOptions()).Create(DateTimeOffset.UtcNow);
+            dbContext.Generations.Add(document);
+            await OperationTelemetry.TrackAsync(logger, "SubmitBoard", "PersistPendingBoard", "Database",
+                () => dbContext.SaveChangesAsync(timeout.Token), cancellationToken);
+            var selectedIds = document.Panels.SelectMany(panel => panel.CharacterIds).ToHashSet(StringComparer.Ordinal);
+            var references = new Dictionary<string, ReferenceDocument>(StringComparer.Ordinal);
+            foreach (var referenceId in project.Characters.Where(character => selectedIds.Contains(character.Id))
+                         .SelectMany(character => character.References).Select(reference => reference.Id).Distinct())
+            {
+                references[referenceId] = await referenceService.GetAsync(document.OwnerId, referenceId, timeout.Token)
+                    ?? throw new ArgumentException("A selected reference was not found.");
+            }
+            document.InputSnapshot = await OperationTelemetry.TrackAsync(logger, "SubmitBoard", "RetainInputs", "Storage",
+                () => snapshotStore.CaptureAsync(document, project, references, timeout.Token), cancellationToken);
+            await OperationTelemetry.TrackAsync(logger, "SubmitBoard", "PersistRetainedInputs", "Database",
+                () => dbContext.SaveChangesAsync(timeout.Token), cancellationToken);
             var message = new BoardGenerationRequestMessage
             {
+                SchemaVersion = 3,
                 BoardId = document.Id,
                 OwnerId = document.OwnerId,
                 ProjectId = project.Id,
-                RewritePrompt = document.RewritePrompt,
+                RewritePrompt = document.InputSnapshot.RewritePrompt,
+                RunId = document.InputSnapshot.RunId,
                 TraceParent = OperationTelemetry.CurrentTraceParent
             };
-            await jobsQueue.SendMessageAsync(BinaryData.FromObjectAsJson(message).ToString(), cancellationToken);
-            logger.LogInformation(
-                "Async dependency {DependencyType} completed with outcome {Outcome} in {ElapsedMs} ms.",
-                "Queue",
-                "Succeeded",
-                stopwatch.ElapsedMilliseconds);
-        }
-        catch (OperationCanceledException exception)
-        {
-            logger.LogWarning(
-                exception,
-                "Async dependency {DependencyType} canceled at stage {GenerationStage} after {ElapsedMs} ms.",
-                "Queue",
-                "EnqueueBoard",
-                stopwatch.ElapsedMilliseconds);
-            document.Status = GenerationStatus.Failed;
-            document.Error = "The generation could not be queued.";
-            document.UpdatedAt = DateTimeOffset.UtcNow;
-            await dbContext.SaveChangesAsync(CancellationToken.None);
-            throw;
+            await OperationTelemetry.TrackAsync(logger, "SubmitBoard", "Enqueue", "Queue", () => jobsQueue.SendMessageAsync(
+                new ServiceBusMessage(BinaryData.FromObjectAsJson(message))
+                {
+                    MessageId = document.Id,
+                    ContentType = "application/json"
+                },
+                timeout.Token), cancellationToken);
         }
         catch (Exception exception)
         {
-            logger.LogError(
-                exception,
-                "Async dependency {DependencyType} failed at stage {GenerationStage} after {ElapsedMs} ms.",
-                "Queue",
-                "EnqueueBoard",
-                stopwatch.ElapsedMilliseconds);
+            logger.LogWarning("Persisting board submission failure: {SafeErrorCode}.", exception.GetType().Name);
             document.Status = GenerationStatus.Failed;
-            document.Error = "The generation could not be queued.";
+            document.Error = document.InputSnapshot is null
+                ? "The generation inputs could not be retained."
+                : "The generation could not be queued.";
             document.UpdatedAt = DateTimeOffset.UtcNow;
-            await dbContext.SaveChangesAsync(CancellationToken.None);
+            await OperationTelemetry.TrackAsync(logger, "SubmitBoard", "PersistFailure", "Database",
+                () => dbContext.SaveChangesAsync(CancellationToken.None), CancellationToken.None);
             throw;
+        }
+        finally
+        {
+            BoardSubmissionLease.Release(project, submissionId);
+            try
+            {
+                await dbContext.SaveChangesAsync(CancellationToken.None);
+            }
+            catch (Exception exception)
+            {
+                // Never overwrite concurrent project edits to clear a lease; it will expire.
+                logger.LogWarning("Could not release the board submission lease; deletion remains protected until expiry ({SafeErrorCode}).",
+                    exception.GetType().Name);
+            }
         }
     }
 
-    private static GenerationResponse ToResponse(GenerationDocument document, ProjectDocument project) => new(
+    public static GenerationResponse ToResponse(GenerationDocument document, ProjectDocument project)
+    {
+        var result = GenerationResult.From(document);
+        var snapshot = document.InputSnapshot;
+        var characters = snapshot is null
+            ? project.Characters.Select(character => new CharacterGenerationResponse(
+                character.Id, character.Name, character.References.Select(reference =>
+                    new CharacterReferenceResponse(reference.Id, reference.FileName)).ToArray())).ToArray()
+            : snapshot.Characters.Select(character => new CharacterGenerationResponse(
+                character.Id, character.Name, character.References.Select(reference =>
+                    new CharacterReferenceResponse(reference.Id, reference.FileName,
+                        new Uri($"api/generations/{document.Id}/references/{reference.Id}/content", UriKind.Relative)))
+                    .ToArray())).ToArray();
+        return new(
         Guid.Parse(document.Id),
-        document.Title,
-        document.Description,
-        document.Context,
+        snapshot?.Title ?? document.Title,
+        snapshot is null ? document.Description : snapshot.Description,
+        snapshot is null ? document.Context : snapshot.Context,
         document.CreatedAt,
-        document.RewritePrompt,
-        document.Template,
-        project.Characters.Select(character => new CharacterGenerationResponse(
-            character.Id,
-            character.Name,
-            character.References.Select(reference => new CharacterReferenceResponse(
-                reference.Id,
-                reference.FileName)).ToArray())).ToArray(),
+        snapshot?.RewritePrompt ?? document.RewritePrompt,
+        snapshot?.Template ?? document.Template,
+        characters,
         document.Status,
-        document.Panels.Count,
-        document.Panels.Count(panel => panel.Status == PanelGenerationStatus.Completed),
+        result.PanelCount,
+        result.CompletedPanelCount,
         document.Panels.Select(panel => new PanelGenerationResponse(
             panel.Number,
-            panel.Prompt,
-            panel.CharacterIds
-                .Where(characterId => project.Characters.Any(character => character.Id == characterId))
+            panel.Versions.SingleOrDefault(version => version.Id == panel.SelectedVersionId)?.Prompt ??
+                snapshot?.Panels.Single(input => input.Number == panel.Number).Prompt ?? panel.Prompt,
+            (snapshot?.Panels.Single(input => input.Number == panel.Number).CharacterIds ?? panel.CharacterIds)
+                .Where(characterId => characters.Any(character => character.Id == characterId))
                 .ToArray(),
             panel.Status,
             panel.EffectivePrompt,
-            panel.ImageBlobName is null ? null : new Uri($"api/generations/{document.Id}/panels/{panel.Number}", UriKind.Relative),
-            panel.Error)).ToArray(),
-        document.BoardBlobName is null ? null : new Uri($"api/generations/{document.Id}/board", UriKind.Relative),
-        document.Error);
+            panel.ImageBlobName is null ? null : PanelImageUri(document, panel),
+            GenerationResult.GetPanelError(panel),
+            panel.Traces.ToArray(),
+            GenerationResult.GetIssue(panel),
+            panel.SelectedVersionId,
+            panel.Versions.Select(version => new PanelVersionResponse(
+                version.Id, version.Prompt, version.EffectivePrompt, version.Status,
+                version.ImageBlobName is null ? null : VersionImageUri(document, panel.Number, version.Id),
+                version.Issue, version.Traces.ToArray(), version.CreatedAt)).ToArray())).ToArray(),
+        document.BoardBlobName is null ? null : new Uri($"api/generations/{document.Id}/board?revision={document.ComposedRevision}", UriKind.Relative),
+        document.Error,
+        document.ScaffoldTraces.ToArray(),
+        result.FailedPanelCount,
+        result.Completeness,
+        snapshot is null ? null : new GenerationRunResponse(
+            snapshot.RunId, snapshot.Version, snapshot.AcceptedAt,
+            snapshot.PromptTemplateVersion, snapshot.LayoutVersion, snapshot.Settings,
+            document.Attempts.ToArray(),
+            snapshot.Characters.SelectMany(character => character.References)
+                .DistinctBy(reference => reference.Id)
+                .Select(reference => new GenerationReferenceVersionResponse(reference.Id, reference.ContentSha256))
+                .ToArray()),
+        document.Revision,
+        snapshot is not null,
+        document.PendingCommandId,
+        document.Budget);
+    }
 
-    private static GenerationSummaryResponse ToSummaryResponse(GenerationDocument document)
+    private static Uri PanelImageUri(GenerationDocument document, GenerationPanel panel) =>
+        panel.SelectedVersionId is null
+            ? new Uri($"api/generations/{document.Id}/panels/{panel.Number}", UriKind.Relative)
+            : VersionImageUri(document, panel.Number, panel.SelectedVersionId);
+
+    private static Uri VersionImageUri(GenerationDocument document, int panelNumber, string versionId) =>
+        new($"api/generations/{document.Id}/panels/{panelNumber}/versions/{versionId}/image", UriKind.Relative);
+
+    public static GenerationSummaryResponse ToSummaryResponse(GenerationDocument document)
     {
+        var result = GenerationResult.From(document);
         var thumbnailPanel = document.Panels
             .Where(panel => panel.ImageBlobName is not null)
             .OrderBy(panel => panel.Number)
@@ -382,8 +400,10 @@ public sealed class GenerationService(
             document.Status,
             thumbnailPanel is null
                 ? null
-                : new Uri($"api/generations/{document.Id}/panels/{thumbnailPanel.Number}", UriKind.Relative));
+                : new Uri($"api/generations/{document.Id}/panels/{thumbnailPanel.Number}", UriKind.Relative),
+            result.PanelCount,
+            result.CompletedPanelCount,
+            result.FailedPanelCount,
+            result.Completeness);
     }
-
-    private sealed record GenerationDocumentReference(string FileName);
 }

@@ -1,5 +1,6 @@
 using MaiImageGenerator.Api.Contracts;
 using MaiImageGenerator.Api.Services;
+using MaiImageGenerator.Shared.Services;
 using MDev.Dotnet.Azure.ContainerApps.Authentication.Extensions;
 using Microsoft.AspNetCore.Mvc;
 
@@ -12,7 +13,8 @@ public sealed class ProjectsController(
     ProjectService projectService,
     GenerationService generationService,
     ReferenceService referenceService,
-    BookService bookService) : ControllerBase
+    BookService bookService,
+    ProjectDeletionService projectDeletionService) : ControllerBase
 {
     [HttpPost]
     public async Task<ActionResult<ProjectResponse>> Create(
@@ -71,6 +73,37 @@ public sealed class ProjectsController(
         catch (ArgumentException exception)
         {
             return InvalidProject(exception);
+        }
+    }
+
+    [HttpDelete("{projectId:guid}")]
+    public async Task<IActionResult> Delete(Guid projectId, CancellationToken cancellationToken)
+    {
+        var ownerId = GetOwnerId();
+        if (ownerId is null)
+        {
+            return Unauthorized();
+        }
+
+        try
+        {
+            await projectDeletionService.DeleteAsync(ownerId, projectId, cancellationToken);
+            return NoContent();
+        }
+        catch (ProjectDeletionException)
+        {
+            return Problem(
+                statusCode: StatusCodes.Status503ServiceUnavailable,
+                title: "Project deletion incomplete",
+                detail: "Some project data could not be removed. Retry deletion to finish the cleanup.");
+        }
+        catch (ProjectDeletionConflictException)
+        {
+            return Conflict(new ProblemDetails
+            {
+                Title = "Project generation is still running",
+                Detail = "Wait for the active generation to finish, then retry deletion."
+            });
         }
     }
 
@@ -162,9 +195,16 @@ public sealed class ProjectsController(
             return result.Result;
         }
 
-        return await projectService.DeleteCharacterAsync(result.Project!, characterId, cancellationToken)
-            ? NoContent()
-            : NotFound();
+        try
+        {
+            return await projectService.DeleteCharacterAsync(result.Project!, characterId, cancellationToken)
+                ? NoContent()
+                : NotFound();
+        }
+        catch (ArgumentException exception)
+        {
+            return InvalidCharacter(exception);
+        }
     }
 
     [HttpPost("{projectId:guid}/characters/{characterId}/references")]
@@ -189,6 +229,7 @@ public sealed class ProjectsController(
 
         try
         {
+            BookImageGenerationLease.EnsureInactive(result.Project!);
             var reference = await referenceService.UploadAsync(result.OwnerId!, file, cancellationToken);
             await projectService.AddReferenceAsync(result.Project!, character, reference, cancellationToken);
             return Ok(new ReferenceUploadResponse(reference.Id, reference.FileName));
@@ -388,6 +429,34 @@ public sealed class ProjectsController(
             {
                 return InvalidBook(exception);
             }
+            catch (FoundryGenerationException exception)
+            {
+                return Problem(
+                    statusCode: StatusCodes.Status502BadGateway,
+                    title: "Chapter image generation failed",
+                    detail: exception.Message);
+            }
+        }
+
+        [HttpPost("{projectId:guid}/book/images/generate")]
+        public async Task<ActionResult<BookPlanResponse>> GenerateRemainingChapterImages(
+            Guid projectId,
+            CancellationToken cancellationToken)
+        {
+            var result = await GetProjectAsync(projectId, cancellationToken);
+            if (result.Result is not null)
+            {
+                return result.Result;
+            }
+
+            try
+            {
+                return Ok(await bookService.GenerateRemainingImagesAsync(result.Project!, cancellationToken));
+            }
+            catch (ArgumentException exception)
+            {
+                return InvalidBook(exception);
+            }
         }
 
         [HttpGet("{projectId:guid}/book/chapters/{chapterId}/image")]
@@ -428,6 +497,15 @@ public sealed class ProjectsController(
         }
 
         var project = await projectService.FindAsync(ownerId, projectId, cancellationToken);
+        if (project?.DeletionRequestedAt is not null)
+        {
+            return new(ownerId, null, Conflict(new ProblemDetails
+            {
+                Title = "Project deletion is pending",
+                Detail = "Retry deletion from history to finish the cleanup."
+            }));
+        }
+
         return project is null
             ? new(ownerId, null, NotFound())
             : new(ownerId, project, null);

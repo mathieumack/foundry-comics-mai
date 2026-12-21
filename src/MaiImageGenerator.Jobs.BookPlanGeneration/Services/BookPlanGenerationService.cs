@@ -1,9 +1,11 @@
-using System.Diagnostics;
 using System.Text.Json;
 using MaiImageGenerator.Api.Configuration;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Data.Entities;
+using MaiImageGenerator.Shared.Generation;
 using MaiImageGenerator.Shared.Messages;
+using MaiImageGenerator.Shared.Services;
+using MaiImageGenerator.Shared.Telemetry;
 using Microsoft.Agents.AI;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -17,9 +19,13 @@ namespace MaiImageGenerator.Jobs.BookPlanGeneration.Services;
 public sealed class BookPlanGenerationService
 {
     private const int MaximumChapterCount = 30;
-    private readonly AIAgent _agent;
+    private const string Instructions = """
+        You are a professional book editor and fiction writer. Follow the requested output format exactly,
+        preserve the supplied plot and character continuity, and do not add Markdown or commentary unless asked.
+        """;
+    private readonly ChatClient _client;
     private readonly MaiImageGeneratorDbContext _dbContext;
-    private readonly FoundryOptions _options;
+    private readonly string _model;
     private readonly ILogger<BookPlanGenerationService> _logger;
 
     public BookPlanGenerationService(
@@ -28,14 +34,9 @@ public sealed class BookPlanGenerationService
         MaiImageGeneratorDbContext dbContext,
         ILogger<BookPlanGenerationService> logger)
     {
-        _agent = client.GetChatClient(options.Value.PromptModel).AsAIAgent(
-            instructions: """
-                You are a professional book editor and fiction writer. Follow the requested output format exactly,
-                preserve the supplied plot and character continuity, and do not add Markdown or commentary unless asked.
-                """,
-            name: "BookPlanGenerationJob");
+        _client = client.GetChatClient(options.Value.PromptModel);
         _dbContext = dbContext;
-        _options = options.Value;
+        _model = options.Value.PromptModel;
         _logger = logger;
     }
 
@@ -43,24 +44,19 @@ public sealed class BookPlanGenerationService
         BookPlanGenerationRequestMessage request,
         CancellationToken cancellationToken)
     {
-        using var scope = _logger.BeginScope(
-            "OperationId:{OperationId} ProjectId:{ProjectId}",
-            request.RequestId,
-            request.ProjectId);
-        var stopwatch = Stopwatch.StartNew();
-        var generationStage = "Validation";
-        _logger.LogInformation(
-            "Async operation {OperationName} started at stage {GenerationStage}.",
-            "GenerateBookPlan",
-            generationStage);
         Validate(request);
-        generationStage = "DatabaseLoad";
-        var project = await _dbContext.Projects
+        var project = await OperationTelemetry.TrackAsync(_logger, "GenerateBookPlan", "LoadProject", "Database",
+            () => _dbContext.Projects
             .WithPartitionKey(request.OwnerId)
             .SingleOrDefaultAsync(
                 item => item.Id == request.ProjectId && item.OwnerId == request.OwnerId,
-                cancellationToken)
+                cancellationToken), cancellationToken)
             ?? throw new InvalidOperationException($"Project '{request.ProjectId}' was not found.");
+
+        if (project.DeletionRequestedAt is not null)
+        {
+            return;
+        }
 
         if (project.Type != ProjectType.Book)
         {
@@ -69,129 +65,78 @@ public sealed class BookPlanGenerationService
 
         var plan = project.BookPlan
             ?? throw new InvalidOperationException($"Project '{request.ProjectId}' has no queued book plan.");
+        if (BookImageGenerationLease.IsActive(project, DateTimeOffset.UtcNow))
+        {
+            throw new InvalidOperationException(
+                $"Project '{request.ProjectId}' has an active chapter image batch.");
+        }
+
         if (!string.Equals(plan.GenerationRequestId, request.RequestId, StringComparison.Ordinal) ||
             plan.Status == GenerationStatus.Completed)
         {
-            _logger.LogInformation(
-                "Async operation {OperationName} completed with outcome {Outcome} in {ElapsedMs} ms.",
-                "GenerateBookPlan",
-                "ObsoleteOrCompleted",
-                stopwatch.ElapsedMilliseconds);
             return;
         }
 
-        generationStage = "DatabasePersistProcessing";
         plan.Status = GenerationStatus.Processing;
         plan.Prompt = BuildPlanPrompt(project, request.ChapterCount);
         plan.Error = null;
+        project.SchemaVersion = 3;
+        var trace = new AiGenerationTrace
+        {
+            Operation = "book-plan", Model = _model, StartedAt = DateTimeOffset.UtcNow
+        };
+        plan.Traces.Add(trace);
         project.UpdatedAt = DateTimeOffset.UtcNow;
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        await OperationTelemetry.TrackAsync(_logger, "GenerateBookPlan", "PersistProcessing", "Database",
+            () => _dbContext.SaveChangesAsync(cancellationToken), cancellationToken);
 
+        using var provider = _logger.BeginScope("Provider:{Provider} Model:{Model}",
+            "AzureFoundry", OperationTelemetry.Token(_model));
+        var operation = new OperationTelemetry(_logger, "GenerateBookPlan", "WritePlan", "AI");
         try
         {
-            generationStage = "PromptModel";
-            _logger.LogInformation(
-                "AI operation {OperationName} started for provider {Provider} model {Model} at stage {GenerationStage} using endpoint {UpstreamEndpoint}.",
-                "GenerateBookPlan",
-                "AzureFoundry",
-                _options.PromptModel,
-                generationStage,
-                new Uri(_options.Endpoint).GetLeftPart(UriPartial.Authority));
-            var response = await _agent.RunAsync(plan.Prompt, cancellationToken: cancellationToken);
-            generationStage = "ResponseValidation";
-            var generatedChapters = ParsePlan(response.ToString(), request.ChapterCount);
-            for (var index = 0; index < Math.Min(generatedChapters.Count, plan.Chapters.Count); index++)
+            using (var capture = AiTraceCapture.Begin(trace, "book-plan", _model))
             {
-                PreserveChapterWork(generatedChapters[index], plan.Chapters[index]);
+                try
+                {
+                    var agent = new FoundryChatTraceClient(_client, trace).AsAIAgent(
+                        instructions: Instructions, name: "BookPlanGenerationJob");
+                    var response = await agent.RunAsync(plan.Prompt, cancellationToken: cancellationToken);
+                    var generatedChapters = ParsePlan(response.ToString(), request.ChapterCount);
+                    for (var index = 0; index < Math.Min(generatedChapters.Count, plan.Chapters.Count); index++)
+                    {
+                        PreserveChapterWork(generatedChapters[index], plan.Chapters[index]);
+                    }
+
+                    plan.Chapters = generatedChapters;
+                    capture.Complete();
+                    operation.Complete();
+                }
+                catch (Exception exception)
+                {
+                    if (exception is OperationCanceledException)
+                        capture.Cancel();
+                    operation.Fail(exception, cancellationToken, status: (exception as ClientResultException)?.Status,
+                        requestId: trace.RequestId);
+                    throw;
+                }
             }
 
-            plan.Chapters = generatedChapters;
             plan.Status = GenerationStatus.Completed;
             plan.Error = null;
             project.UpdatedAt = DateTimeOffset.UtcNow;
-            generationStage = "DatabasePersistCompleted";
-            await _dbContext.SaveChangesAsync(CancellationToken.None);
-            _logger.LogInformation(
-                "AI operation {OperationName} completed with outcome {Outcome} for provider {Provider} model {Model} in {ElapsedMs} ms.",
-                "GenerateBookPlan",
-                "Succeeded",
-                "AzureFoundry",
-                _options.PromptModel,
-                stopwatch.ElapsedMilliseconds);
+            await OperationTelemetry.TrackAsync(_logger, "GenerateBookPlan", "PersistResult", "Database",
+                () => _dbContext.SaveChangesAsync(CancellationToken.None), CancellationToken.None);
         }
-        catch (OperationCanceledException exception)
+        catch (Exception)
         {
             plan.Status = GenerationStatus.Failed;
             plan.Error = "The book plan could not be generated. Retry planning to try again.";
             project.UpdatedAt = DateTimeOffset.UtcNow;
-            await _dbContext.SaveChangesAsync(CancellationToken.None);
-            _logger.LogWarning(
-                exception,
-                "AI operation {OperationName} ended with outcome {Outcome} for provider {Provider} model {Model} at stage {GenerationStage} after {ElapsedMs} ms.",
-                "GenerateBookPlan",
-                cancellationToken.IsCancellationRequested ? "Canceled" : "TimedOut",
-                "AzureFoundry",
-                _options.PromptModel,
-                generationStage,
-                stopwatch.ElapsedMilliseconds);
+            await OperationTelemetry.TrackAsync(_logger, "GenerateBookPlan", "PersistFailure", "Database",
+                () => _dbContext.SaveChangesAsync(CancellationToken.None), CancellationToken.None);
             throw;
         }
-        catch (ClientResultException exception)
-        {
-            plan.Status = GenerationStatus.Failed;
-            plan.Error = "The book plan could not be generated. Retry planning to try again.";
-            project.UpdatedAt = DateTimeOffset.UtcNow;
-            await _dbContext.SaveChangesAsync(CancellationToken.None);
-            var safeException = new InvalidOperationException(
-                $"Book plan generation failed with HTTP status {exception.Status}.");
-            _logger.LogError(
-                safeException,
-                "AI operation {OperationName} failed for provider {Provider} model {Model} at stage {GenerationStage} using endpoint {UpstreamEndpoint} with status {UpstreamStatus}, request {ProviderRequestId}, and code {SafeErrorCode} after {ElapsedMs} ms.",
-                "GenerateBookPlan",
-                "AzureFoundry",
-                _options.PromptModel,
-                generationStage,
-                new Uri(_options.Endpoint).GetLeftPart(UriPartial.Authority),
-                exception.Status,
-                GetProviderRequestId(exception),
-                "ClientResult",
-                stopwatch.ElapsedMilliseconds);
-            throw safeException;
-        }
-        catch (Exception exception)
-        {
-            plan.Status = GenerationStatus.Failed;
-            plan.Error = "The book plan could not be generated. Retry planning to try again.";
-            project.UpdatedAt = DateTimeOffset.UtcNow;
-            await _dbContext.SaveChangesAsync(CancellationToken.None);
-            _logger.LogError(
-                exception,
-                "Async operation {OperationName} failed for provider {Provider} model {Model} at stage {GenerationStage} using endpoint {UpstreamEndpoint} with code {SafeErrorCode} after {ElapsedMs} ms.",
-                "GenerateBookPlan",
-                "AzureFoundry",
-                _options.PromptModel,
-                generationStage,
-                new Uri(_options.Endpoint).GetLeftPart(UriPartial.Authority),
-                exception.GetType().Name,
-                stopwatch.ElapsedMilliseconds);
-            throw;
-        }
-    }
-
-    private static string? GetProviderRequestId(ClientResultException exception)
-    {
-        var response = exception.GetRawResponse();
-        foreach (var headerName in new[] { "x-ms-request-id", "apim-request-id", "request-id" })
-        {
-            if (response?.Headers.TryGetValue(headerName, out var value) == true &&
-                value is { Length: > 0 and <= 128 } &&
-                value.All(character => char.IsLetterOrDigit(character) || character is '_' or '-' or '.'))
-            {
-                return value;
-            }
-        }
-
-        return null;
     }
 
     private static void Validate(BookPlanGenerationRequestMessage request)
@@ -285,6 +230,8 @@ public sealed class BookPlanGenerationService
         generated.ImageBlobName = saved.ImageBlobName;
         generated.ImageStatus = saved.ImageStatus;
         generated.ImageError = saved.ImageError;
+        generated.ProseTraces = saved.ProseTraces.Select(AiTraceCapture.Clone).ToList();
+        generated.ImageTraces = saved.ImageTraces.Select(AiTraceCapture.Clone).ToList();
     }
 
     private sealed record PlanResult(IReadOnlyList<PlanChapter>? Chapters);

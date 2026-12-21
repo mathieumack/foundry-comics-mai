@@ -1,5 +1,7 @@
 # Architecture
 
+Language: **English** | [Français](architecture.fr.md)
+
 This page describes the implemented educational application, not a production reference architecture. See the [functional guide](functional-guide.md) for user journeys and functional flows, and the [transparency FAQ](responsible-ai.md) for intended use, AI limitations, and licensing.
 
 ## Application components
@@ -24,11 +26,15 @@ The [editable Excalidraw source](images/solution-architecture.excalidraw) accomp
 
 ## Frontend workshop
 
-The authenticated root route and `/projects` show the creative workshop/library. `/new` is a three-step story wizard that creates a real owner-scoped project. Comic scaffolding is prepared before project creation and passed to the editor through a scoped, in-memory draft store; it is not a persisted board until generation is submitted. Book creation submits a durable plan job. A failed plan submission can be retried without creating another project.
+The authenticated root route and `/projects` show the creative workshop/library. Each comic or book can be permanently deleted there after explicit confirmation. `/new` is a three-step story wizard that creates a real owner-scoped project. Comic scaffolding is prepared before project creation and passed to the editor through a scoped, in-memory draft store; it is not a persisted board until generation is submitted. Book creation submits a durable plan job. A failed plan submission can be retried without creating another project.
 
 The comic workspace retains project and board routes, displays one selected scene beside a template-aware preview, and manages shared characters/references through project endpoints. Generated versions, per-panel SignalR progress, bounded status refresh retries, partial failures, effective prompt inspection, and PNG downloads remain available. `/boards/new` preserves free-form generation; legacy `/?generationId=...` links redirect there.
 
+Each panel-completion notification refreshes saved progress and explicitly triggers a Blazor render as soon as an individual image is downloaded. The scenes tab updates both the selected illustration and the layout thumbnails without waiting for other image downloads or final board composition; the selected scene remains unchanged.
+
 Books use a chapter navigator and active editor, explicit save, plan polling, browser-coordinated generate-missing, and independent prose/image states. Navigation guards warn about unsaved edits. Chapter writing and illustration require keeping the page open while API operations complete.
+
+Both project workspaces offer owner-authenticated EPUB downloads through `GET /api/projects/{projectId}/export/epub`. The API's `EpubExportService` reads an owner-partition-scoped project snapshot and, for comics, its owner-scoped boards. Private PNG reads additionally require the authenticated owner's artifact prefix. Books use saved chapter-number order and optional illustrations; comics use composed boards in ascending creation order with per-page PNG viewports. XML APIs encode all authored text, and generated package paths never use user-authored identifiers or titles. The API builds the ZIP in an automatically deleted temporary file, rewinds it only after successful packaging, and streams it with `Cache-Control: no-store`; cancellation or failure disposes partial output. No export artifact is persisted in Storage. The existing authenticated browser HTTP client obtains the response before a short-lived object URL triggers download; CORS exposes only the additional filename response header. See [EPUB export](functional-guide.md#export-as-an-epub-ebook) for content requirements and reader limitations.
 
 The shell uses CSS theme tokens and Radzen components. Light/dark mode defaults to browser preference; only the theme choice is stored locally. Library artwork identifies the format, not a generated cover. The [UX design](ux-design.md) and prototype record design rationale, not an additional deployment surface.
 
@@ -53,23 +59,33 @@ flowchart TB
     API --> PE
     BoardJob --> PE
     PlanJob --> PE
-    PE --> Storage[Storage - blobs and queues]
+    PE --> Storage[Storage - blobs]
+    PE --> ServiceBus[Service Bus Premium - queues]
     PE --> Cosmos[Cosmos DB]
     PE --> Foundry[Microsoft Foundry and MAI deployments]
     PE --> Search[AI Search - provisioned dependency]
     Dapr -->|Managed identity output binding| SignalR
+    API -->|Submit board and book-plan messages| ServiceBus
+    ServiceBus -->|generation-jobs - KEDA and PeekLock| BoardJob
+    ServiceBus -->|book-plan-jobs - KEDA and PeekLock| PlanJob
+    BoardJob -->|panel-generation-started and completed| ServiceBus
+    ServiceBus -->|Managed identity input bindings| Dapr
+    Dapr -->|Internal notification callbacks| API
+    Browser -.->|Status and image reads; active refresh every 5 s| API
     ACR[Container Registry] --> API
     ACR --> BoardJob
     ACR --> PlanJob
     API -. telemetry .-> Monitor[Application Insights and Log Analytics]
     BoardJob -. telemetry .-> Monitor
     PlanJob -. telemetry .-> Monitor
-    Workbook[Azure Monitor Workbook] -->|Queries logs, requests, and metrics| Monitor
+    Workbook[Comics operations workbook] -->|Queries logs and metrics| Monitor
 ```
 
 The browser runs Blazor and calls the API directly; Static Web Apps is not an API proxy. In the comic editor, the scenes tab displays the selected panel image at large size beside a compact, clickable layout preview. The final board tab displays only the assembled board. Both panel and board images open in a full-screen viewer. Static Web Apps is deployed in West Europe, independently of the primary region. The Container Apps environment has external API ingress and VNet integration for private backend access. Storage, Cosmos DB, AI Search, and Foundry use private endpoints. Container Registry is public in the reference deployment and also has a private endpoint.
 
 SignalR runs in Default mode: the API hosts the server-push-only hub while the service handles client connections. Negotiation binds the authenticated user's identifier to the connection. Static Web Apps, the authenticated API, and SignalR remain public entry points.
+
+The API supplies its shared Azure Identity credential explicitly to the SignalR SDK, so Container Apps managed-identity authentication uses the platform identity endpoint rather than VM IMDS. While a board is pending or processing, the editor also reloads persisted status every five seconds. This complements push delivery, recovers missed events, and retrieves the assembled board after the last panel completes.
 
 ## Generation sequence
 
@@ -79,44 +95,64 @@ sequenceDiagram
     participant Web as Blazor
     participant API
     participant DB as Cosmos DB
-    participant Queue as Board queue
+    participant Queue as Service Bus board queue
     participant Job as Board job
     participant MAI as Foundry MAI models
     participant Blob
-    participant Push as API Dapr and SignalR
+    participant Events as Service Bus panel event queues
+    participant Dapr as API Dapr sidecar and callbacks
+    participant SignalR as Azure SignalR
     opt Scaffold from a story
         User->>Web: Describe story
         Web->>API: Request scaffold with Entra token
         API->>MAI: Generate structured title, context and panels
-        MAI-->>API: Return scaffold
-        API-->>Web: Return editable draft
+        MAI-->>API: Return scaffold and available usage
+        API->>Blob: Save owner-scoped scaffold trace
+        API-->>Web: Return editable draft, trace and scaffold ID
     end
     Web->>API: Create project, characters and references
     API->>DB: Save owner-scoped metadata
     API->>Blob: Save uploaded references
     User->>Web: Review layout, prompts and selected characters
     Web->>API: Submit board within project
-    API->>DB: Persist Pending generation
-    API->>Queue: Enqueue schema-2 message
+    API->>DB: Persist Pending generation as cleanup anchor
+    API->>Blob: Retain private owner/run-scoped reference bytes
+    API->>DB: Persist versioned immutable input snapshot
+    API->>Queue: Enqueue schema-3 message with run ID
     API-->>Web: Return saved board, not generated output
     Queue->>Job: Deliver work
-    Job->>DB: Resolve project and mark Processing
-    loop Each panel
+    Job->>DB: Check owner/project lifecycle; persist execution attempt
+    loop Prepare panel prompts and references
         opt Rewrite enabled
             Job->>MAI: Rewrite scene prompt
         end
-        Job->>Blob: Read selected character references
-        Job->>Push: Enqueue panel-started notification
+        Job->>Blob: Read and verify retained snapshot references
+    end
+    Note over Web,API: Also refresh status every 5 s while Pending or Processing
+    par Each prepared image within the configured concurrency limit
+        Job->>Events: Enqueue panel-started notification
         Job->>MAI: Generate text-only or reference-guided image
+        opt Transient failure and retries remain
+            MAI-->>Job: Failure and optional Retry-After
+            Note over Job,MAI: Honor provider delay, HTTP 429 without one waits at least 60 s
+            Job->>MAI: Retry image request
+        end
         alt Image available
             Job->>Blob: Save panel PNG
             Job->>DB: Save Completed panel and path
-        else Content safety rejection
+        else Permanent rejection or exhausted image retries
             Job->>DB: Save Failed panel and error
         end
-        Job->>Push: Enqueue panel-completed notification
-        Push-->>Web: Notify owning user
+        Job->>Events: Enqueue panel-completed notification
+        Events->>Dapr: Deliver event through Service Bus input binding
+        Dapr->>SignalR: Output binding with ownerId as user
+        SignalR-->>Web: Notify owning user
         Web->>API: Refresh saved state and available artifacts
+        API-->>Web: Status and available private image streams
+        Web->>Web: Render each downloaded scene and thumbnail
+    end
+    loop Every 5 seconds while final composition is still Processing
+        Web->>API: Refresh authoritative status even if events were missed
     end
     Job->>Blob: Save composed board with placeholders if needed
     Job->>DB: Mark board Completed
@@ -124,21 +160,109 @@ sequenceDiagram
     API-->>Web: Owner-authorized status and image streams
 ```
 
-The worker requests regular panels at 1024 x 1024 and full-width slots at 1365 x 768, within MAI's 1,048,576-pixel limit. Composition crops without distortion to the selected board slots. A content-safety rejection leaves a failed panel and a placeholder but does not prevent later panels or board completion. Technical failures mark the generation failed and use queue redelivery instead.
+The worker requests regular panels at 1024 x 1024 and full-width slots at 1365 x 768, within MAI's 1,048,576-pixel limit. It prepares prompts and references before running independent image requests with bounded concurrency, serializes Cosmos checkpoints as each panel reaches a terminal state, and composes only after all panel workers settle. Composition crops without distortion to the selected board slots. A failed panel leaves a placeholder without canceling unrelated panels or board completion.
 
 ### Image invocation paths
 
-- **Comic panels:** the board job optionally rewrites context and scene text with an Agent Framework chat agent. It resolves current project characters and combines their reference images into a sheet. Text-only generation calls `/mai/v1/images/generations` with integer `width` and `height`; reference-guided generation uses the image-edit SDK operation against `/mai/v1` with multipart `size`. Image requests use the Cognitive Services token scope.
-- **Chapter illustrations:** `BookService` uses the saved image prompt or constructs one from context, title, summary, and continuity. It passes no reference sheet to the API's `FoundryImageGenerator`, whose image SDK client uses `/openai/v1/` and requests 1024 x 1024. This is distinct from the board client; do not assume a single image endpoint or request shape.
+- **Comic panels:** the board job optionally rewrites frozen context and scene text with an Agent Framework chat agent. Snapshot-backed runs resolve selected characters and retained reference bytes from their accepted snapshot, not current project metadata, then combine references into a sheet. Legacy runs retain the historical live-reference path. Text-only generation calls `/mai/v1/images/generations` with integer `width` and `height`; reference-guided generation uses the image-edit SDK operation against `/mai/v1` with multipart `size`. Image requests use the Cognitive Services token scope.
+- **Chapter illustrations:** `BookService` uses the saved image prompt or constructs one from context, title, summary, and continuity. It passes no reference sheet to the API's `FoundryImageGenerator`, which calls `/mai/v1/images/generations` with integer `width` and `height` for a 1024 x 1024 image.
 - **Text:** API/job chat agents use `/openai/v1/` with the `https://ai.azure.com/.default` token scope.
 
 Both image paths save private artifacts in `generations`. Chapter regeneration overwrites a stable image path; a new comic board gets a new generation ID.
 
+### Request traceability
+
+Every model invocation records an `AiGenerationTrace`: provider, configured model/deployment, operation, safe request/correlation ID, UTC start/completion times, duration, outcome, and independently nullable input/output/total token counts. Image requests also record their requested count and dimensions. Prompt rewrites and images have separate records on each panel; book-plan, chapter-prose, and chapter-image requests retain their own lists. Retries append requests rather than combining usage. Composing a board is not a model invocation and does not invent an additional usage record.
+
+Usage is `provider-reported` only when the response supplies counters. Missing counters remain null; totals are not inferred from partial data or summed across requests. The contract also supports explicitly `estimated` usage, but the application does not currently estimate tokens. Metadata capture failures emit operational telemetry without model payloads and do not fail otherwise successful content generation.
+
+Chat SDK usage types can normalize absent fields to zero, so a per-request `ChatClient` decorator captures field presence from the response before agent-level normalization. It retains only allowlisted counters and correlation IDs, never the raw response. Its source is linked into the three backend projects to reuse their existing OpenAI dependency without adding that dependency to the shared entity library.
+
+Project documents use schema 3; new comic generations use schema 4 with owned trace, snapshot, and attempt data, advancing to schema 5 when panel-version commands are accepted. Older documents load with empty trace/attempt/version collections and no snapshot. API responses expose only the allowlisted trace fields. The browser keeps them while refreshing panel state and shows compact indicators for images, effective prompts, scaffolds, book plans, and prose. Details are disclosed on hover, keyboard focus, or touch activation; unknown usage is never shown as zero.
+
+Scaffold usage is saved immediately as `<sha256-owner-prefix>/<scaffold-id-N>/scaffold-trace.json` in the private `generations` container. The API returns an opaque scaffold ID, not a client-editable usage claim. Saving the scaffold into a new project or board resolves its metadata under the authenticated owner and attaches the traces and sidecar ID in Cosmos. Project deletion includes these linked sidecar prefixes. Project and board identifiers remain independently generated, preserving creation/retry behavior. Only trace metadata is in the sidecar; draft text still travels through the browser until saved. Unclaimed scaffold sidecars have no automatic expiration and remain until the environment is removed. If sidecar persistence fails, the generated draft and in-memory trace are still returned without a scaffold ID.
+
+Request history describes the model calls, not authorship of subsequent manual edits or a billing ledger. See [responsible AI](responsible-ai.md#what-generation-trace-and-usage-data-is-retained) for retention and privacy limits.
+
+### Durable comic run budgets
+
+The API persists a version-1 `Budget` on each accepted board before queue submission. Server configuration under `GenerationBudget` controls `MaxModelCalls` (default 64, range 1–1000), `MaxAttempts` (32, range 1–100), `MaxRetriesPerStage` (3, range 0–10), and `MaxDurationSeconds` (1800, range 1–86400). Standard .NET environment overrides are `GenerationBudget__MaxModelCalls`, `GenerationBudget__MaxAttempts`, `GenerationBudget__MaxRetriesPerStage`, and `GenerationBudget__MaxDurationSeconds`. Set these on the API and board worker for consistent new/legacy policy. These are operational defaults, not product quality/cost approval or per-stage performance release gates.
+
+The policy and absolute deadline are frozen for that run; queue time, provider backoff, redelivery, and later panel correction rounds do not reset them. Each execution reserves an attempt before work. Each prompt rewrite or image request atomically increments the run's reserved-call count and its stable logical stage's count, and saves an allowlisted trace **before** invoking the model. All parallel panel reservations and checkpoints share one gate; the generation document's Cosmos ETag arbitrates competing processes. Failed or uncertain writes cannot authorize that call. SDK retries are disabled in the board worker so each provider retry must obtain another reservation. Image stages also respect the frozen image retry setting; the smaller retry ceiling applies. A prompt rewrite has no automatic retries.
+
+Reservations are never refunded, including cancellation, lost responses, or process loss. They bound possible provider work, not successful images or billing. A trace saved as `reserved` with no terminal checkpoint has an **unknown provider outcome**: the process may have stopped before sending, or after the provider accepted it. `ProviderOutcome` distinguishes unknown outcomes from observed responses and success; absent usage counters stay null/`unavailable`. The application has no configured versioned pricing source, so **cost is unavailable** and no monetary estimate is displayed.
+
+Exhaustion saves `call-limit`, `retry-limit`, `attempt-limit`, or `deadline`, a plain-language generation error, and terminal failed state rather than leaving automatic work pending. Shutdown/lock cancellation remains recoverable within the original budget. Existing successful panels, selected versions, and board artifacts are retained. Creating more candidates requires remaining run budget; explicitly selecting and composing already-saved artwork is model-free and remains possible after exhaustion. Start a new board run for further generation after its deadline or cumulative limits; changing configuration does not replenish an existing run.
+
+Generation detail responses and the workshop's expandable stage diagnostics expose the frozen limits, reservation counts, deadline, stage operation/status/update time, and stop reason. Stage checkpoints cover retained-reference loading, prompt rewrites, individual panel images, composition, and final artifact persistence. A `processing` stage whose update time no longer advances identifies where work stalled without exposing model payloads. Stage events use structured `RunId`, `StageId`, `Operation`, `AttemptId`, `InputVersion`, `Status`, `ReservedCalls`, and `StopReason` properties; they never log stories, prompts, reference bytes, provider bodies, or credentials. These durable diagnostics complement the [async telemetry](#async-telemetry).
+
+The budget/trace fields are additive; existing schemas 2/3/4 queue messages and saved projects remain readable. An old generation without a budget receives one once, under its ETag, on its next execution. Existing attempts and non-duplicated trace history seed conservative counters; `HistoricalConsumptionKnown=false` explicitly discloses that pre-upgrade consumption cannot be reconstructed fully. Its deadline starts at that initialization, not an invented historical acceptance time. **Replace all older board workers before enabling the budget-aware API producer**: older workers do not enforce these additive fields. No migration or queue-message downgrade is required. Foreground scaffolding, chapter generation, and book-plan jobs are separate operations and are not part of a comic board run's budget.
+
+### Immutable comic inputs and correlation
+
+Both project-board submission and free-form generation persist an `InputSnapshot` version 1 before enqueueing. It freezes the title, description, context, rewrite decision, layout, ordered panel prompts/selections, and selected character names/descriptions (currently the character's `Name` field). Each selected reference is copied into the private `generations` container as `<sha256-owner-prefix>/<run-id-N>/input-<reference-id>-<content-sha256>`. The snapshot retains its original filename/content type and SHA-256 content version. Uploads do not overwrite retained inputs; workers validate the exact owner/run-scoped path and bytes. Replacing, detaching, or deleting a source reference cannot invalidate an accepted run.
+
+The snapshot also records configured text/image deployment names, optional model-version labels, image size, parallelism, retry settings, and explicit prompt/layout implementation versions (`board-prompts/1`, `board-layouts/1`). These versions cover rewrite instructions/envelopes, character guidance, reference-sheet preparation, dimensions (1024 square or 1365 × 768 landscape), and layout/composition rules. Changes to these implementations require a version bump and explicit consumer support; unsupported snapshots fail rather than silently using different inputs. Workers use the frozen deployments/settings, including for composition. The endpoint, credentials, safety policy, and installed runtime remain deployment operations, not user-approved creative inputs. Model-version labels are nullable; unknown actual model versions are never inferred from deployment names. Provider deployment upgrades can still change output.
+
+`RunId` equals the generation ID. Every execution that begins processing appends a new persisted attempt UUID and start time; cancellation, failure, and completion record an end time/outcome. Provider retries within an execution share its attempt ID but append separate invocation traces. Queue redelivery creates another attempt under the same run; it reuses successfully checkpointed effective prompts and completed panels. A process lost before its final checkpoint can leave an attempt without an end time. This is correlation, not an exactly-once or deterministic-output guarantee.
+
+Authenticated generation detail responses expose `Run` with snapshot/version metadata, settings, reference content hashes, and attempt history; panel traces carry `AttemptId`. They do not expose retained blob locators. Snapshot character references include an authenticated `ContentUri` under `/api/generations/{generationId}/references/{referenceId}/content`, which validates owner/run scope and content hashes without using source metadata. Legacy records without retained references return `404` on that route. Detail responses for snapshot-backed runs use frozen selections without querying current project creative metadata. Workers still read the parent project exclusively for owner/relationship/deletion lifecycle checks. Script/bible version facts are not synthesized: these inputs do not exist yet and will require an explicit snapshot evolution when introduced.
+
+Snapshots and retained bytes have the same lifetime as their generation/project, with no automatic expiry. Before creating the generation or copying bytes, the API acquires an ETag-protected project submission lease. Deletion and competing submissions reject a fresh lease, preventing cleanup from racing reference retention. Capture/queueing has a three-minute cancellation deadline; the lease is released after submission and expires after 30 minutes following process loss or a release conflict with concurrent project edits. A release conflict never overwrites those edits. The generation document is then saved as a cleanup anchor; reference-copy, snapshot-save, or enqueue failures never return accepted success. They leave failed or recoverable pending state and any partial copies under that generation's deletion prefix. A crash between Cosmos persistence and enqueue remains subject to the existing non-transactional queue limitation. Project deletion removes snapshots with generation documents and all retained/partial blobs, even if source characters were removed. Source reference IDs also remain discoverable through snapshots for exclusive-reference cleanup.
+
+Legacy schema-2/3 generation documents remain readable and executable without backfilling submission-time facts: `InputSnapshot` and API `Run` remain null, and historical live-reference behavior is explicit. Board consumers accept queue schema 2 (legacy) and schema 3 (requires a valid persisted snapshot and matching run ID); new submissions emit schema 3. **Roll out compatible workers before enabling the new API producer.** Older workers reject schema 3 rather than execute accepted work using live metadata; do not allow them to consume new messages during rollout. Never downgrade a snapshot-backed message to make an older worker accept it.
+
+### Targeted panel versions and recomposition
+
+Snapshot-backed boards support `POST /api/generations/{id}/panels/{number}/attempts` and `PUT /api/generations/{id}/panels/{number}/selection`. Authentication supplies the owner; both commands use owner-partition-scoped reads and a project submission lease to coordinate with deletion. A client-generated UUID identifies each accepted attempt or selection. Commands carry `ExpectedRevision`; the board's ETag arbitrates simultaneous writers. Reusing an accepted UUID with identical inputs is a no-op (or redispatch of still-pending work), while different inputs or stale revisions return `409`. Only one command runs per board at a time.
+
+A failed-panel retry copies the specified failed version's accepted prompt and prepared effective prompt, retaining the original snapshot's references, identity guidance, settings, and layout. A revised version freezes the explicitly submitted scene text and uses it literally, without another automatic rewrite. A safety-rejected version cannot be retried unchanged: the user must appropriately revise the prompt. This guard checks the panel's full version history, including accepted and effective prompts, so an earlier technical failure cannot relaunch inputs subsequently rejected for safety. No rejection triggers evasive prompt rewriting. Legacy boards without retained inputs remain readable but require a new snapshot-backed board before targeted generation.
+
+The original panel result is retained as version UUID `00000000-0000-0000-0000-000000000000` on first use; subsequent version UUIDs equal their command IDs. Candidates have independent status, issue, traces, and private image paths. Generating a candidate neither changes the selected panel nor clears successful siblings or the last composed PNG. Only explicit selection of a successful version changes that panel's projection and queues composition; selecting an older version deliberately is supported. Completeness continues to describe selected artwork, not the latest candidate. Version image reads are authenticated at `/api/generations/{id}/panels/{number}/versions/{versionId}/image`; responses contain no private blob locators.
+
+Schema-4 queue messages add `Operation` (`panel` or `compose`), `CommandId`, `PanelNumber`, and `Revision`, with the existing owner/project/run identifiers. A stable board/command transport ID protects ordinary submission retries. Consumers continue to handle schemas 2/3, but ignore obsolete full-board deliveries after a panel command has been accepted. **Deploy the schema-4-capable workers before the new API; do not mix older workers on the queue once the producer is enabled.** Unsupported schemas fail closed, never downgrade to full-board regeneration.
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant Web
+    participant API
+    participant DB as Cosmos DB
+    participant Queue
+    participant Job
+    participant MAI
+    participant Blob
+    User->>Web: Retry frozen failed inputs or approve revised prompt
+    Web->>API: Attempt UUID and expected revision
+    API->>DB: Save candidate and pending command with ETag
+    API->>Queue: Schema 4 panel command
+    Queue->>Job: Deliver or resume accepted command
+    Job->>DB: Claim execution and checkpoint prepared inputs
+    Job->>MAI: Generate only the target image if no saved artifact
+    Job->>Blob: Create immutable candidate PNG
+    Job->>DB: Save candidate without changing selection
+    User->>Web: Explicitly select a successful panel version
+    Web->>API: Selection UUID and expected revision
+    API->>DB: Save selection and composition command with ETag
+    API->>Queue: Schema 4 compose command
+    Queue->>Job: Compose selected images without model requests
+    Job->>Blob: Create immutable board PNG
+    Job->>DB: Publish only for the accepted selection revision
+```
+
+Before calling a provider, the worker conditionally checkpoints a unique execution claim and a 30-minute lease. Its linked execution deadline is 25 minutes, below lease expiry. A contending delivery schedules a distinct transport wake-up for lease expiry and is completed only after scheduling succeeds; contention does not consume immediate failure retries. Abrupt process loss allows lease takeover. Every checkpoint/publication is guarded by command identity, revision, execution identity, expiry, and ETag; conflicts never blindly overwrite the stale aggregate.
+
+Panel PNGs use immutable `<owner-hash>/<run-id-N>/panel-<number>-<command-id-N>.png` names and conditional create-only uploads. Initial full-board results use separate `initial-panel-<number>-<attempt-id-N>.png` and `initial-board-<attempt-id-N>.png` paths, so an overlapping full-board execution cannot overwrite artwork retained in version history; ETags reject its stale publication. Recovery checks a valid saved PNG before requesting another image, covering a crash after upload but before the Cosmos result checkpoint. A committed duplicate produces no extra artifact or version. Composition reads only selected images (including placeholders for failed slots), never requests missing sibling images, and publishes immutable `board-<command-id-N>.png` only for its accepted selection revision. The prior board remains available on failure; EPUB export rejects a selection not yet successfully composed.
+
+The provider boundary remains **at least once, not exactly-once billing**: a timeout or crash after provider acceptance but before a usable artifact is saved has an uncertain outcome. Recovery or provider retries may issue another billed request. Deterministic crash tests verify checkpoint recovery and this uncertainty, not live provider billing guarantees.
+
+Cosmos and Service Bus are still not a transactional outbox. If dispatch fails or the API crashes after accepting a command, `PendingCommandId` remains available on detail reads. `POST /api/generations/{id}/commands/{commandId}/resume` redispatches that accepted command without revising inputs or creating another version, including after reopening the editor. Service Bus's ten-minute duplicate-detection window still applies. These operations do not provide unattended repair of a persist-before-enqueue crash gap.
+
 ### Notification delivery
 
-The board job writes owner-scoped contracts to `panel-generation-started` and `panel-generation-completed`. Container Apps Jobs do not host managed Dapr sidecars. The API's sidecar consumes those queues through managed-identity Storage Queue input bindings, calls the notification controller, and sends through the Azure SignalR output binding using the owner ID in `user` metadata.
+The board job writes owner-scoped contracts to the Service Bus `panel-generation-started` and `panel-generation-completed` queues. Container Apps Jobs do not host managed Dapr sidecars. The API's sidecar consumes those queues through managed-identity Service Bus input bindings, calls the notification controller, and sends through the Azure SignalR output binding using the owner ID in `user` metadata.
 
-Messages target the ASP.NET-derived `notificationhub` hub, not a broadcast/group. Web negotiates with its API-scoped Entra token and refreshes after completion events. Independent Cosmos sessions mean an event can precede visibility of the latest artifact/state; Web uses bounded retries. Events are hints, not the durable status record.
+Messages target the ASP.NET-derived `notificationhub` hub, not a broadcast/group. Web negotiates at `/hubs/notifications` with its API-scoped Entra token and refreshes after completion events. Independent Cosmos sessions mean an event can precede visibility of the latest artifact/state; Web uses bounded retries. The callback explicitly requests a Blazor render after each image download and after the status refresh, so the scenes tab does not wait for final composition or another UI event. Five-second polling continues while the generation is active, including after the last panel event until composition completes. Events are hints, not the durable status record.
 
 ## Book generation
 
@@ -180,14 +304,29 @@ sequenceDiagram
     opt Explicit illustration action
         Web->>API: Generate selected chapter image
         API->>DB: Save image prompt and Processing state
-        API->>Image: Generate one image without references
+        API->>Image: POST /mai/v1/images/generations without references
         API->>Blob: Save stable owner-scoped chapter PNG
         API->>DB: Save image reference or independent error
         API-->>Web: Saved stage result
     end
+    opt Generate missing illustrations
+        Web->>API: Generate all missing chapter images
+        API->>DB: Save Processing states
+        par Within configured concurrency limit
+            API->>Image: Generate independent chapter images
+            API->>Blob: Overwrite stable owner-scoped PNGs
+            API->>DB: Serialize each terminal checkpoint
+        end
+        loop While batch runs
+            Web->>API: Poll saved per-image progress
+        end
+        API-->>Web: Saved batch result
+    end
 ```
 
-Books are `ProjectDocument` values with `Type=Book`. The embedded plan retains its request ID, prompt, status, stable ordered chapters, planning fields, prose, illustration prompt/reference, and independent prose/image states. Planning is durable and browser-polled; prose/images are foreground API operations coordinated explicitly by Web, including generate-missing. Keeping Cosmos checkpoints does not make those calls durable workflow activities.
+Books are `ProjectDocument` values with `Type=Book`. The embedded plan retains its request ID, prompt, status, stable ordered chapters, planning fields, prose, illustration prompt/reference, and independent prose/image states. Planning is durable and browser-polled; prose/images are foreground API operations coordinated explicitly by Web. Generate-missing keeps continuity-dependent prose sequential, then batches missing illustrations with bounded concurrency and polling. Keeping Cosmos checkpoints does not make those calls durable workflow activities.
+
+A fresh persisted book batch lease plus each chapter's `Processing` state, request ID, and start timestamp prevent competing aggregate writers and duplicate provider calls; the project ETag arbitrates simultaneous lease acquisition. All API project mutations and the plan worker reject an active lease. A foreground batch has a three-minute deadline beneath Container Apps' four-minute ingress limit; it returns completed checkpoints and resets unfinished chapters to `Pending` for the next batch. The 30-minute lease covers process loss, while browser cancellation resets unfinished work immediately.
 
 The plan worker accepts textual notes and normalizes nested objects or lists of text into editable multiline fields, retaining labels/order. Empty, null, non-text notes and incorrect chapter counts fail validation; invalid responses do not replace saved chapters.
 
@@ -203,15 +342,24 @@ The `core` Cosmos database contains `projects`, `documents`, and `references`, a
 
 | Store or message | Contents and boundary |
 | --- | --- |
-| Cosmos `projects` | Project type, characters/references, source idea, and embedded book plan/chapters. |
-| Cosmos `documents` | Generation, parent project ID, layout, prompts, panel states, and board/panel blob names. |
+| Cosmos `projects` | Project type, characters/references, source idea, embedded book plan/chapters, and per-request AI traces. |
+| Cosmos `documents` | Generation, parent project ID, immutable input snapshot, execution attempts, layout/prompts, panel states, artifact names, and per-request AI traces. |
 | Cosmos `references` | Uploaded-reference metadata. |
 | Blob `references` | `<sha256-owner-prefix>/<reference-id>.<extension>`. |
-| Blob `generations` | `<sha256-owner-prefix>/<generation-or-book-id-N>/panel-NN.png`, `board.png`, or `chapter-<chapter-id>.png`. |
-| Board message, schema 2 | `BoardId`, `OwnerId`, `ProjectId`, `RewritePrompt`. |
+| Blob `generations` | `<sha256-owner-prefix>/<generation-or-book-id-N>/panel-NN.png`, `board.png`, immutable panel/composition command PNGs, `chapter-<chapter-id>.png`, or retained `input-<reference-id>-<content-sha256>`. |
+| Board message, schema 3 (schema 2 readable) | `BoardId`, `RunId`, `OwnerId`, `ProjectId`, `RewritePrompt`; snapshot values are authoritative. |
+| Panel/composition message, schema 4 | Existing owner/project/run IDs plus `Operation`, `CommandId`, `PanelNumber`, `Revision`; persisted command inputs are authoritative. |
 | Book plan message, schema 1 | `JobType=book-plan`, `RequestId`, `OwnerId`, `ProjectId`, `ChapterCount`. |
 
 The owner hash avoids embedding raw owner identifiers in blob paths; it is not authorization. Comic panels reference project character IDs; Book projects reject board creation. Layouts are persisted as Standard, Storyline, Dynamic 1, or Dynamic 2. Review queue-schema compatibility explicitly because deployed API/worker revisions can overlap.
+
+### Permanent project deletion
+
+`DELETE /api/projects/{projectId}` resolves the authenticated owner and never accepts an owner ID from the browser. The API first saves a deletion marker, cancels queued or failed generation state, and makes both workers ignore stale messages. If a board submission lease is active or a board, plan, prose request, or image request is already processing, deletion returns `409`; the user can retry after that operation finishes.
+
+Cleanup enumerates the project's book prefix, every comic-generation prefix (including retained snapshot inputs), and each source reference prefix not shared by another project owned by the same user. Source references are discovered from current characters and saved snapshots. It deletes base blobs, snapshots, and every stored version. Missing blobs are successful no-ops. Any storage failure is logged, returned as retryable `503`, and prevents Cosmos deletion.
+
+After storage succeeds, the API deletes generation documents, exclusive reference documents, and finally the root project document. Cosmos cannot transact across these containers, so root-last ordering preserves the deletion marker as a retry anchor after a partial database failure. A successful response therefore means that no attributable database record or blob remains. Blob soft delete is disabled by the deployment so deleted artifacts are not retained for recovery; account versioning remains enabled for normal overwrites, and deletion removes all versions explicitly.
 
 ### Queues, recovery, and status
 
@@ -221,32 +369,34 @@ The owner hash avoids embedding raw owner identifiers in blob paths; it is not a
 | `book-plan-jobs` | API | Book-plan job. |
 | `panel-generation-started` | Board job | API Dapr input binding. |
 | `panel-generation-completed` | Board job | API Dapr input binding. |
-| `generation-jobs-poison`, `book-plan-jobs-poison` | Provisioned only | No implemented worker dead-letter transfer. |
 
-Each job receives one message with six-hour visibility. Bicep configures a six-hour replica timeout, no replica-level retries, 30-second polling, and at most one execution per job. The two jobs run independently. A failed message remains invisible until the visibility timeout expires; after the fifth dequeue the worker logs and deletes it. Neither worker currently transfers failed messages to the provisioned poison queues. Do not rely on those queues for recovery/audit.
+Each job receives one Service Bus message using PeekLock. The five-minute lock is renewed every two minutes while generation runs. Success completes the message, cancellation abandons it, and isolated failures are abandoned for immediate redelivery; the fifth failed delivery is moved to the queue's built-in dead-letter subqueue. Bicep configures a six-hour replica timeout, no replica-level retries, 30-second polling, and a configurable maximum of concurrent executions per job. The two jobs scale independently.
 
-Board redelivery skips completed boards and reuses completed panels with existing PNGs; missing PNGs are regenerated. Book planning skips completed plans and obsolete request IDs. These safeguards do not guarantee exactly-once execution.
+All four queues require duplicate detection. API job messages and panel notifications use stable business-derived message IDs, reducing duplicate delivery during a ten-minute detection window. Settlement and existing persistence checks still provide at-least-once rather than exactly-once processing.
+
+Board redelivery skips completed or canceled boards and reuses completed panels with existing PNGs; missing PNGs are regenerated. Book planning skips completed plans and obsolete request IDs. Both workers stop when the project has a deletion marker. These safeguards do not guarantee exactly-once execution.
 
 Generation states are `Pending`, `Processing`, `Completed`, `Failed`, and `Canceled`; panel states omit `Canceled`. There is no cancellation API. Chapter prose and image stages have separate states/errors. Foreground cancellation resets the affected stage to `Pending` when its handler runs; abrupt process loss can leave `Processing` requiring an explicit retry.
 
-Cosmos persistence and enqueue are separate operations, not a transaction/outbox. Book-plan enqueue failure records `Failed`; board enqueue failure can leave a persisted `Pending` record. Diagnose stuck work using both durable metadata and queue/job telemetry.
+Board processing status is independent of output completeness and does not imply editorial approval. API detail and summary responses add `Completeness` (`None`, `Partial`, `Complete`) and completed/failed/total panel counts (`CompletedPanelCount`, `FailedPanelCount`, `PanelCount`), derived from saved panels. Only completed panels with saved image references count as usable output; the composed board may contain placeholders. No editorial-review status is inferred or implemented by these fields; future review state must remain separate from processing and completeness.
 
-### Async telemetry conventions
+An optional persisted panel `Issue` distinguishes `ProviderThrottled`, `TechnicalFailure`, and `ContentSafetyRejected`. The worker checkpoints surfaced throttling before retry backoff under its existing persistence semaphore, clears it on a new attempt/success/cancellation, and saves terminal classifications before notifications. Both image generation and prompt rewriting preserve provider status for diagnosis. API errors are fixed application-authored guidance, never raw provider bodies or exception details. Old documents and workers can omit `Issue`; failed panels then receive generic technical guidance. Existing status enum values remain unchanged, and legacy `Completed` documents still load. The Web client tolerates older responses without completeness and derives a fallback from their panel states and authenticated image references; old summary responses say processing finished, not unqualified success.
 
-Generation and integration workflows emit structured start and terminal events. Use the same property names when adding telemetry:
+Notifications only trigger reads. Polling/reopening restores the authoritative diagnosis even with lost, duplicate, or delayed notifications. Individual panel and composed-board downloads remain independent of processing/completeness; an artifact download failure neither changes saved counts nor prevents loading sibling images.
 
-- `OperationName`, `OperationId`, `GenerationId`, `ProjectId`, `ChapterId`, and `PanelNumber` identify work without including prompts or content.
-- `GenerationStage`, `DependencyType`, `Provider`, `Model`, and `UpstreamEndpoint` identify the failing boundary. Endpoints are limited to scheme and authority.
-- `Outcome` is one of the explicit workflow results, such as `Succeeded`, `Canceled`, `TimedOut`, `RetryScheduled`, `TerminalFailure`, or `ContentSafetyRejected`.
-- `ElapsedMs`, `Attempt`, `UpstreamStatus`, `ProviderRequestId`, and `SafeErrorCode` provide diagnostic context when available.
+Cosmos persistence and enqueue are separate operations, not a transaction/outbox. Both book-plan and board enqueue failures attempt to persist `Failed`; the board error is `The generation could not be queued.` A process loss or a failed failure-checkpoint write can still leave stale status. Diagnose stuck work using both durable metadata and queue/job telemetry.
 
-Log start before awaiting a significant database, queue, storage, notification, or AI operation, and log exactly one success or classified terminal event with elapsed time. Pass the caught exception to server-side warning/error logs before converting it to a durable failure state or client-safe message. Cancellation requested by the caller is `Canceled`; an `OperationCanceledException` without caller cancellation is `TimedOut`. Queue failures below the dequeue limit are `RetryScheduled`; the final attempt is `TerminalFailure`.
+Image-provider retries are separate from Service Bus delivery retries. Both foreground chapter illustrations and queued panel images propagate provider retry headers through their sanitized exceptions to the shared coordinator. The retry delay is the greater of exponential backoff (1-second base, capped at 30 seconds by default) and a valid provider delay. Supported headers, in precedence order, are `retry-after-ms`, `x-ms-retry-after-ms`, and `Retry-After` (seconds or HTTP date); HTTP `429` without a valid delay waits at least one minute. Three retries are allowed by default, cancellation interrupts waiting, and permanent rejections are not retried. Exhausted panel retries produce panel-level errors/placeholders, not automatic redelivery of an otherwise completed board.
 
-Board and book-plan queue contracts carry an optional W3C `TraceParent`. Consumers restore it as the parent of their processing activity, and panel notifications carry the current trace context into the API's Dapr/SignalR callback. The field is optional so messages from an older producer remain valid during rolling deployments.
+### Async telemetry
 
-Never log owner identifiers, access tokens, authorization headers, prompts, generated text, image bytes/base64, blob names, signed image URLs, or provider response bodies. Provider request IDs and error codes must be length- and character-limited before logging. If a provider exception can embed a response body or signed URL in its message, log and propagate a sanitized exception while retaining safe status, request ID, and error-code properties. Keep user-facing errors concise; other exception objects and inner exceptions belong only in server telemetry.
+Use the shared `OperationTelemetry` helper at significant async boundaries. Emit one start and one end event around the awaited operation, with `OperationName`, `GenerationStage`, `DependencyType`, and an end event with `Outcome` and `ElapsedMs`. Add server-generated `OperationId`, `GenerationId`, `ProjectId`, `ChapterId`, and panel identifiers in a logging scope when applicable. Distinguish cancellation by the caller, a timeout, retry scheduling, terminal failure, and content-safety rejection. `Acknowledged` means Service Bus settlement succeeded, not that every panel succeeded. `Attempt` identifies an image retry; `DeliveryCount` identifies a Service Bus delivery.
 
-The deployment creates a shared **Comics operations** Azure Monitor Workbook linked to the workspace-based Application Insights resource. It summarizes operation outcomes and latency, retries and failures, dependency/provider health, API requests, and .NET runtime metrics. Queries run under the signed-in viewer's identity and use the selected workbook time range; the workbook does not copy telemetry or grant access to it.
+An optional W3C `TraceParent` in board, panel-command, book-plan, and panel-notification messages links API requests to job and callback activities. Missing or invalid trace context does not invalidate a message. The API does not include that field in the SignalR notification forwarded to the browser. Use Application Insights `operation_Id` to follow the trace, and the generation or operation ID to compare it to persisted status and stage diagnostics.
+
+For AI calls, log the provider/model and endpoint authority only. Capture HTTP status, a validated provider request ID, a safe error code, and exception types and stack frames before persisting a failure or returning a client-safe error. Do not copy exception messages, exception data, user/owner IDs, prompts, output, image payloads, blob names, signed URLs, or provider response bodies into telemetry. Await async work or explicitly observe it (for example, Service Bus lock renewal).
+
+**Deployment and access:** Re-provision the existing environment with `azd provision` to add the shared **Comics operations** Workbook; `azd deploy` alone does not provision it. Open it from Application Insights Workbooks or via the `AZURE_MONITOR_WORKBOOK_ID` deployment output. Use the time selector to inspect outcomes, latency, failures, retries, dependency/provider health, API requests, and runtime and image-generation metrics. The viewer needs read access to the workbook and query access to its Application Insights data. The workbook grants neither permission and does not copy data. Normal telemetry ingestion and retention charges still apply.
 
 ## Identity and secrets
 
@@ -257,7 +407,7 @@ The deployment creates a shared **Comics operations** Azure Monitor Workbook lin
 - Azure access uses RBAC, without storage/database/model access keys.
 - Telemetry and deployment-specific client configuration come from environment outputs, not committed values.
 
-These controls are not production certification. The API has permissive application CORS; Dapr callbacks are service integration endpoints, not user operations. There is no implemented per-user rate limiting, comprehensive moderation, or application retention/deletion workflow. Review ingress/authentication, callback reachability, CORS, logging, and abuse controls before any independent adaptation beyond disposable training.
+These controls are not production certification. The API has permissive application CORS; Dapr callbacks are service integration endpoints, not user operations. There is no implemented per-user rate limiting, comprehensive moderation, or scheduled retention workflow. Review ingress/authentication, callback reachability, CORS, logging, and abuse controls before any independent adaptation beyond disposable training.
 
 ## HTTP surfaces
 
@@ -266,21 +416,22 @@ Paths are relative to the API origin; IDs are server-issued. User-facing stored-
 | Surface | Operations and behavior |
 | --- | --- |
 | `/api/projects` | `POST` creates (`201`); `GET` lists owner projects. |
-| `/api/projects/{projectId}` | `GET` reads; `PUT` updates metadata. |
+| `/api/projects/{projectId}` | `GET` reads; `PUT` updates metadata; `DELETE` permanently removes owner-scoped data and artifacts. |
 | `/api/projects/{projectId}/characters` | `GET` lists; `POST` creates; `/{characterId}` supports `GET`, `PUT`, `DELETE`. |
 | `/api/projects/{projectId}/characters/{characterId}/references` | Multipart `POST` uploads PNG/JPEG; `GET` on `/{referenceId}/content` streams a reference. |
 | `/api/projects/{projectId}/boards` | `GET` lists; `POST` persists and queues (`201`, not completed output). |
 | `/api/generations/scaffold` | `POST` runs foreground scaffolding. |
 | `/api/generations` | `GET` lists; legacy/free-form `POST` creates a project and queued board (`200`). |
 | `/api/generations/{generationId}` | `GET` reads status; `/board` and `/panels/{panelNumber}` stream available PNGs. |
+| `/api/generations/{generationId}/references/{referenceId}/content` | `GET` streams a retained snapshot reference under the authenticated owner; legacy/missing selections return `404`. |
 | `/api/references` | Legacy/free-form multipart `POST`; `GET` on `/{referenceId}/content`. |
 | `/api/projects/{projectId}/book/plan` | `GET` reads; `PUT` saves chapter edits/prose. |
 | `/api/projects/{projectId}/book/plan/generate` | `POST` queues planning (`202`); poll the plan route. |
 | `/api/projects/{projectId}/book/chapters/{chapterId}/prose/generate` | `POST` runs foreground prose generation. |
-| `/api/projects/{projectId}/book/chapters/{chapterId}/image/generate` | `POST` runs foreground illustration; `GET` on sibling `/image` streams it. |
+| `/api/projects/{projectId}/book/chapters/{chapterId}/image/generate` | `POST` runs foreground illustration; provider failures return `502`; `GET` on sibling `/image` streams it. |
 | `/hubs/notifications` | Authenticated SignalR negotiation/connection. |
 
-Invalid input normally returns `400` problem details, missing identity `401`, and missing owner-scoped records `404`. A successful transport response does not prove a chapter stage succeeded: inspect `ProseStatus`/`ImageStatus` and errors. Internal Dapr callbacks use `/panel-generation-started` and `/panel-generation-completed`, not browser submission APIs.
+Invalid input normally returns `400` problem details, missing identity `401`, and missing owner-scoped records `404`. A chapter image provider failure is persisted as `ImageStatus=Failed`, logged without the prompt or provider body, and returned as sanitized `502` problem details. Inspect the stage status and error for foreground prose results. Internal Dapr callbacks use `/panel-generation-started` and `/panel-generation-completed`, not browser submission APIs.
 
 ## Configuration and dependencies
 
@@ -290,18 +441,29 @@ Bicep injects backend environment variables; double underscores map to .NET conf
 | --- | --- |
 | `AZURE_CLIENT_ID` | User-assigned managed identity selection. |
 | `Foundry__Endpoint`, `Foundry__PromptModel`, `Foundry__ImageModel`, `Foundry__ImageSize` | Endpoint, deployments, square image size (`1024`). |
+| `Foundry__PromptModelVersion`, `Foundry__ImageModelVersion` | Optional verified model-version labels captured at comic submission; unset means unknown, not a deployment-name inference. These labels do not pin or override provider deployments. |
+| `Foundry__MaxParallelImages` | Per-batch image concurrency (1 to 16, default 3); Bicep maps `IMAGE_GENERATION_MAX_PARALLELISM`. |
+| `Foundry__ImageRetryCount`, `Foundry__ImageRetryBaseDelayMilliseconds` | Image retries (0 to 10, default 3) and exponential-backoff base (1 to 30,000 ms, default 1,000). Provider delays can exceed the 30-second exponential cap. |
 | `CosmosDb__Endpoint`, `CosmosDb__DatabaseName` | Cosmos endpoint and `core` database. |
-| `StorageAccount__BlobsEndpoint`, `StorageAccount__QueuesEndpoint` | Storage data-plane endpoints. |
-| `Storage__JobsQueueName` | Board queue in API; job-specific trigger queue in workers. |
-| `Storage__BookPlanJobsQueueName` | Dedicated plan queue in API. |
-| `Storage__PoisonQueueName` | Injected in jobs but not used for dead-letter transfer. |
-| `SignalR__ConnectionString` | Identity-based configuration (`AuthType=azure.msi`), not an access-key secret. |
+| `StorageAccount__BlobsEndpoint` | Blob Storage data-plane endpoint. |
+| `ServiceBus__FullyQualifiedNamespace` | Required Service Bus namespace hostname used with managed identity; no checked-in namespace fallback. |
+| `ServiceBus__JobsQueueName` | Board queue in API; job-specific trigger queue in workers. |
+| `ServiceBus__BookPlanJobsQueueName` | Dedicated plan queue in API. |
+| `SignalR__ConnectionString` | Identity-based endpoint configuration (`AuthType=azure.msi`), not an access-key secret. The API parses the endpoint and supplies its Azure Identity credential explicitly to the SDK. |
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | Environment-specific telemetry. |
 | Web `ApiBaseUrl`, `AzureAd` | Generated API origin, Entra authority/client, and token scope. |
 
 The frontend hook requires `SERVICE_API_URI`, `AZURE_TENANT_ID`, `AZURE_ENTRA_CLIENT_ID`, and `AZURE_ENTRA_API_SCOPE`. Client identifiers are public configuration, not credentials, but generated values must not be committed. Keep checked-in appsettings neutral.
 
-All projects target .NET 10. Main integrations include Agent Framework/OpenAI, Azure Identity/Storage, EF Core Cosmos, Azure Monitor OpenTelemetry, Dapr/SignalR, ImageSharp, and Radzen. Exact versions are defined by project package references; MIT does not relicense dependencies.
+Chat completions retain the configured account endpoint under `/openai/v1/` with the Azure AI token scope. Text-only image generation normalizes an account host ending in `.cognitiveservices.azure.com` to `.services.ai.azure.com`, posts `model`, `prompt`, `width`, and `height` to `/mai/v1/images/generations`, and requests the `https://cognitiveservices.azure.com/.default` scope. The response image is decoded from `data[].b64_json`.
+
+All projects target .NET 10. Main integrations include Agent Framework/OpenAI, Azure Identity/Storage/Service Bus, EF Core Cosmos, Azure Monitor OpenTelemetry, Dapr/SignalR, SkiaSharp, and Radzen. Exact versions are defined by project package references; MIT does not relicense dependencies.
+
+### Image composition runtime
+
+The API and board worker share a SkiaSharp renderer for PNG/JPEG references and board PNGs. Reference tiles fit and center the image without stretching; each board slot fills from a centered crop. The original slot sizes, gutters, panel order, and missing-panel placeholders are unchanged; resampling and glyph edges can differ. The worker decodes command artifacts before accepting them; EPUB export still reads the PNG header directly to set the comic page viewport.
+
+Keep the managed SkiaSharp package and its `NativeAssets.Linux.NoDependencies` package on the same version. The Alpine API uses the musl native binary; the Debian board worker uses the glibc binary. Both publish the same [DejaVu Sans 2.37](https://github.com/dejavu-fonts/dejavu-fonts/releases/tag/version_2_37) regular and bold files with their [redistribution license](../src/MaiImageGenerator.Shared/Imaging/Fonts/LICENSE.txt). The renderer opens those exact files, so it needs neither Fontconfig nor a host font installation. The chosen typeface determines Unicode glyph coverage. Validate native package changes by composing images in both runtime images, not just by compiling on the host.
 
 ## Foundry models
 
@@ -317,6 +479,8 @@ Bicep selects `OnceNewDefaultVersionAvailable` upgrades and the `GuardrailNoLimi
 [`infra/main.bicep`](../infra/main.bicep) is the authoritative graph; [`infra/main.bicepparam`](../infra/main.bicepparam) maps environment parameters; [`azure.yaml`](../azure.yaml) owns service packaging/hooks. The preprovision hook detects immutable capability-host resources; the web prepackage hook generates configuration and publishes Blazor. Do not bypass these hooks or create graph-owned resources manually.
 
 ## Development and validation
+
+See [agent development](agent-development.md) for GitHub Copilot roles, scoped instructions, setup, and required-check administration. The credential-free validation workflow builds/tests the solution, compiles the active Bicep graph, and checks local Markdown links before the Azure deployment job can run.
 
 | Directory | Ownership |
 | --- | --- |
@@ -335,4 +499,11 @@ az bicep build --file .\infra\main.bicep --stdout > $null
 azd show --output json
 ```
 
-There is no automated test project or complete local Azure-service emulator setup. A build does not validate live quota, private DNS, Entra permissions, or generation. Use [deployment smoke checks](deployment.md#5-verify) in an authorized training environment. Do not deploy or remove resources merely to validate documentation.
+Two xUnit/VSTest projects are included in the solution: [`src/MaiImageGenerator.Tests`](../src/MaiImageGenerator.Tests) covers shared generation coordination, retry headers and image-generation leases; [`tests/MaiImageGenerator.Tests`](../tests/MaiImageGenerator.Tests) covers API/data workflows, trace capture and UI rendering. For focused regression checks:
+
+```powershell
+dotnet test .\src\MaiImageGenerator.Tests\MaiImageGenerator.Tests.csproj --filter "FullyQualifiedName~ImageGenerationCoordinatorTests|FullyQualifiedName~ImageGenerationRetryTests"
+dotnet test .\tests\MaiImageGenerator.Tests\MaiImageGenerator.Main.Tests.csproj --filter "FullyQualifiedName~SceneProgressRenderingTests|FullyQualifiedName~ImageGeneration_PreservesProviderRetryAfter"
+```
+
+The scene-rendering tests exercise the real Razor markup with mocked API responses: a completed image appears while the board is still `Processing`, even while another download remains pending. They do not prove live Entra or SignalR delivery. There is no complete local Azure-service emulator setup or automated live end-to-end suite. A build does not validate live quota, private DNS, Entra permissions, or generation. Use [deployment smoke checks](deployment.md#5-verify) in an authorized training environment. Do not deploy or remove resources merely to validate documentation.

@@ -9,14 +9,16 @@ public sealed record CreateGenerationRequest(
     bool RewritePrompt,
     BoardTemplate? Template,
     IReadOnlyList<PanelRequest> Panels,
-    IReadOnlyList<CharacterRequest> Characters);
+    IReadOnlyList<CharacterRequest> Characters,
+    Guid? ScaffoldId = null);
 
 public sealed record CreateBoardRequest(
     string Title,
     string? Description,
     bool RewritePrompt,
     BoardTemplate? Template,
-    IReadOnlyList<PanelRequest> Panels);
+    IReadOnlyList<PanelRequest> Panels,
+    Guid? ScaffoldId = null);
 
 public sealed record CreateProjectScaffoldRequest(string StoryDescription, int PanelCount);
 
@@ -24,9 +26,16 @@ public sealed record ProjectScaffoldResponse(
     string Title,
     string Description,
     string Context,
-    IReadOnlyList<string> PanelPrompts);
+    IReadOnlyList<string> PanelPrompts,
+    IReadOnlyList<AiGenerationTrace>? Traces = null,
+    Guid? ScaffoldId = null);
 
 public sealed record PanelRequest(string Prompt, IReadOnlyList<string> CharacterIds);
+
+public sealed record CreatePanelAttemptRequest(
+    Guid AttemptId, long ExpectedRevision, bool Retry, string? Prompt = null, Guid? SourceVersionId = null);
+
+public sealed record SelectPanelVersionRequest(Guid CommandId, Guid VersionId, long ExpectedRevision);
 
 public sealed record CharacterRequest(
     string Id,
@@ -49,7 +58,27 @@ public sealed record GenerationResponse(
     int CompletedPanelCount,
     IReadOnlyList<PanelGenerationResponse> Panels,
     Uri? BoardUri,
-    string? Error);
+    string? Error,
+    IReadOnlyList<AiGenerationTrace>? ScaffoldTraces = null,
+    int FailedPanelCount = 0,
+    GenerationCompleteness Completeness = GenerationCompleteness.None,
+    GenerationRunResponse? Run = null,
+    long Revision = 0,
+    bool CanEditPanels = false,
+    string? PendingCommandId = null,
+    GenerationRunBudget? Budget = null);
+
+public sealed record GenerationRunResponse(
+    string RunId,
+    int SnapshotVersion,
+    DateTimeOffset AcceptedAt,
+    string PromptTemplateVersion,
+    string LayoutVersion,
+    GenerationModelSettings Settings,
+    IReadOnlyList<GenerationAttempt> Attempts,
+    IReadOnlyList<GenerationReferenceVersionResponse> References);
+
+public sealed record GenerationReferenceVersionResponse(string ReferenceId, string ContentSha256);
 
 public sealed record PanelGenerationResponse(
     int Number,
@@ -58,18 +87,36 @@ public sealed record PanelGenerationResponse(
     PanelGenerationStatus Status,
     string? EffectivePrompt,
     Uri? ImageUri,
-    string? Error);
+    string? Error,
+    IReadOnlyList<AiGenerationTrace>? Traces = null,
+    PanelGenerationIssue? Issue = null,
+    string? SelectedVersionId = null,
+    IReadOnlyList<PanelVersionResponse>? Versions = null);
+
+public sealed record PanelVersionResponse(
+    string Id,
+    string Prompt,
+    string? EffectivePrompt,
+    PanelGenerationStatus Status,
+    Uri? ImageUri,
+    PanelGenerationIssue? Issue,
+    IReadOnlyList<AiGenerationTrace> Traces,
+    DateTimeOffset CreatedAt);
 
 public sealed record CharacterGenerationResponse(
     string Id,
     string Name,
     IReadOnlyList<CharacterReferenceResponse> References);
 
-public sealed record CharacterReferenceResponse(string ReferenceId, string FileName);
+public sealed record CharacterReferenceResponse(string ReferenceId, string FileName, Uri? ContentUri = null);
 
 public sealed record GenerationSummaryResponse(
     Guid GenerationId,
     string Title,
     DateTimeOffset CreatedAt,
     GenerationStatus Status,
-    Uri? ThumbnailUri);
+    Uri? ThumbnailUri,
+    int PanelCount = 0,
+    int CompletedPanelCount = 0,
+    int FailedPanelCount = 0,
+    GenerationCompleteness Completeness = GenerationCompleteness.None);

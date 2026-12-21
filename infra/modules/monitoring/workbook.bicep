@@ -103,7 +103,7 @@ var workbookContent = {
                    Outcome = tostring(customDimensions.Outcome)
           | where isnotempty(OperationName) and isnotempty(Outcome)
           | extend Series = strcat(OperationName, ' / ', Outcome)
-          | summarize Count = count() by bin(timestamp, 15m), Series
+          | summarize Count = sum(itemCount) by bin(timestamp, 15m), Series
           | order by timestamp asc
           '''
         size: 0
@@ -129,10 +129,11 @@ var workbookContent = {
                    ElapsedMs = todouble(customDimensions.ElapsedMs)
           | where isnotempty(OperationName)
           | where isnotempty(Outcome) or severityLevel >= 2
-          | summarize Events = count(),
-                      Succeeded = countif(Outcome in ('Succeeded', 'AlreadyCompleted', 'Reused', 'ObsoleteOrCompleted')),
-                      NeedsAttention = countif(severityLevel >= 2 or Outcome in ('TimedOut', 'Canceled', 'RetryScheduled', 'TerminalFailure', 'ContentSafetyRejected')),
-                      P95Ms = round(percentile(ElapsedMs, 95), 0)
+          | summarize Events = sum(itemCount),
+                      Succeeded = sumif(itemCount, Outcome == 'Succeeded'),
+                      Acknowledged = sumif(itemCount, Outcome == 'Acknowledged'),
+                      NeedsAttention = sumif(itemCount, severityLevel >= 2 or Outcome in ('TimedOut', 'Canceled', 'RetryScheduled', 'TerminalFailure', 'ContentSafetyRejected')),
+                      P95Ms = round(percentilew(ElapsedMs, itemCount, 95), 0)
             by cloud_RoleName, OperationName
           | order by NeedsAttention desc, P95Ms desc
           '''
@@ -168,8 +169,12 @@ var workbookContent = {
                     OperationName,
                     Outcome,
                     GenerationStage,
+                    GenerationId = tostring(customDimensions.GenerationId),
+                    ProjectId = tostring(customDimensions.ProjectId),
+                    ProviderRequestId = tostring(customDimensions.ProviderRequestId),
                     SafeErrorCode,
                     Attempt,
+                    DeliveryCount = toint(customDimensions.DeliveryCount),
                     operation_Id
           | top 100 by timestamp desc
           '''
@@ -199,9 +204,9 @@ var workbookContent = {
                    ElapsedMs = todouble(customDimensions.ElapsedMs)
           | where isnotempty(DependencyType) or isnotempty(Provider)
           | where isnotempty(Outcome)
-          | summarize Events = count(),
-                      NeedsAttention = countif(severityLevel >= 2 or Outcome in ('TimedOut', 'Canceled', 'RetryScheduled', 'TerminalFailure')),
-                      P95Ms = round(percentile(ElapsedMs, 95), 0)
+          | summarize Events = sum(itemCount),
+                      NeedsAttention = sumif(itemCount, severityLevel >= 2 or Outcome in ('TimedOut', 'Canceled', 'RetryScheduled', 'TerminalFailure')),
+                      P95Ms = round(percentilew(ElapsedMs, itemCount, 95), 0)
             by cloud_RoleName, DependencyType, Provider, Model, UpstreamStatus
           | order by NeedsAttention desc, P95Ms desc
           '''
@@ -223,9 +228,9 @@ var workbookContent = {
         title: 'API request health'
         query: '''
           requests
-          | summarize Requests = count(),
-                      Failures = countif(success == false),
-                      P95Ms = round(percentile(duration, 95) / 1ms, 0)
+          | summarize Requests = sum(itemCount),
+                      Failures = sumif(itemCount, success == false),
+                      P95Ms = round(percentilew(todouble(duration), itemCount, 95), 0)
             by name
           | extend FailureRatePct = iff(Requests == 0, 0.0, round(100.0 * Failures / Requests, 1))
           | order by Failures desc, P95Ms desc
@@ -245,14 +250,12 @@ var workbookContent = {
       type: 3
       content: {
         version: 'KqlItem/1.0'
-        title: '.NET runtime metrics'
+        title: 'Image generation and .NET runtime metrics'
         query: '''
           customMetrics
-          | where name startswith 'process.runtime.dotnet'
-          | summarize Samples = count(),
-                      Average = round(avg(value), 2),
-                      P95 = round(percentile(value, 95), 2)
-            by cloud_RoleName, name
+          | where name startswith 'process.runtime.dotnet' or name startswith 'dotnet.' or name startswith 'image_generation.'
+          | top 100 by timestamp desc
+          | project timestamp, cloud_RoleName, name, value, valueCount, valueMin, valueMax
           | order by cloud_RoleName asc, name asc
           '''
         size: 0

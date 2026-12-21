@@ -1,10 +1,17 @@
-using System.Diagnostics;
 using MaiImageGenerator.Api.Configuration;
+using MaiImageGenerator.Shared.Data.Entities;
+using MaiImageGenerator.Shared.Generation;
+using MaiImageGenerator.Shared.Services;
+using MaiImageGenerator.Shared.Telemetry;
 using Azure.Core;
 using Microsoft.Agents.AI;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using OpenAI;
+using OpenAI.Chat;
 using OpenAI.Images;
+using OpenTelemetry;
 using System.ClientModel;
 using System.ClientModel.Primitives;
 using System.Net.Http.Headers;
@@ -13,93 +20,89 @@ using System.Text.Json;
 namespace MaiImageGenerator.Jobs.BoardGeneration.Services;
 
 public sealed class FoundryImageClient(
-    AIAgent promptAgent,
+    OpenAIClient openAIClient,
     ImageClient imageClient,
     HttpClient httpClient,
     TokenCredential credential,
     IOptions<FoundryOptions> options,
-    ILogger<FoundryImageClient> logger)
+    ILogger<FoundryImageClient>? logger = null)
 {
     private const int LandscapeWidth = 1365;
     private const int LandscapeHeight = 768;
     private static readonly string[] CognitiveServicesScopes = ["https://cognitiveservices.azure.com/.default"];
-    internal const string RewriteInstructions = """
-        You are an art director specializing in image-generation prompts. Rewrite the supplied context and panel
-        description into one autonomous prompt. Preserve the requested characters, action, framing, visual style,
-        displayed text, dialogue, and constraints. Return only the final prompt without Markdown or commentary.
-        """;
+    internal const string RewriteInstructions = BoardInputVersions.RewriteInstructions;
 
     private readonly FoundryOptions _options = options.Value;
+    private readonly ILogger _logger = logger ?? NullLogger<FoundryImageClient>.Instance;
     private readonly Uri _generationsEndpoint = GetGenerationsEndpoint(options.Value.Endpoint);
-    private readonly string _upstreamEndpoint =
-        new Uri(options.Value.Endpoint).GetLeftPart(UriPartial.Authority);
     private readonly int _squareImageSize = options.Value.ImageSize == 1024
         ? options.Value.ImageSize
         : throw new InvalidOperationException("MAI image generation supports ImageSize=1024 for square panels.");
 
+    public FoundryImageClient ForSnapshot(GenerationInputSnapshot snapshot) =>
+        new(openAIClient, imageClient, httpClient, credential,
+            Options.Create(snapshot.Settings.ToOptions(_options.Endpoint)), logger);
+
     public async Task<string> RewritePromptAsync(
         string? context,
         string prompt,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        AiGenerationTrace? trace = null)
     {
-        var stopwatch = Stopwatch.StartNew();
-        logger.LogInformation(
-            "AI operation {OperationName} started for provider {Provider} model {Model} at stage {GenerationStage} using endpoint {UpstreamEndpoint}.",
-            "RewritePrompt",
-            "AzureFoundry",
-            _options.PromptModel,
-            "PromptRewrite",
-            _upstreamEndpoint);
+        trace ??= new AiGenerationTrace();
+        using var capture = AiTraceCapture.Begin(trace, "prompt-rewrite", _options.PromptModel);
+        using var provider = ProviderScope(_options.PromptModel, new Uri(_options.Endpoint), trace);
+        var operation = new OperationTelemetry(_logger, "RewritePanelPrompt", "PromptRewrite", "AI");
         try
         {
+            var promptAgent = new FoundryChatTraceClient(openAIClient.GetChatClient(_options.PromptModel), trace)
+                .AsAIAgent(instructions: RewriteInstructions, name: "PromptRewriter");
             var response = await promptAgent.RunAsync(
                 $"Global context:\n{context ?? "None"}\n\nPanel prompt:\n{prompt}",
                 cancellationToken: cancellationToken);
             var rewrittenPrompt = response.ToString().Trim();
-            var result = string.IsNullOrWhiteSpace(rewrittenPrompt)
-                ? throw new FoundryGenerationException("The prompt model returned no content.")
-                : rewrittenPrompt;
-            logger.LogInformation(
-                "AI operation {OperationName} completed with outcome {Outcome} for provider {Provider} model {Model} in {ElapsedMs} ms.",
-                "RewritePrompt",
-                "Succeeded",
-                "AzureFoundry",
-                _options.PromptModel,
-                stopwatch.ElapsedMilliseconds);
-            return result;
+            if (string.IsNullOrWhiteSpace(rewrittenPrompt))
+            {
+                throw new FoundryGenerationException("The prompt model returned no content.");
+            }
+
+            capture.Complete();
+            operation.Complete();
+            return rewrittenPrompt;
         }
         catch (OperationCanceledException exception)
         {
-            logger.LogWarning(
-                exception,
-                "AI operation {OperationName} ended with outcome {Outcome} for provider {Provider} model {Model} at stage {GenerationStage} after {ElapsedMs} ms.",
-                "RewritePrompt",
-                cancellationToken.IsCancellationRequested ? "Canceled" : "TimedOut",
-                "AzureFoundry",
-                _options.PromptModel,
-                "PromptRewrite",
-                stopwatch.ElapsedMilliseconds);
+            operation.Fail(exception, cancellationToken, requestId: trace.RequestId);
+            capture.Cancel();
             throw;
         }
         catch (ClientResultException exception)
         {
-            var safeException = new FoundryGenerationException(
+            CaptureFailureRequestId(exception, trace);
+            if (exception.Status == 400 &&
+                exception.Message.Contains("content_safety_violation", StringComparison.OrdinalIgnoreCase))
+            {
+                operation.Fail(exception, cancellationToken, "ContentSafetyRejected", exception.Status,
+                    trace.RequestId, "content_safety_violation");
+                throw new FoundryContentSafetyException(
+                    "The prompt was blocked by the content safety policy.",
+                    exception);
+            }
+            operation.Fail(exception, cancellationToken, status: exception.Status, requestId: trace.RequestId);
+            throw new FoundryGenerationException(
                 $"Prompt rewriting failed with HTTP status {exception.Status}.",
-                exception.Status,
-                GetProviderRequestId(exception),
-                "ClientResult");
-            logger.LogError(
-                safeException,
-                "AI operation {OperationName} failed for provider {Provider} model {Model} at stage {GenerationStage} using endpoint {UpstreamEndpoint} with status {UpstreamStatus} and code {SafeErrorCode} after {ElapsedMs} ms.",
-                "RewritePrompt",
-                "AzureFoundry",
-                _options.PromptModel,
-                "PromptRewrite",
-                _upstreamEndpoint,
-                exception.Status,
-                "ClientResult",
-                stopwatch.ElapsedMilliseconds);
-            throw safeException;
+                exception,
+                exception.Status)
+            {
+                RetryAfter = ImageGenerationRetry.ReadRetryAfter(name =>
+                    exception.GetRawResponse() is { } response &&
+                    response.Headers.TryGetValue(name, out var value) ? value : null)
+            };
+        }
+        catch (Exception exception)
+        {
+            operation.Fail(exception, cancellationToken, requestId: trace.RequestId);
+            throw;
         }
     }
 
@@ -107,25 +110,23 @@ public sealed class FoundryImageClient(
         string prompt,
         byte[]? referenceSheet,
         bool landscape,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        AiGenerationTrace? trace = null)
     {
-        var stopwatch = Stopwatch.StartNew();
-        logger.LogInformation(
-            "AI operation {OperationName} started for provider {Provider} model {Model} at stage {GenerationStage} using endpoint {UpstreamEndpoint}.",
-            "GenerateImage",
-            "AzureFoundry",
-            _options.ImageModel,
-            "ImageGeneration",
-            _upstreamEndpoint);
+        trace ??= new AiGenerationTrace();
+        var (width, height) = GetImageDimensions(landscape);
+        using var capture = AiTraceCapture.Begin(trace, "panel-image", _options.ImageModel, $"{width}x{height}");
+        using var provider = ProviderScope(_options.ImageModel, _generationsEndpoint, trace);
+        var operation = new OperationTelemetry(_logger, "GeneratePanelImage",
+            referenceSheet is null ? "ImageGeneration" : "ImageEdit", "AI");
         try
         {
-            var (width, height) = GetImageDimensions(landscape);
-            GeneratedImage image;
             if (referenceSheet is null)
             {
-                var generated = await GenerateFromPromptAsync(prompt, width, height, cancellationToken);
-                LogCompleted(stopwatch);
-                return generated;
+                var bytes = await GenerateFromPromptAsync(prompt, width, height, cancellationToken, trace);
+                capture.Complete();
+                operation.Complete();
+                return bytes;
             }
             else
             {
@@ -146,129 +147,114 @@ public sealed class FoundryImageClient(
                     content,
                     multipart.Headers.ContentType!.ToString(),
                     new RequestOptions { CancellationToken = cancellationToken });
-#pragma warning disable OPENAI001
-                image = ((GeneratedImageCollection)result).FirstOrDefault()
-                    ?? throw new FoundryGenerationException("The image model returned no image.");
-#pragma warning restore OPENAI001
-            }
+                AiTraceCapture.CaptureRequestId(trace, name =>
+                    result.GetRawResponse().Headers.TryGetValue(name, out var value) ? value : null);
+                AiTraceCapture.CaptureImageResponse(trace, () =>
+                    JsonDocument.Parse(result.GetRawResponse().Content.ToMemory()));
+                using var document = JsonDocument.Parse(result.GetRawResponse().Content.ToMemory());
+                if (!document.RootElement.TryGetProperty("data", out var data) ||
+                    data.ValueKind != JsonValueKind.Array || data.GetArrayLength() == 0)
+                {
+                    throw new FoundryGenerationException("The image model returned no image.");
+                }
 
-            if (image.ImageBytes is not null)
-            {
-                LogCompleted(stopwatch);
-                return image.ImageBytes.ToArray();
-            }
-
-            if (image.ImageUri is not null)
-            {
+                var image = data[0];
                 byte[] bytes;
-                try
+                if (image.TryGetProperty("b64_json", out var encoded) && encoded.ValueKind == JsonValueKind.String &&
+                    encoded.GetString() is { } base64)
                 {
-                    bytes = await httpClient.GetByteArrayAsync(image.ImageUri, cancellationToken);
+                    bytes = Convert.FromBase64String(base64);
                 }
-                catch (HttpRequestException)
+                else if (image.TryGetProperty("url", out var url) && url.ValueKind == JsonValueKind.String &&
+                    url.GetString() is { } imageUrl)
                 {
-                    throw new FoundryGenerationException("The generated image could not be downloaded.");
+                    bytes = await OperationTelemetry.TrackAsync(_logger, "DownloadPanelImage", "Download", "Storage",
+                        async () =>
+                        {
+                            using var suppression = SuppressInstrumentationScope.Begin();
+                            return await httpClient.GetByteArrayAsync(new Uri(imageUrl), cancellationToken);
+                        }, cancellationToken);
+                }
+                else
+                {
+                    throw new FoundryGenerationException("The image model returned no image.");
                 }
 
-                LogCompleted(stopwatch);
+                capture.Complete();
+                operation.Complete();
                 return bytes;
             }
-
-            throw new FoundryGenerationException("The image model returned no image.");
         }
         catch (OperationCanceledException exception)
         {
-            logger.LogWarning(
-                exception,
-                "AI operation {OperationName} ended with outcome {Outcome} for provider {Provider} model {Model} at stage {GenerationStage} using endpoint {UpstreamEndpoint} after {ElapsedMs} ms.",
-                "GenerateImage",
-                cancellationToken.IsCancellationRequested ? "Canceled" : "TimedOut",
-                "AzureFoundry",
-                _options.ImageModel,
-                "ImageGeneration",
-                _upstreamEndpoint,
-                stopwatch.ElapsedMilliseconds);
+            operation.Fail(exception, cancellationToken, requestId: trace.RequestId);
+            capture.Cancel();
             throw;
         }
         catch (HttpRequestException exception)
         {
-            LogFailure(exception, stopwatch, null, null, "HttpRequest");
-            throw new FoundryGenerationException("Image generation request failed.", exception);
-        }
-        catch (ClientResultException exception) when (
-            exception.Status == 400 &&
-            exception.Message.Contains("content_safety_violation", StringComparison.OrdinalIgnoreCase))
-        {
-            var safeException = new FoundryContentSafetyException(
-                "The image was not generated because its prompt or references were blocked by the content safety policy.",
-                exception.Status,
-                GetProviderRequestId(exception),
-                "content_safety_violation");
-            logger.LogWarning(
-                safeException,
-                "AI operation {OperationName} completed with outcome {Outcome} for provider {Provider} model {Model} at stage {GenerationStage} using endpoint {UpstreamEndpoint}, status {UpstreamStatus}, request {ProviderRequestId}, and code {SafeErrorCode} after {ElapsedMs} ms.",
-                "GenerateImage",
-                "ContentSafetyRejected",
-                "AzureFoundry",
-                _options.ImageModel,
-                "ImageGeneration",
-                _upstreamEndpoint,
-                exception.Status,
-                GetProviderRequestId(exception),
-                "content_safety_violation",
-                stopwatch.ElapsedMilliseconds);
-            throw safeException;
+            operation.Fail(exception, cancellationToken, status: (int?)exception.StatusCode, requestId: trace.RequestId);
+            throw new FoundryGenerationException(
+                "Image generation request failed.",
+                exception,
+                exception.StatusCode is null ? null : (int)exception.StatusCode);
         }
         catch (ClientResultException exception)
         {
-            var requestId = GetProviderRequestId(exception);
-            var safeException = new FoundryGenerationException(
+            CaptureFailureRequestId(exception, trace);
+            AiTraceCapture.CaptureImageResponse(trace, () =>
+                JsonDocument.Parse(exception.GetRawResponse()!.Content.ToMemory()));
+            if (exception.Status == 400 &&
+                exception.Message.Contains("content_safety_violation", StringComparison.OrdinalIgnoreCase))
+            {
+                operation.Fail(exception, cancellationToken, "ContentSafetyRejected", exception.Status,
+                    trace.RequestId, "content_safety_violation");
+                throw new FoundryContentSafetyException(
+                    "The image was not generated because its prompt or references were blocked by the content safety policy.",
+                    exception);
+            }
+
+            operation.Fail(exception, cancellationToken, status: exception.Status, requestId: trace.RequestId);
+            throw new FoundryGenerationException(
                 $"Image generation failed with HTTP status {exception.Status}.",
-                exception.Status,
-                requestId,
-                "ClientResult");
-            LogFailure(safeException, stopwatch, exception.Status, requestId, "ClientResult");
-            throw safeException;
+                exception,
+                exception.Status)
+            {
+                RetryAfter = ImageGenerationRetry.ReadRetryAfter(name =>
+                    exception.GetRawResponse() is { } response &&
+                    response.Headers.TryGetValue(name, out var value) ? value : null)
+            };
         }
         catch (FoundryContentSafetyException exception)
         {
-            logger.LogWarning(
-                exception,
-                "AI operation {OperationName} completed with outcome {Outcome} for provider {Provider} model {Model} at stage {GenerationStage} using endpoint {UpstreamEndpoint}, status {UpstreamStatus}, request {ProviderRequestId}, and code {SafeErrorCode} after {ElapsedMs} ms.",
-                "GenerateImage",
-                "ContentSafetyRejected",
-                "AzureFoundry",
-                _options.ImageModel,
-                "ImageGeneration",
-                _upstreamEndpoint,
-                exception.UpstreamStatus,
-                exception.ProviderRequestId,
-                exception.SafeErrorCode,
-                stopwatch.ElapsedMilliseconds);
-            throw;
-        }
-        catch (FoundryGenerationException exception)
-        {
-            LogFailure(
-                exception,
-                stopwatch,
-                exception.UpstreamStatus,
-                exception.ProviderRequestId,
-                exception.SafeErrorCode ?? exception.GetType().Name);
+            operation.Fail(exception, cancellationToken, "ContentSafetyRejected", 400, trace.RequestId,
+                "content_safety_violation");
             throw;
         }
         catch (Exception exception)
         {
-            LogFailure(exception, stopwatch, null, null, exception.GetType().Name);
+            operation.Fail(exception, cancellationToken,
+                status: (exception as FoundryGenerationException)?.Status, requestId: trace.RequestId);
             throw;
         }
     }
+
+    private IDisposable? ProviderScope(string model, Uri endpoint, AiGenerationTrace trace) =>
+        _logger.BeginScope("Provider:{Provider} Model:{Model} UpstreamEndpoint:{UpstreamEndpoint} AttemptId:{AttemptId} StageId:{StageId}",
+            "AzureFoundry", OperationTelemetry.Token(model), OperationTelemetry.Endpoint(endpoint),
+            OperationTelemetry.Id(trace.AttemptId), trace.StageId);
+
+    private static void CaptureFailureRequestId(ClientResultException exception, AiGenerationTrace trace) =>
+        AiTraceCapture.CaptureRequestId(trace, name =>
+            exception.GetRawResponse() is { } response && response.Headers.TryGetValue(name, out var value)
+                ? value : null);
 
     private async Task<byte[]> GenerateFromPromptAsync(
         string prompt,
         int width,
         int height,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        AiGenerationTrace trace)
     {
         var token = await credential.GetTokenAsync(
             new TokenRequestContext(CognitiveServicesScopes),
@@ -286,26 +272,26 @@ public sealed class FoundryImageClient(
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         request.Content.Headers.ContentLength = requestBody.Length;
         using var response = await httpClient.SendAsync(request, cancellationToken);
+        AiTraceCapture.CaptureRequestId(trace, name =>
+            response.Headers.TryGetValues(name, out var values) ? values.FirstOrDefault() : null);
         var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
+        AiTraceCapture.CaptureImageResponse(trace, () => JsonDocument.Parse(responseBody));
         if (!response.IsSuccessStatusCode)
         {
-            var requestId = GetProviderRequestId(response);
-            var errorCode = GetSafeErrorCode(responseBody);
             if ((int)response.StatusCode == 400 &&
                 responseBody.Contains("content_safety_violation", StringComparison.OrdinalIgnoreCase))
             {
                 throw new FoundryContentSafetyException(
-                    "The image was not generated because its prompt was blocked by the content safety policy.",
-                    (int)response.StatusCode,
-                    requestId,
-                    "content_safety_violation");
+                    "The image was not generated because its prompt was blocked by the content safety policy.");
             }
 
             throw new FoundryGenerationException(
                 $"Image generation failed with HTTP status {(int)response.StatusCode}.",
-                (int)response.StatusCode,
-                requestId,
-                errorCode);
+                status: (int)response.StatusCode)
+            {
+                RetryAfter = ImageGenerationRetry.ReadRetryAfter(name =>
+                    response.Headers.TryGetValues(name, out var values) ? values.FirstOrDefault() : null)
+            };
         }
 
         using var document = JsonDocument.Parse(responseBody);
@@ -336,148 +322,43 @@ public sealed class FoundryImageClient(
         return builder.Uri;
     }
 
-    private void LogCompleted(Stopwatch stopwatch) =>
-        logger.LogInformation(
-            "AI operation {OperationName} completed with outcome {Outcome} for provider {Provider} model {Model} in {ElapsedMs} ms.",
-            "GenerateImage",
-            "Succeeded",
-            "AzureFoundry",
-            _options.ImageModel,
-            stopwatch.ElapsedMilliseconds);
-
-    private void LogFailure(
-        Exception exception,
-        Stopwatch stopwatch,
-        int? upstreamStatus,
-        string? providerRequestId,
-        string? safeErrorCode) =>
-        logger.LogError(
-            exception,
-            "AI operation {OperationName} failed for provider {Provider} model {Model} at stage {GenerationStage} using endpoint {UpstreamEndpoint} with status {UpstreamStatus}, request {ProviderRequestId}, and code {SafeErrorCode} after {ElapsedMs} ms.",
-            "GenerateImage",
-            "AzureFoundry",
-            _options.ImageModel,
-            "ImageGeneration",
-            _upstreamEndpoint,
-            upstreamStatus,
-            providerRequestId,
-            safeErrorCode,
-            stopwatch.ElapsedMilliseconds);
-
-    private static string? GetProviderRequestId(HttpResponseMessage response)
-    {
-        foreach (var headerName in new[] { "x-ms-request-id", "apim-request-id", "request-id" })
-        {
-            if (response.Headers.TryGetValues(headerName, out var values))
-            {
-                return SanitizeTelemetryValue(values.FirstOrDefault());
-            }
-        }
-
-        return null;
-    }
-
-    private static string? GetProviderRequestId(ClientResultException exception)
-    {
-        var response = exception.GetRawResponse();
-        foreach (var headerName in new[] { "x-ms-request-id", "apim-request-id", "request-id" })
-        {
-            if (response?.Headers.TryGetValue(headerName, out var value) == true)
-            {
-                return SanitizeTelemetryValue(value);
-            }
-        }
-
-        return null;
-    }
-
-    private static string? SanitizeTelemetryValue(string? value) =>
-        value is { Length: > 0 and <= 128 } &&
-        value.All(character => char.IsLetterOrDigit(character) || character is '_' or '-' or '.')
-            ? value
-            : null;
-
-    private static string? GetSafeErrorCode(string responseBody)
-    {
-        try
-        {
-            using var document = JsonDocument.Parse(responseBody);
-            if (document.RootElement.TryGetProperty("error", out var error) &&
-                error.TryGetProperty("code", out var code) &&
-                code.ValueKind == JsonValueKind.String)
-            {
-                var value = code.GetString();
-                return value is { Length: > 0 and <= 128 } &&
-                       value.All(character => char.IsLetterOrDigit(character) || character is '_' or '-' or '.')
-                    ? value
-                    : null;
-            }
-        }
-        catch (JsonException)
-        {
-        }
-
-        return null;
-    }
-
 }
 
-public class FoundryGenerationException : Exception
+public class FoundryGenerationException : Exception, IImageGenerationRetryAfter
 {
-    public int? UpstreamStatus { get; }
-    public string? ProviderRequestId { get; }
-    public string? SafeErrorCode { get; }
+    public int? Status { get; }
+    public TimeSpan? RetryAfter { get; init; }
 
     public FoundryGenerationException(string message) : base(message)
     {
     }
 
-    public FoundryGenerationException(
-        string message,
-        Exception innerException,
-        int? upstreamStatus = null,
-        string? safeErrorCode = null)
-        : base(message, innerException)
+    public FoundryGenerationException(string message, int status) : base(message)
     {
-        UpstreamStatus = upstreamStatus;
-        SafeErrorCode = safeErrorCode;
+        Status = status;
     }
 
-    public FoundryGenerationException(
-        string message,
-        int? upstreamStatus,
-        string? providerRequestId,
-        string? safeErrorCode)
-        : base(message)
+    public FoundryGenerationException(string message, Exception innerException)
+        : base(message, innerException)
     {
-        UpstreamStatus = upstreamStatus;
-        ProviderRequestId = providerRequestId;
-        SafeErrorCode = safeErrorCode;
+    }
+
+    public FoundryGenerationException(string message, Exception innerException, int? status)
+        : base(message, innerException)
+    {
+        Status = status;
     }
 }
 
 public sealed class FoundryContentSafetyException : FoundryGenerationException
 {
-    public FoundryContentSafetyException(
-        string message,
-        Exception innerException,
-        int? upstreamStatus = null,
-        string? safeErrorCode = null)
-        : base(message, innerException, upstreamStatus, safeErrorCode)
+    public FoundryContentSafetyException(string message, Exception innerException)
+        : base(message, innerException)
     {
     }
 
     public FoundryContentSafetyException(string message)
         : base(message)
-    {
-    }
-
-    public FoundryContentSafetyException(
-        string message,
-        int? upstreamStatus,
-        string? providerRequestId,
-        string? safeErrorCode)
-        : base(message, upstreamStatus, providerRequestId, safeErrorCode)
     {
     }
 }

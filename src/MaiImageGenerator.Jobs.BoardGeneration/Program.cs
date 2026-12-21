@@ -1,14 +1,14 @@
 using Azure.Core;
-using Azure.Storage.Queues;
+using Azure.Messaging.ServiceBus;
 using MaiImageGenerator.Api.Configuration;
 using MaiImageGenerator.Jobs.BoardGeneration.Hosting;
 using MaiImageGenerator.Jobs.BoardGeneration.Services;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Messages;
 using MaiImageGenerator.Shared.Telemetry;
+using MaiImageGenerator.Shared.Services;
 using MDev.Dotnet.AspNetCore.Apis.Extensions;
 using MDev.Dotnet.Azure.CosmosDb.Startup;
-using MDev.Dotnet.Azure.StorageAccount.Settings;
 using MDev.Dotnet.Azure.StorageAccount.Startup;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -18,10 +18,9 @@ using Microsoft.Extensions.Options;
 using OpenAI;
 using OpenAI.Chat;
 using OpenAI.Images;
-using System.Diagnostics;
 using System.ClientModel.Primitives;
 
-const int maximumDequeueCount = 5;
+const int maximumDeliveryCount = 5;
 
 var builder = Host.CreateApplicationBuilder(args);
 
@@ -31,17 +30,22 @@ var credential = builder.Services.GetManagedIdentity(builder.Configuration);
 // Register configuration
 var customMeters = new List<string>
 {
+    ImageGenerationCoordinator.MeterName
 };
 
 builder.RegisterConfiguration()
         .RegisterCosmosDb<MaiImageGeneratorDbContext>(credential)
         .RegisterAzureStorage(credential)
         .BindConfiguration<FoundryOptions>(FoundryOptions.SectionName)
-        .BindConfiguration(out StorageAccountSettings storageSettings, StorageAccountSettings.SectionName);
+        .BindConfiguration<GenerationBudgetOptions>(GenerationBudgetOptions.SectionName);
 
 builder.Services.AddLogging(builder.Configuration, "BoardGenerationJob");
 
 builder.Services.AddSingleton<TokenCredential>(credential);
+var serviceBusNamespace = builder.Configuration["ServiceBus:FullyQualifiedNamespace"]
+    ?? throw new InvalidOperationException("Configuration 'ServiceBus:FullyQualifiedNamespace' is required.");
+var serviceBusClient = new ServiceBusClient(serviceBusNamespace, credential);
+builder.Services.AddSingleton(serviceBusClient);
 builder.Services.AddSingleton(serviceProvider =>
 {
     var options = serviceProvider.GetRequiredService<IOptions<FoundryOptions>>().Value;
@@ -50,7 +54,11 @@ builder.Services.AddSingleton(serviceProvider =>
         serviceProvider.GetRequiredService<TokenCredential>(),
         "https://ai.azure.com/.default");
 #pragma warning disable OPENAI001 // Required for Entra ID token authentication with the OpenAI v1 endpoint.
-    return new OpenAIClient(authenticationPolicy, new OpenAIClientOptions { Endpoint = endpoint });
+    return new OpenAIClient(authenticationPolicy, new OpenAIClientOptions
+    {
+        Endpoint = endpoint,
+        RetryPolicy = new ClientRetryPolicy(maxRetries: 0)
+    });
 #pragma warning restore OPENAI001
 });
 builder.Services.AddSingleton<AIAgent>(serviceProvider =>
@@ -71,29 +79,20 @@ builder.Services.AddSingleton<ImageClient>(serviceProvider =>
 #pragma warning disable OPENAI001 // Required for Entra ID token authentication with the MAI v1 endpoint.
     var client = new OpenAIClient(authenticationPolicy, new OpenAIClientOptions
     {
-        Endpoint = GetMaiImageEndpoint(options.Endpoint)
+        Endpoint = GetMaiImageEndpoint(options.Endpoint),
+        RetryPolicy = new ClientRetryPolicy(maxRetries: 0)
     });
 #pragma warning restore OPENAI001
     return client.GetImageClient(options.ImageModel);
 });
-builder.Services.AddHttpClient<FoundryImageClient>(client => client.Timeout = TimeSpan.FromMinutes(10));
+builder.Services.AddHttpClient<FoundryImageClient>(client => client.Timeout = TimeSpan.FromMinutes(10)).RemoveAllLoggers();
+builder.Services.AddSingleton(serviceProvider =>
+    new ImageGenerationCoordinator(serviceProvider.GetRequiredService<IOptions<FoundryOptions>>().Value,
+        serviceProvider.GetRequiredService<ILogger<ImageGenerationCoordinator>>()));
 
-var notificationQueueOptions = new QueueClientOptions
-{
-    MessageEncoding = storageSettings.QueueMessagesEncodeBase64
-        ? QueueMessageEncoding.Base64
-        : QueueMessageEncoding.None
-};
-builder.Services.AddSingleton(serviceProvider => new PanelGenerationNotifier(
-    new QueueClient(
-        new Uri($"{storageSettings.QueuesEndpoint.TrimEnd('/')}/{PanelGenerationNotifications.Started}"),
-        credential,
-        notificationQueueOptions),
-    new QueueClient(
-        new Uri($"{storageSettings.QueuesEndpoint.TrimEnd('/')}/{PanelGenerationNotifications.Completed}"),
-        credential,
-        notificationQueueOptions),
-    serviceProvider.GetRequiredService<ILogger<PanelGenerationNotifier>>()));
+builder.Services.AddSingleton(new PanelGenerationNotifier(
+    serviceBusClient.CreateSender(PanelGenerationNotifications.Started),
+    serviceBusClient.CreateSender(PanelGenerationNotifications.Completed)));
 builder.Services.AddScoped<ReferenceService>();
 builder.Services.AddScoped<ImageComposer>();
 builder.Services.AddScoped<GenerationService>();
@@ -101,128 +100,104 @@ builder.Services.AddScoped<GenerationService>();
 using var host = builder.Build();
 
 await host.StartAsync();
-var logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("BoardGenerationJob");
+var logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("MaiImageGenerator.BoardGenerationJob");
 
-var queueClientOptions = new QueueClientOptions();
-if (storageSettings.QueueMessagesEncodeBase64)
-    queueClientOptions.MessageEncoding = QueueMessageEncoding.Base64;
-    
-var jobsQueueName = builder.Configuration["Storage:JobsQueueName"] ?? "generation-jobs";
-var jobsQueue = new QueueClient(
-    new Uri($"{storageSettings.QueuesEndpoint.TrimEnd('/')}/{jobsQueueName}"),
-    credential,
-    queueClientOptions);
+var jobsQueueName = builder.Configuration["ServiceBus:JobsQueueName"] ?? "generation-jobs";
+await using var jobsQueue = serviceBusClient.CreateReceiver(
+    jobsQueueName,
+    new ServiceBusReceiverOptions { ReceiveMode = ServiceBusReceiveMode.PeekLock });
 
-var receiveStopwatch = Stopwatch.StartNew();
-logger.LogInformation(
-    "Async dependency {DependencyType} started at stage {GenerationStage}.",
-    "Queue",
-    "ReceiveBoard");
-var received = await jobsQueue.ReceiveMessageAsync(TimeSpan.FromHours(6));
-if (received.Value is null)
+var stopping = host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
+var queueMessage = await OperationTelemetry.TrackAsync(logger, "ReceiveBoard", "Receive", "Queue",
+    () => jobsQueue.ReceiveMessageAsync(TimeSpan.FromSeconds(30), stopping), stopping);
+if (queueMessage is null)
 {
-    logger.LogInformation(
-        "Async dependency {DependencyType} completed with outcome {Outcome} in {ElapsedMs} ms.",
-        "Queue",
-        "NoMessage",
-        receiveStopwatch.ElapsedMilliseconds);
+    logger.LogInformation("No board generation message is available.");
     await host.StopAsync();
     return 0;
 }
 
-var queueMessage = received.Value;
-logger.LogInformation(
-    "Async dependency {DependencyType} completed with outcome {Outcome} in {ElapsedMs} ms.",
-    "Queue",
-    "MessageReceived",
-    receiveStopwatch.ElapsedMilliseconds);
-BoardGenerationRequestMessage? request = null;
+using var processingCancellation = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+using var renewalCancellation = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+using var deliveryScope = logger.BeginScope("QueueSequenceNumber:{QueueSequenceNumber} DeliveryCount:{DeliveryCount}",
+    queueMessage.SequenceNumber, queueMessage.DeliveryCount);
+Task renewalTask = Task.CompletedTask;
+System.Diagnostics.Activity? activity = null;
+IDisposable? operationScope = null;
+OperationTelemetry? processing = null;
 try
 {
-    request = queueMessage.Body.ToObjectFromJson<BoardGenerationRequestMessage>()
+    var request = queueMessage.Body.ToObjectFromJson<BoardGenerationRequestMessage>()
         ?? throw new InvalidDataException("The queue message body is empty.");
-    using var activity = OperationTelemetry.StartConsumerActivity("Process board generation message", request.TraceParent);
-    using var operationScope = logger.BeginScope(
-        "OperationId:{OperationId} GenerationId:{GenerationId} ProjectId:{ProjectId} QueueMessageId:{QueueMessageId} Attempt:{Attempt}",
-        request.BoardId,
-        request.BoardId,
-        request.ProjectId,
-        queueMessage.MessageId,
-        queueMessage.DequeueCount);
-    var operationStopwatch = Stopwatch.StartNew();
-    logger.LogInformation(
-        "Async operation {OperationName} started at stage {GenerationStage}.",
-        "ProcessBoardMessage",
-        "GenerateBoard");
+    activity = OperationTelemetry.StartConsumerActivity("Process board generation message", request.TraceParent);
+    operationScope = logger.BeginScope(
+        "OperationId:{OperationId} GenerationId:{GenerationId} ProjectId:{ProjectId} PanelNumber:{PanelNumber}",
+        OperationTelemetry.Id(request.CommandId ?? request.RunId ?? request.BoardId),
+        OperationTelemetry.Id(request.BoardId), OperationTelemetry.Id(request.ProjectId), request.PanelNumber);
+    processing = new OperationTelemetry(logger, "ProcessBoardMessage", "Dispatch", "Queue");
+    renewalTask = RenewMessageLockAsync(jobsQueue, queueMessage, processingCancellation, renewalCancellation.Token, logger);
     using var scope = host.Services.CreateScope();
-    await scope.ServiceProvider.GetRequiredService<GenerationService>()
-        .ProcessAsync(request, CancellationToken.None);
-    await jobsQueue.DeleteMessageAsync(queueMessage.MessageId, queueMessage.PopReceipt);
-    logger.LogInformation(
-        "Async operation {OperationName} completed with outcome {Outcome} in {ElapsedMs} ms.",
-        "ProcessBoardMessage",
-        "Succeeded",
-        operationStopwatch.ElapsedMilliseconds);
-    await host.StopAsync();
-    return 0;
+    var wakeupScheduled = false;
+    try
+    {
+        await scope.ServiceProvider.GetRequiredService<GenerationService>()
+            .ProcessAsync(request, processingCancellation.Token);
+    }
+    catch (PanelCommandBusyException exception)
+    {
+        await using var sender = serviceBusClient.CreateSender(jobsQueueName);
+        await OperationTelemetry.TrackAsync(logger, "SchedulePanelWakeup", "Schedule", "Queue",
+            () => PanelCommandWakeup.ScheduleAsync(sender, queueMessage, request.CommandId!,
+                exception.RetryAt, processingCancellation.Token), processingCancellation.Token);
+        wakeupScheduled = true;
+        // Complete below only after scheduling succeeds. Scheduling failures take the normal
+        // abandonment path, never acknowledge work with no recovery delivery.
+    }
+    renewalCancellation.Cancel();
+    await ObserveRenewalAsync(renewalTask);
+    await OperationTelemetry.TrackAsync(logger, "SettleBoardDelivery", "Complete", "Queue",
+        () => jobsQueue.CompleteMessageAsync(queueMessage, CancellationToken.None), CancellationToken.None);
+    processing.Complete(wakeupScheduled ? "RetryScheduled" : "Acknowledged");
 }
-catch (OperationCanceledException exception)
+catch (OperationCanceledException exception) when (stopping.IsCancellationRequested)
 {
-    logger.LogWarning(
-        exception,
-        "Async operation {OperationName} ended with outcome {Outcome} at stage {GenerationStage} for operation {OperationId}, generation {GenerationId}, project {ProjectId}, queue message {QueueMessageId}, and attempt {Attempt}.",
-        "ProcessBoardMessage",
-        "TimedOut",
-        "GenerateBoard",
-        request?.BoardId,
-        request?.BoardId,
-        request?.ProjectId,
-        queueMessage.MessageId,
-        queueMessage.DequeueCount);
-    await host.StopAsync();
-    return 1;
+    renewalCancellation.Cancel();
+    await ObserveRenewalAsync(renewalTask);
+    processing?.Fail(exception, stopping);
+    await OperationTelemetry.TrackAsync(logger, "SettleBoardDelivery", "Abandon", "Queue",
+        () => jobsQueue.AbandonMessageAsync(queueMessage, cancellationToken: CancellationToken.None), CancellationToken.None);
+    return 0;
 }
 catch (Exception exception)
 {
-    if (queueMessage.DequeueCount >= maximumDequeueCount)
+    renewalCancellation.Cancel();
+    await ObserveRenewalAsync(renewalTask);
+    var deadLetter = queueMessage.DeliveryCount >= maximumDeliveryCount;
+    processing ??= new OperationTelemetry(logger, "ProcessBoardMessage", "Decode", "Queue");
+    processing.Fail(exception, processingCancellation.Token, deadLetter ? "TerminalFailure" : "RetryScheduled",
+        errorCode: exception is OperationCanceledException
+            ? OperationTelemetry.FailureOutcome(exception, processingCancellation.Token) : null);
+    if (deadLetter)
     {
-        logger.LogError(
-            exception,
-            "Async operation {OperationName} failed with outcome {Outcome} at stage {GenerationStage} for operation {OperationId}, generation {GenerationId}, project {ProjectId}, queue message {QueueMessageId}, and attempt {Attempt}.",
-            "ProcessBoardMessage",
-            "TerminalFailure",
-            "GenerateBoard",
-            request?.BoardId,
-            request?.BoardId,
-            request?.ProjectId,
-            queueMessage.MessageId,
-            queueMessage.DequeueCount);
-        await jobsQueue.DeleteMessageAsync(queueMessage.MessageId, queueMessage.PopReceipt);
-        logger.LogError(
-            "Async dependency {DependencyType} completed with outcome {Outcome} for queue message {QueueMessageId} after {Attempt} attempts.",
-            "Queue",
-            "DeletedAfterTerminalFailure",
-            queueMessage.MessageId,
-            queueMessage.DequeueCount);
+        await OperationTelemetry.TrackAsync(logger, "SettleBoardDelivery", "DeadLetter", "Queue",
+            () => jobsQueue.DeadLetterMessageAsync(queueMessage, "MaximumDeliveryCountExceeded",
+                exception.GetType().Name, CancellationToken.None), CancellationToken.None);
     }
     else
     {
-        logger.LogWarning(
-            exception,
-            "Async operation {OperationName} failed with outcome {Outcome} at stage {GenerationStage} for operation {OperationId}, generation {GenerationId}, project {ProjectId}, queue message {QueueMessageId}, and attempt {Attempt}; queue redelivery will retry it.",
-            "ProcessBoardMessage",
-            "RetryScheduled",
-            "GenerateBoard",
-            request?.BoardId,
-            request?.BoardId,
-            request?.ProjectId,
-            queueMessage.MessageId,
-            queueMessage.DequeueCount);
+        await OperationTelemetry.TrackAsync(logger, "SettleBoardDelivery", "Abandon", "Queue",
+            () => jobsQueue.AbandonMessageAsync(queueMessage, cancellationToken: CancellationToken.None), CancellationToken.None);
     }
 
-    await host.StopAsync();
     return 1;
 }
+finally
+{
+    operationScope?.Dispose();
+    activity?.Dispose();
+    await host.StopAsync(CancellationToken.None);
+}
+return 0;
 
 static Uri GetMaiImageEndpoint(string endpoint)
 {
@@ -236,4 +211,53 @@ static Uri GetMaiImageEndpoint(string endpoint)
     builder.Path = "/mai/v1";
     builder.Query = string.Empty;
     return builder.Uri;
+}
+
+static async Task RenewMessageLockAsync(
+    ServiceBusReceiver receiver,
+    ServiceBusReceivedMessage message,
+    CancellationTokenSource processingCancellation,
+    CancellationToken renewalCancellation,
+    ILogger logger)
+{
+    var delay = TimeSpan.FromMinutes(2);
+    while (!renewalCancellation.IsCancellationRequested)
+    {
+        try
+        {
+            await Task.Delay(delay, renewalCancellation);
+            await receiver.RenewMessageLockAsync(message, renewalCancellation);
+            delay = TimeSpan.FromMinutes(2);
+        }
+        catch (OperationCanceledException) when (renewalCancellation.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (ServiceBusException exception) when (
+            exception.IsTransient &&
+            message.LockedUntil > DateTimeOffset.UtcNow.AddSeconds(15))
+        {
+            logger.LogWarning("Transient failure renewing the lock for delivery {QueueSequenceNumber}: {SafeErrorCode}.",
+                message.SequenceNumber, exception.Reason);
+            delay = TimeSpan.FromSeconds(5);
+        }
+        catch (Exception exception)
+        {
+            logger.LogError("Lost the lock for delivery {QueueSequenceNumber}; cancelling generation ({SafeErrorCode}).",
+                message.SequenceNumber, exception.GetType().Name);
+            processingCancellation.Cancel();
+            return;
+        }
+    }
+}
+
+static async Task ObserveRenewalAsync(Task renewalTask)
+{
+    try
+    {
+        await renewalTask;
+    }
+    catch (OperationCanceledException)
+    {
+    }
 }

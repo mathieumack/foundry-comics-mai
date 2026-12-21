@@ -15,6 +15,8 @@ This environment is intended solely for training and discovery of Azure services
 
 GitHub Actions setup additionally requires [GitHub CLI](https://cli.github.com/) locally. The workflow installs .NET 10 and azd, and signs both azd and Azure CLI in with OIDC. Parameter mappings for pipeline configuration are maintained in `infra/main.parameters.json` alongside `infra/main.bicepparam`; see [deployment](deployment.md#configure-github-actions).
 
+Pull-request validation and GitHub Actions-based Copilot setup are separate, credential-free workflows using .NET 10, PowerShell, and Azure CLI/Bicep on Ubuntu. They do not need an azd environment or Azure login. See [agent development](agent-development.md#setup-and-validation) for execution-environment limits and required-check setup.
+
 ```powershell
 dotnet --version
 pwsh --version
@@ -25,7 +27,7 @@ azd version
 
 ## Azure access
 
-You need an Azure subscription and a Microsoft Entra tenant where you can create the resources declared in `infra/main.bicep` and create role assignments. This includes permission to create a shared Azure Monitor Workbook; resource-group Contributor normally includes `Microsoft.Insights/workbooks/write`. By default, the deployment also creates or updates an Entra application through the Microsoft Graph Bicep extension, requiring the corresponding Graph permissions.
+You need an Azure subscription and a Microsoft Entra tenant where you can create the resources declared in `infra/main.bicep` and create role assignments. By default, the deployment also creates or updates an Entra application through the Microsoft Graph Bicep extension, requiring the corresponding Graph permissions.
 
 Alternatively, set `EXISTING_ENTRA_CLIENT_ID` to reuse a preconfigured authentication application in the deployment tenant. Both Graph modules are then skipped, so the deployment identity does not need Graph application-management rights. An authorized administrator must configure the API scope, permissions/consent, and SPA redirect URIs separately. The API identifier URI defaults to `api://comics-<environment-name>`; use `EXISTING_ENTRA_API_AUDIENCE` for a different URI. See [authentication application management](deployment.md#choose-authentication-application-management) for the contract and CD setup.
 
@@ -37,7 +39,7 @@ The default primary location is `swedencentral`. Static Web Apps is explicitly p
 
 - `MAI-Thinking-1`, version `2026-06-01`, with `GlobalStandard` capacity 500.
 - `MAI-Image-2.5-Pro`, version `2026-06-19`, with `GlobalStandard` capacity 2.
-- Azure AI Search Standard, Azure SignalR Service Standard, Cosmos DB, Container Apps, Container Registry Premium, and the required private endpoint types.
+- Azure AI Search Standard, Azure SignalR Service Standard, Azure Service Bus Premium, Cosmos DB, Container Apps, Container Registry Premium, and the required private endpoint types. Service Bus Premium is required because this deployment disables public access and uses a private endpoint.
 
 Catalog availability does not reserve capacity. Confirm model quota separately in Microsoft Foundry or through your Azure quota process. If a model version or capacity is unavailable, update and validate the Bicep model definitions before provisioning.
 
@@ -54,8 +56,8 @@ For automation, use the object ID of the deployment service principal or workloa
 
 ## Cost and production readiness
 
-The environment creates billable AI model deployments, AI Search Standard, SignalR Service Standard, Container Registry Premium, networking, storage, Cosmos DB, monitoring, a shared Azure Monitor Workbook, and two event-driven Container Apps Jobs: one for board generation and one for book-plan generation. The workbook has no separate ingestion pipeline; its queries use the existing Application Insights and Log Analytics data, whose ingestion and retention remain billable. Review current Azure pricing and quotas before deployment.
+The environment creates billable AI model deployments, AI Search Standard, SignalR Service Standard, Service Bus Premium, Container Registry Premium, networking, storage, Cosmos DB, monitoring, and two event-driven Container Apps Jobs: one for board generation and one for book-plan generation. Review current Azure pricing and quotas before deployment.
 
 Create a budget and cost alerts, use non-sensitive training inputs, and plan environment teardown. Event-driven jobs can scale to zero, but that does not make the complete environment free while idle. AI Search and the Foundry capability host are provisioned even though current generation flows do not use search retrieval or hosted-agent orchestration.
 
-The repository is not intended for production use. Any independent adaptation would need its own assessment of content safety, private ingress, CORS, availability, backup and retention, alerting, rate limits, image moderation, and lifecycle policies. MIT grants no warranty or production-readiness guarantee.
+The repository is not intended for production use. Confirmed project deletion removes every stored blob version and the deployment disables blob soft delete, so deleted project artifacts cannot be recovered through the application's storage account. Any independent adaptation would need its own assessment of content safety, private ingress, CORS, availability, backup and retention, alerting, rate limits, image moderation, and lifecycle policies. MIT grants no warranty or production-readiness guarantee.

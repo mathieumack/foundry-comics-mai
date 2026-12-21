@@ -1,30 +1,38 @@
-using System.Diagnostics;
+using System.ClientModel;
 using System.Text.Json;
 using Azure.Storage.Blobs;
 using MaiImageGenerator.Api.Configuration;
 using MaiImageGenerator.Api.Contracts;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Data.Entities;
+using MaiImageGenerator.Shared.Generation;
 using MaiImageGenerator.Shared.Messages;
+using MaiImageGenerator.Shared.Services;
 using MaiImageGenerator.Shared.Telemetry;
 using Microsoft.Agents.AI;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using OpenAI;
 using OpenAI.Chat;
-using System.ClientModel;
 
 namespace MaiImageGenerator.Api.Services;
 
 public sealed class BookService
 {
     private const int MaximumChapterCount = 30;
-    private readonly AIAgent _agent;
+    private const string Instructions = """
+        You are a professional book editor and fiction writer. Follow the requested output format exactly,
+        preserve the supplied plot and character continuity, and do not add Markdown or commentary unless asked.
+        """;
+    private readonly ChatClient _client;
     private readonly MaiImageGeneratorDbContext _dbContext;
     private readonly IImageGenerator _imageGenerator;
     private readonly BlobContainerClient _container;
     private readonly BookPlanGenerationQueue _generationQueue;
+    private readonly ImageGenerationCoordinator _imageGeneration;
     private readonly ILogger<BookService> _logger;
-    private readonly FoundryOptions _options;
+    private readonly string _promptModel;
+    private readonly string _imageModel;
 
     public BookService(
         OpenAIClient client,
@@ -33,20 +41,18 @@ public sealed class BookService
         IImageGenerator imageGenerator,
         BlobServiceClient blobServiceClient,
         BookPlanGenerationQueue generationQueue,
+        ImageGenerationCoordinator imageGeneration,
         ILogger<BookService> logger)
     {
-        _agent = client.GetChatClient(options.Value.PromptModel).AsAIAgent(
-            instructions: """
-                You are a professional book editor and fiction writer. Follow the requested output format exactly,
-                preserve the supplied plot and character continuity, and do not add Markdown or commentary unless asked.
-                """,
-            name: "BookWriter");
+        _client = client.GetChatClient(options.Value.PromptModel);
         _dbContext = dbContext;
         _imageGenerator = imageGenerator;
         _container = blobServiceClient.GetBlobContainerClient("generations");
         _generationQueue = generationQueue;
+        _imageGeneration = imageGeneration;
         _logger = logger;
-        _options = options.Value;
+        _promptModel = options.Value.PromptModel;
+        _imageModel = options.Value.ImageModel;
     }
 
     public async Task<BookPlanResponse> GeneratePlanAsync(
@@ -55,28 +61,22 @@ public sealed class BookService
         CancellationToken cancellationToken)
     {
         EnsureBook(project);
+        BookImageGenerationLease.EnsureInactive(project);
         if (chapterCount is < 1 or > MaximumChapterCount)
         {
             throw new ArgumentException($"A book plan requires between 1 and {MaximumChapterCount} chapters.");
         }
 
         var requestId = Guid.NewGuid().ToString("N");
-        using var scope = _logger.BeginScope(
-            "OperationId:{OperationId} ProjectId:{ProjectId}",
-            requestId,
-            project.Id);
-        var stopwatch = Stopwatch.StartNew();
-        _logger.LogInformation(
-            "Async operation {OperationName} started at stage {GenerationStage}.",
-            "GenerateBookPlan",
-            "DatabasePersist");
+        using var operationScope = _logger.BeginScope("OperationId:{OperationId} ProjectId:{ProjectId}",
+            OperationTelemetry.Id(requestId), OperationTelemetry.Id(project.Id));
         project.BookPlan ??= new BookPlan();
         project.BookPlan.GenerationRequestId = requestId;
         project.BookPlan.Status = GenerationStatus.Pending;
         project.BookPlan.Prompt = null;
         project.BookPlan.Error = null;
-        project.UpdatedAt = DateTimeOffset.UtcNow;
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        await OperationTelemetry.TrackAsync(_logger, "SubmitBookPlan", "PersistPendingPlan", "Database",
+            () => SaveAsync(project, cancellationToken), cancellationToken);
 
         try
         {
@@ -88,39 +88,16 @@ public sealed class BookService
                 ChapterCount = chapterCount,
                 TraceParent = OperationTelemetry.CurrentTraceParent
             };
-            await _generationQueue.EnqueueAsync(message, cancellationToken);
-            _logger.LogInformation(
-                "Async operation {OperationName} completed with outcome {Outcome} in {ElapsedMs} ms.",
-                "GenerateBookPlan",
-                "Queued",
-                stopwatch.ElapsedMilliseconds);
+            await OperationTelemetry.TrackAsync(_logger, "SubmitBookPlan", "Enqueue", "Queue",
+                () => _generationQueue.EnqueueAsync(message, cancellationToken), cancellationToken);
         }
-        catch (OperationCanceledException exception)
+        catch (Exception)
         {
-            _logger.LogWarning(
-                exception,
-                "Async operation {OperationName} canceled at stage {GenerationStage} after {ElapsedMs} ms.",
-                "GenerateBookPlan",
-                "Queue",
-                stopwatch.ElapsedMilliseconds);
             project.BookPlan.Status = GenerationStatus.Failed;
             project.BookPlan.Error = "The book plan could not be queued. Retry planning to try again.";
             project.UpdatedAt = DateTimeOffset.UtcNow;
-            await _dbContext.SaveChangesAsync(CancellationToken.None);
-            throw;
-        }
-        catch (Exception exception)
-        {
-            _logger.LogError(
-                exception,
-                "Async operation {OperationName} failed at stage {GenerationStage} after {ElapsedMs} ms.",
-                "GenerateBookPlan",
-                "Queue",
-                stopwatch.ElapsedMilliseconds);
-            project.BookPlan.Status = GenerationStatus.Failed;
-            project.BookPlan.Error = "The book plan could not be queued. Retry planning to try again.";
-            project.UpdatedAt = DateTimeOffset.UtcNow;
-            await _dbContext.SaveChangesAsync(CancellationToken.None);
+            await OperationTelemetry.TrackAsync(_logger, "SubmitBookPlan", "PersistFailure", "Database",
+                () => _dbContext.SaveChangesAsync(CancellationToken.None), CancellationToken.None);
             throw;
         }
 
@@ -133,6 +110,7 @@ public sealed class BookService
         CancellationToken cancellationToken)
     {
         EnsureBook(project);
+        BookImageGenerationLease.EnsureInactive(project);
         if (request.Chapters.Count is < 1 or > MaximumChapterCount ||
             request.Chapters.Any(chapter =>
                 string.IsNullOrWhiteSpace(chapter.Title) ||
@@ -171,7 +149,11 @@ public sealed class BookService
                     ImagePrompt = chapter.ImagePrompt?.Trim(),
                     ImageBlobName = saved?.ImageBlobName,
                     ImageStatus = saved?.ImageStatus ?? GenerationStatus.Pending,
-                    ImageError = saved?.ImageError
+                    ImageError = saved?.ImageError,
+                    ImageGenerationRequestId = saved?.ImageGenerationRequestId,
+                    ImageGenerationStartedAt = saved?.ImageGenerationStartedAt,
+                    ProseTraces = saved?.ProseTraces.Select(AiTraceCapture.Clone).ToList() ?? [],
+                    ImageTraces = saved?.ImageTraces.Select(AiTraceCapture.Clone).ToList() ?? []
                 };
             })
             .ToList();
@@ -180,8 +162,7 @@ public sealed class BookService
         project.BookPlan.Chapters = chapters;
         project.BookPlan.Status = GenerationStatus.Completed;
         project.BookPlan.Error = null;
-        project.UpdatedAt = DateTimeOffset.UtcNow;
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        await SaveAsync(project, cancellationToken);
         return ToResponse(project);
     }
 
@@ -196,96 +177,68 @@ public sealed class BookService
         string chapterId,
         CancellationToken cancellationToken)
     {
+        BookImageGenerationLease.EnsureInactive(project);
         var chapter = FindChapter(project, chapterId);
-        var telemetryProjectId = Guid.Parse(project.Id).ToString("D");
-        var telemetryChapterId = Guid.ParseExact(chapter.Id, "N").ToString("N");
-        using var scope = _logger.BeginScope(
-            "OperationId:{OperationId} ProjectId:{ProjectId} ChapterId:{ChapterId}",
-            telemetryChapterId,
-            telemetryProjectId,
-            telemetryChapterId);
-        var stopwatch = Stopwatch.StartNew();
-        _logger.LogInformation(
-            "AI operation {OperationName} started for provider {Provider} model {Model} at stage {GenerationStage} using endpoint {UpstreamEndpoint}.",
-            "GenerateChapterProse",
-            "AzureFoundry",
-            _options.PromptModel,
-            "PromptModel",
-            new Uri(_options.Endpoint).GetLeftPart(UriPartial.Authority));
+        using var operationScope = _logger.BeginScope("ProjectId:{ProjectId} ChapterId:{ChapterId}",
+            OperationTelemetry.Id(project.Id), OperationTelemetry.Id(chapter.Id));
         chapter.ProseStatus = GenerationStatus.Processing;
         chapter.ProseError = null;
         chapter.ProsePrompt = BuildProsePrompt(project, chapter);
-        await SaveAsync(project, cancellationToken);
+        var trace = new AiGenerationTrace
+        {
+            Operation = "chapter-prose", Model = _promptModel, StartedAt = DateTimeOffset.UtcNow
+        };
+        chapter.ProseTraces.Add(trace);
+        await OperationTelemetry.TrackAsync(_logger, "GenerateChapterProse", "PersistProcessing", "Database",
+            () => SaveAsync(project, cancellationToken), cancellationToken);
 
+        using var provider = _logger.BeginScope("Provider:{Provider} Model:{Model}",
+            "AzureFoundry", OperationTelemetry.Token(_promptModel));
+        var operation = new OperationTelemetry(_logger, "GenerateChapterProse", "WriteProse", "AI");
         try
         {
-            var response = await _agent.RunAsync(chapter.ProsePrompt, cancellationToken: cancellationToken);
-            var prose = response.ToString().Trim();
-            if (string.IsNullOrWhiteSpace(prose))
+            using var capture = AiTraceCapture.Begin(trace, "chapter-prose", _promptModel);
+            try
             {
-                throw new JsonException("The prompt model returned no chapter prose.");
-            }
+                var agent = new FoundryChatTraceClient(_client, trace).AsAIAgent(
+                    instructions: Instructions, name: "BookWriter");
+                var response = await agent.RunAsync(chapter.ProsePrompt, cancellationToken: cancellationToken);
+                var prose = response.ToString().Trim();
+                if (string.IsNullOrWhiteSpace(prose))
+                {
+                    throw new JsonException("The prompt model returned no chapter prose.");
+                }
 
-            chapter.Prose = prose;
-            chapter.ProseStatus = GenerationStatus.Completed;
-            _logger.LogInformation(
-                "AI operation {OperationName} completed with outcome {Outcome} for provider {Provider} model {Model} in {ElapsedMs} ms.",
-                "GenerateChapterProse",
-                "Succeeded",
-                "AzureFoundry",
-                _options.PromptModel,
-                stopwatch.ElapsedMilliseconds);
+                chapter.Prose = prose;
+                chapter.ProseStatus = GenerationStatus.Completed;
+                capture.Complete();
+                operation.Complete();
+            }
+            catch (OperationCanceledException exception)
+            {
+                operation.Fail(exception, cancellationToken, requestId: trace.RequestId);
+                capture.Cancel();
+                throw;
+            }
         }
-        catch (OperationCanceledException exception)
+        catch (OperationCanceledException)
         {
             chapter.ProseStatus = GenerationStatus.Pending;
             chapter.ProseError = "Chapter prose generation was interrupted and can be retried.";
-            await SaveAsync(project, CancellationToken.None);
-            _logger.LogWarning(
-                exception,
-                "AI operation {OperationName} ended with outcome {Outcome} for provider {Provider} model {Model} at stage {GenerationStage} after {ElapsedMs} ms.",
-                "GenerateChapterProse",
-                cancellationToken.IsCancellationRequested ? "Canceled" : "TimedOut",
-                "AzureFoundry",
-                _options.PromptModel,
-                "PromptModel",
-                stopwatch.ElapsedMilliseconds);
+            await OperationTelemetry.TrackAsync(_logger, "GenerateChapterProse", "PersistInterrupted", "Database",
+                () => SaveAsync(project, CancellationToken.None), CancellationToken.None);
             throw;
-        }
-        catch (ClientResultException exception)
-        {
-            chapter.ProseStatus = GenerationStatus.Failed;
-            chapter.ProseError = "Chapter prose generation failed. This chapter can be retried independently.";
-            var safeException = new FoundryGenerationException(
-                $"Chapter prose generation failed with HTTP status {exception.Status}.");
-            _logger.LogError(
-                safeException,
-                "AI operation {OperationName} failed for provider {Provider} model {Model} at stage {GenerationStage} using endpoint {UpstreamEndpoint} with status {UpstreamStatus}, request {ProviderRequestId}, and code {SafeErrorCode} after {ElapsedMs} ms.",
-                "GenerateChapterProse",
-                "AzureFoundry",
-                _options.PromptModel,
-                "PromptModel",
-                new Uri(_options.Endpoint).GetLeftPart(UriPartial.Authority),
-                exception.Status,
-                GetProviderRequestId(exception),
-                "ClientResult",
-                stopwatch.ElapsedMilliseconds);
         }
         catch (Exception exception)
         {
+            operation.Fail(exception, cancellationToken, status: (exception as ClientResultException)?.Status,
+                requestId: trace.RequestId);
             chapter.ProseStatus = GenerationStatus.Failed;
             chapter.ProseError = "Chapter prose generation failed. This chapter can be retried independently.";
-            _logger.LogError(
-                exception,
-                "AI operation {OperationName} failed for provider {Provider} model {Model} at stage {GenerationStage} after {ElapsedMs} ms.",
-                "GenerateChapterProse",
-                "AzureFoundry",
-                _options.PromptModel,
-                "PromptModel",
-                stopwatch.ElapsedMilliseconds);
         }
 
-        await SaveAsync(project, CancellationToken.None);
+        await OperationTelemetry.TrackAsync(_logger, "GenerateChapterProse", "PersistResult", "Database",
+            () => SaveAsync(project, CancellationToken.None), CancellationToken.None);
         return ToResponse(project);
     }
 
@@ -294,71 +247,237 @@ public sealed class BookService
         string chapterId,
         CancellationToken cancellationToken)
     {
+        EnsureBookPlanReady(project);
         var chapter = FindChapter(project, chapterId);
-        var telemetryProjectId = Guid.Parse(project.Id).ToString("D");
-        var telemetryChapterId = Guid.ParseExact(chapter.Id, "N").ToString("N");
-        using var scope = _logger.BeginScope(
-            "OperationId:{OperationId} ProjectId:{ProjectId} ChapterId:{ChapterId}",
-            telemetryChapterId,
-            telemetryProjectId,
-            telemetryChapterId);
-        var stopwatch = Stopwatch.StartNew();
-        _logger.LogInformation(
-            "Async operation {OperationName} started at stage {GenerationStage}.",
-            "GenerateChapterImage",
-            "ImageProvider");
-        chapter.ImageStatus = GenerationStatus.Processing;
-        chapter.ImageError = null;
-        chapter.ImagePrompt = string.IsNullOrWhiteSpace(chapter.ImagePrompt)
-            ? $"Book illustration, no text. {project.Context} Chapter: {chapter.Title}. {chapter.Summary} Continuity: {chapter.Continuity}"
-            : chapter.ImagePrompt.Trim();
-        await SaveAsync(project, cancellationToken);
+        if (BookImageGenerationLease.IsActive(project, DateTimeOffset.UtcNow))
+        {
+            return ToResponse(project);
+        }
 
+        return await GenerateImagesCoreAsync(project, [chapter], cancellationToken);
+    }
+
+    public async Task<BookPlanResponse> GenerateRemainingImagesAsync(
+        ProjectDocument project,
+        CancellationToken cancellationToken)
+    {
+        EnsureBook(project);
+        EnsureBookPlanReady(project);
+        if (BookImageGenerationLease.IsActive(project, DateTimeOffset.UtcNow))
+        {
+            return ToResponse(project);
+        }
+
+        var chapters = project.BookPlan?.Chapters
+            .Where(chapter =>
+                chapter.ImageStatus != GenerationStatus.Completed &&
+                !HasActiveImageGenerationLease(chapter))
+            .ToArray() ?? [];
+        return await GenerateImagesCoreAsync(project, chapters, cancellationToken);
+    }
+
+    private async Task<BookPlanResponse> GenerateImagesCoreAsync(
+        ProjectDocument project,
+        IReadOnlyCollection<BookChapter> chapters,
+        CancellationToken cancellationToken)
+    {
+        if (chapters.Count == 0)
+        {
+            return ToResponse(project);
+        }
+
+        var requestId = Guid.NewGuid().ToString("N");
+        var startedAt = DateTimeOffset.UtcNow;
+        using var batchCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        batchCancellation.CancelAfter(BookImageGenerationLease.BatchTimeout);
+        var batchToken = batchCancellation.Token;
+        project.BookPlan!.ImageGenerationRequestId = requestId;
+        project.BookPlan.ImageGenerationStartedAt = startedAt;
+        foreach (var chapter in chapters)
+        {
+            chapter.ImageStatus = GenerationStatus.Processing;
+            chapter.ImageError = null;
+            chapter.ImageGenerationRequestId = requestId;
+            chapter.ImageGenerationStartedAt = startedAt;
+            chapter.ImagePrompt = string.IsNullOrWhiteSpace(chapter.ImagePrompt)
+                ? $"Book illustration, no text. {project.Context} Chapter: {chapter.Title}. {chapter.Summary} Continuity: {chapter.Continuity}"
+                : chapter.ImagePrompt.Trim();
+            chapter.ImageTraces.Add(new AiGenerationTrace
+            {
+                Operation = "chapter-image",
+                Model = _imageModel,
+                StartedAt = startedAt
+            });
+        }
+
+        project.UpdatedAt = DateTimeOffset.UtcNow;
         try
         {
-            var image = await _imageGenerator.GenerateAsync(chapter.ImagePrompt, null, cancellationToken);
-            var blobName = ArtifactPathBuilder.GetGenerationBlobName(
-                project.OwnerId,
-                Guid.Parse(project.Id),
-                $"chapter-{chapter.Id}.png");
-            await _container.GetBlobClient(blobName).UploadAsync(BinaryData.FromBytes(image), overwrite: true, cancellationToken);
-            chapter.ImageBlobName = blobName;
-            chapter.ImageStatus = GenerationStatus.Completed;
-            _logger.LogInformation(
-                "Async operation {OperationName} completed with outcome {Outcome} in {ElapsedMs} ms.",
-                "GenerateChapterImage",
-                "Succeeded",
-                stopwatch.ElapsedMilliseconds);
+            await _dbContext.SaveChangesAsync(cancellationToken);
         }
-        catch (OperationCanceledException exception)
+        catch (DbUpdateConcurrencyException)
         {
-            chapter.ImageStatus = GenerationStatus.Pending;
-            chapter.ImageError = "Chapter image generation was interrupted and can be retried.";
-            await SaveAsync(project, CancellationToken.None);
-            _logger.LogWarning(
-                exception,
-                "Async operation {OperationName} ended with outcome {Outcome} at stage {GenerationStage} after {ElapsedMs} ms.",
-                "GenerateChapterImage",
-                cancellationToken.IsCancellationRequested ? "Canceled" : "TimedOut",
-                "ImageProviderOrStorage",
-                stopwatch.ElapsedMilliseconds);
+            var current = await LoadCurrentProjectAsync(project, cancellationToken);
+            if (current is not null && BookImageGenerationLease.IsActive(current, DateTimeOffset.UtcNow))
+            {
+                return ToResponse(current);
+            }
+
+            if (current?.BookPlan?.Chapters.Any(chapter =>
+                    chapter.ProseStatus == GenerationStatus.Processing) == true)
+            {
+                throw new ArgumentException(
+                    "Chapter prose generation must finish before chapter images can be generated.");
+            }
+
             throw;
         }
-        catch (Exception exception)
+
+        using var persistenceLock = new SemaphoreSlim(1, 1);
+        try
         {
-            chapter.ImageStatus = GenerationStatus.Failed;
-            chapter.ImageError = "Chapter image generation failed. This image can be retried independently.";
-            _logger.LogError(
-                exception,
-                "Async operation {OperationName} failed at stage {GenerationStage} after {ElapsedMs} ms.",
-                "GenerateChapterImage",
-                "ImageProviderOrStorage",
-                stopwatch.ElapsedMilliseconds);
+            await _imageGeneration.RunAsync(
+                chapters.Select(chapter => new ChapterImageWorkItem(
+                    chapter,
+                    requestId,
+                    chapter.ImageTraces[^1])).ToArray(),
+                "book-chapter",
+                async (workItem, token) =>
+                {
+                    var chapter = workItem.Chapter;
+                    using var operationScope = _logger.BeginScope(
+                        "OperationId:{OperationId} ProjectId:{ProjectId} ChapterId:{ChapterId}",
+                        OperationTelemetry.Id(workItem.RequestId), OperationTelemetry.Id(project.Id), OperationTelemetry.Id(chapter.Id));
+                    byte[]? image = null;
+                    string? error = null;
+                    var blobName = ArtifactPathBuilder.GetGenerationBlobName(
+                        project.OwnerId,
+                        Guid.Parse(project.Id),
+                        $"chapter-{chapter.Id}.png");
+                    try
+                    {
+                        image = await _imageGeneration.ExecuteWithRetryAsync(
+                            "book-chapter",
+                            retryToken => _imageGenerator.GenerateAsync(
+                                chapter.ImagePrompt!,
+                                null,
+                                retryToken,
+                                workItem.Trace),
+                            IsTransient,
+                            IsThrottled,
+                            token);
+                        await OperationTelemetry.TrackAsync(_logger, "PersistChapterImage", "Upload", "Storage",
+                            () => _container.GetBlobClient(blobName)
+                                .UploadAsync(BinaryData.FromBytes(image), overwrite: true, token), token);
+                    }
+                    catch (Exception exception) when (
+                        exception is not OperationCanceledException || !token.IsCancellationRequested)
+                    {
+                        error = exception.GetType().Name;
+                    }
+
+                    await persistenceLock.WaitAsync(CancellationToken.None);
+                    try
+                    {
+                        if (!string.Equals(
+                                chapter.ImageGenerationRequestId,
+                                workItem.RequestId,
+                                StringComparison.Ordinal))
+                        {
+                            return;
+                        }
+
+                        if (image is not null && error is null)
+                        {
+                            chapter.ImageBlobName = blobName;
+                            chapter.ImageStatus = GenerationStatus.Completed;
+                            chapter.ImageError = null;
+                        }
+                        else
+                        {
+                            chapter.ImageStatus = GenerationStatus.Failed;
+                            chapter.ImageError = "Chapter image generation failed. This image can be retried independently.";
+                        }
+
+                        chapter.ImageGenerationRequestId = null;
+                        chapter.ImageGenerationStartedAt = null;
+                        await OperationTelemetry.TrackAsync(_logger, "PersistChapterImage", "Checkpoint", "Database",
+                            () => SaveAsync(project, CancellationToken.None), CancellationToken.None);
+                    }
+                    finally
+                    {
+                        persistenceLock.Release();
+                    }
+                },
+                batchToken);
+            project.BookPlan.ImageGenerationRequestId = null;
+            project.BookPlan.ImageGenerationStartedAt = null;
+            await SaveAsync(project, CancellationToken.None);
+        }
+        catch (OperationCanceledException) when (batchToken.IsCancellationRequested)
+        {
+            foreach (var chapter in chapters.Where(chapter =>
+                         chapter.ImageStatus == GenerationStatus.Processing &&
+                         string.Equals(chapter.ImageGenerationRequestId, requestId, StringComparison.Ordinal)))
+            {
+                chapter.ImageStatus = GenerationStatus.Pending;
+                chapter.ImageError = "Chapter image generation was interrupted and can be retried.";
+                chapter.ImageGenerationRequestId = null;
+                chapter.ImageGenerationStartedAt = null;
+            }
+
+            project.BookPlan!.ImageGenerationRequestId = null;
+            project.BookPlan.ImageGenerationStartedAt = null;
+            await SaveAsync(project, CancellationToken.None);
+            if (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+
+            return ToResponse(project);
         }
 
-        await SaveAsync(project, CancellationToken.None);
         return ToResponse(project);
     }
+
+    private static bool IsTransient(Exception exception) =>
+        exception is TimeoutException ||
+        exception is OperationCanceledException ||
+        exception is HttpRequestException { StatusCode: null } ||
+        exception is HttpRequestException { StatusCode: System.Net.HttpStatusCode.RequestTimeout or
+            System.Net.HttpStatusCode.TooManyRequests } ||
+        exception is HttpRequestException { StatusCode: >= System.Net.HttpStatusCode.InternalServerError } ||
+        exception is FoundryGenerationException { UpstreamStatusCode: 408 or 429 or >= 500 } ||
+        exception is FoundryGenerationException { InnerException: HttpRequestException };
+
+    private static bool IsThrottled(Exception exception) =>
+        exception is FoundryGenerationException { UpstreamStatusCode: 429 } ||
+        exception is HttpRequestException { StatusCode: System.Net.HttpStatusCode.TooManyRequests };
+
+    private static bool HasActiveImageGenerationLease(BookChapter chapter) =>
+        chapter.ImageStatus == GenerationStatus.Processing &&
+        chapter.ImageGenerationRequestId is not null &&
+        chapter.ImageGenerationStartedAt > DateTimeOffset.UtcNow - BookImageGenerationLease.Duration;
+
+    private static void EnsureBookPlanReady(ProjectDocument project)
+    {
+        if (project.BookPlan?.Status is GenerationStatus.Pending or GenerationStatus.Processing)
+        {
+            throw new ArgumentException("The book plan must finish before chapter images can be generated.");
+        }
+
+        if (project.BookPlan?.Chapters.Any(chapter =>
+                chapter.ProseStatus == GenerationStatus.Processing) == true)
+        {
+            throw new ArgumentException(
+                "Chapter prose generation must finish before chapter images can be generated.");
+        }
+    }
+
+    private sealed record ChapterImageWorkItem(
+        BookChapter Chapter,
+        string RequestId,
+        AiGenerationTrace Trace);
 
     public async Task<Stream?> OpenImageAsync(
         ProjectDocument project,
@@ -373,25 +492,34 @@ public sealed class BookService
 
     private async Task SaveAsync(ProjectDocument project, CancellationToken cancellationToken)
     {
+        project.SchemaVersion = 3;
         project.UpdatedAt = DateTimeOffset.UtcNow;
-        await _dbContext.SaveChangesAsync(cancellationToken);
-    }
-
-    private static string? GetProviderRequestId(ClientResultException exception)
-    {
-        var response = exception.GetRawResponse();
-        foreach (var headerName in new[] { "x-ms-request-id", "apim-request-id", "request-id" })
+        try
         {
-            if (response?.Headers.TryGetValue(headerName, out var value) == true &&
-                value is { Length: > 0 and <= 128 } &&
-                value.All(character => char.IsLetterOrDigit(character) || character is '_' or '-' or '.'))
-            {
-                return value;
-            }
+            await _dbContext.SaveChangesAsync(cancellationToken);
         }
+        catch (DbUpdateConcurrencyException)
+        {
+            var current = await LoadCurrentProjectAsync(project, cancellationToken);
+            if (current is not null && BookImageGenerationLease.IsActive(current, DateTimeOffset.UtcNow))
+            {
+                throw new ArgumentException(
+                    "Chapter images are currently being generated. Retry after the image batch completes.");
+            }
 
-        return null;
+            throw;
+        }
     }
+
+    private Task<ProjectDocument?> LoadCurrentProjectAsync(
+        ProjectDocument project,
+        CancellationToken cancellationToken) =>
+        _dbContext.Projects
+            .AsNoTracking()
+            .WithPartitionKey(project.OwnerId)
+            .SingleOrDefaultAsync(
+                item => item.Id == project.Id && item.OwnerId == project.OwnerId,
+                cancellationToken);
 
     private static void EnsureBook(ProjectDocument project)
     {
@@ -439,7 +567,7 @@ public sealed class BookService
             """;
     }
 
-    private static BookPlanResponse ToResponse(ProjectDocument project)
+    public static BookPlanResponse ToResponse(ProjectDocument project)
     {
         var plan = project.BookPlan ?? new BookPlan { Status = GenerationStatus.Pending };
         return new(
@@ -463,7 +591,10 @@ public sealed class BookService
                     ? null
                     : new Uri($"api/projects/{project.Id}/book/chapters/{chapter.Id}/image", UriKind.Relative),
                 chapter.ImageStatus,
-                chapter.ImageError)).ToArray());
+                chapter.ImageError,
+                chapter.ProseTraces.ToArray(),
+                chapter.ImageTraces.ToArray())).ToArray(),
+            plan.Traces.ToArray());
     }
 
 }

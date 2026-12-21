@@ -1,10 +1,13 @@
-using System.Diagnostics;
 using System.ClientModel;
 using System.Text.Json;
 using MaiImageGenerator.Api.Configuration;
 using MaiImageGenerator.Api.Contracts;
+using MaiImageGenerator.Shared.Data.Entities;
+using MaiImageGenerator.Shared.Generation;
+using MaiImageGenerator.Shared.Telemetry;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Logging.Abstractions;
 using OpenAI;
 using OpenAI.Chat;
 
@@ -22,25 +25,22 @@ public sealed class ProjectScaffolder
         Do not include Markdown, code fences, commentary, or properties other than those specified.
         """;
 
-    private readonly AIAgent _agent;
-    private readonly FoundryOptions _options;
-    private readonly ILogger<ProjectScaffolder> _logger;
+    private readonly ChatClient _client;
+    private readonly string _model;
+    private readonly ILogger _logger;
 
-    public ProjectScaffolder(
-        OpenAIClient client,
-        IOptions<FoundryOptions> options,
-        ILogger<ProjectScaffolder> logger)
+    public ProjectScaffolder(OpenAIClient client, IOptions<FoundryOptions> options,
+        ILogger<ProjectScaffolder>? logger = null)
     {
-        _options = options.Value;
-        _logger = logger;
-        _agent = client.GetChatClient(options.Value.PromptModel).AsAIAgent(
-            instructions: Instructions,
-            name: "ProjectScaffolder");
+        _model = options.Value.PromptModel;
+        _client = client.GetChatClient(_model);
+        _logger = logger ?? NullLogger<ProjectScaffolder>.Instance;
     }
 
     public async Task<ProjectScaffoldResponse> CreateAsync(
         CreateProjectScaffoldRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        AiGenerationTrace? trace = null)
     {
         if (string.IsNullOrWhiteSpace(request.StoryDescription) || request.StoryDescription.Length > 10_000)
         {
@@ -52,72 +52,45 @@ public sealed class ProjectScaffolder
             throw new ArgumentException("A project scaffold requires between 1 and 8 panels.");
         }
 
-        var stopwatch = Stopwatch.StartNew();
-        var endpoint = new Uri(_options.Endpoint).GetLeftPart(UriPartial.Authority);
-        _logger.LogInformation(
-            "AI operation {OperationName} started for provider {Provider} model {Model} at stage {GenerationStage} using endpoint {UpstreamEndpoint}.",
-            "CreateProjectScaffold",
-            "AzureFoundry",
-            _options.PromptModel,
-            "ProjectScaffold",
-            endpoint);
+        trace ??= new AiGenerationTrace();
+        using var capture = AiTraceCapture.Begin(trace, "project-scaffold", _model);
+        using var provider = _logger.BeginScope("Provider:{Provider} Model:{Model}",
+            "AzureFoundry", OperationTelemetry.Token(_model));
+        var operation = new OperationTelemetry(_logger, "ScaffoldComic", "WriteScaffold", "AI");
         try
         {
-            var response = await _agent.RunAsync(
+            var agent = new FoundryChatTraceClient(_client, trace).AsAIAgent(
+                instructions: Instructions, name: "ProjectScaffolder");
+            var response = await agent.RunAsync(
                 $"Panel count: {request.PanelCount}\n\nStory description:\n{request.StoryDescription.Trim()}",
                 cancellationToken: cancellationToken);
-            var result = Parse(response.ToString(), request.PanelCount);
-            _logger.LogInformation(
-                "AI operation {OperationName} completed with outcome {Outcome} for provider {Provider} model {Model} in {ElapsedMs} ms.",
-                "CreateProjectScaffold",
-                "Succeeded",
-                "AzureFoundry",
-                _options.PromptModel,
-                stopwatch.ElapsedMilliseconds);
-            return result;
+            var scaffold = Parse(response.ToString(), request.PanelCount);
+            capture.Complete();
+            operation.Complete();
+            return scaffold with { Traces = [trace], ScaffoldId = null };
         }
         catch (OperationCanceledException exception)
         {
-            _logger.LogWarning(
-                exception,
-                "AI operation {OperationName} ended with outcome {Outcome} for provider {Provider} model {Model} at stage {GenerationStage} after {ElapsedMs} ms.",
-                "CreateProjectScaffold",
-                cancellationToken.IsCancellationRequested ? "Canceled" : "TimedOut",
-                "AzureFoundry",
-                _options.PromptModel,
-                "ProjectScaffold",
-                stopwatch.ElapsedMilliseconds);
+            operation.Fail(exception, cancellationToken, requestId: trace.RequestId);
+            capture.Cancel();
             throw;
         }
         catch (ClientResultException exception)
         {
-            var safeException = new FoundryGenerationException(
-                $"Project scaffolding failed with HTTP status {exception.Status}.");
-            _logger.LogError(
-                safeException,
-                "AI operation {OperationName} failed for provider {Provider} model {Model} at stage {GenerationStage} using endpoint {UpstreamEndpoint} with status {UpstreamStatus} and code {SafeErrorCode} after {ElapsedMs} ms.",
-                "CreateProjectScaffold",
-                "AzureFoundry",
-                _options.PromptModel,
-                "ProjectScaffold",
-                endpoint,
-                exception.Status,
-                "ClientResult",
-                stopwatch.ElapsedMilliseconds);
-            throw safeException;
+            operation.Fail(exception, cancellationToken, status: exception.Status, requestId: trace.RequestId);
+            throw new FoundryGenerationException(
+                $"Project scaffolding failed with HTTP status {exception.Status}.",
+                exception);
         }
         catch (JsonException exception)
         {
-            _logger.LogError(
-                exception,
-                "AI operation {OperationName} failed for provider {Provider} model {Model} at stage {GenerationStage} with code {SafeErrorCode} after {ElapsedMs} ms.",
-                "CreateProjectScaffold",
-                "AzureFoundry",
-                _options.PromptModel,
-                "ResponseValidation",
-                "InvalidResponse",
-                stopwatch.ElapsedMilliseconds);
+            operation.Fail(exception, cancellationToken, requestId: trace.RequestId);
             throw new FoundryGenerationException("The prompt model returned an invalid project scaffold.", exception);
+        }
+        catch (Exception exception)
+        {
+            operation.Fail(exception, cancellationToken, requestId: trace.RequestId);
+            throw;
         }
     }
 
@@ -130,7 +103,7 @@ public sealed class ProjectScaffolder
             throw new JsonException("The response did not contain a JSON object.");
         }
 
-        var scaffold = JsonSerializer.Deserialize<ProjectScaffoldResponse>(
+        var scaffold = JsonSerializer.Deserialize<ScaffoldContent>(
             content[start..(end + 1)],
             JsonSerializerOptions.Web);
         if (scaffold is null ||
@@ -144,12 +117,13 @@ public sealed class ProjectScaffolder
             throw new JsonException("The response did not contain all required scaffold values.");
         }
 
-        return scaffold with
-        {
-            Title = scaffold.Title.Trim(),
-            Description = scaffold.Description.Trim(),
-            Context = scaffold.Context.Trim(),
-            PanelPrompts = scaffold.PanelPrompts.Select(prompt => prompt.Trim()).ToArray()
-        };
+        return new ProjectScaffoldResponse(
+            scaffold.Title.Trim(),
+            scaffold.Description.Trim(),
+            scaffold.Context.Trim(),
+            scaffold.PanelPrompts.Select(prompt => prompt.Trim()).ToArray());
     }
+
+    private sealed record ScaffoldContent(
+        string Title, string Description, string Context, IReadOnlyList<string> PanelPrompts);
 }
