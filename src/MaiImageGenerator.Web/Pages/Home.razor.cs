@@ -47,9 +47,9 @@ public partial class Home : IAsyncDisposable
     private StudioTab activeTab;
     private bool initialized, rewritePrompt = true, isGenerating, isSubmitting, isRefreshing, isScaffolding, isProjectLoading, isBoardLoading = true, isCharacterSaving;
     private bool refreshRequested, allowNavigation, viewerOpening;
-    private bool isScriptDirty, isStoryboardDirty, isVisualBibleDirty, isContinuityDirty;
+    private bool isScriptDirty, isStoryboardDirty, isVisualBibleDirty, isContinuityDirty, isLetteringDirty;
     private bool EditingLocked => isGenerating || isSubmitting || isScaffolding || isCharacterSaving || isBoardLoading || isPanelCommandSubmitting;
-    private bool HasUnsavedChanges => HasUnsavedBoardChanges || !allowNavigation && initialized && isContinuityDirty;
+    private bool HasUnsavedChanges => HasUnsavedBoardChanges || !allowNavigation && initialized && (isContinuityDirty || isLetteringDirty);
     private bool HasUnsavedBoardChanges => !allowNavigation && initialized && (isScriptDirty || isStoryboardDirty || isVisualBibleDirty || isScaffolding || isCharacterSaving || !string.IsNullOrWhiteSpace(newCharacterName) || revisedPanelPrompts.Values.Any(value => !string.IsNullOrWhiteSpace(value)) || CaptureDraft() != baseline || CaptureCharacters() != characterBaseline);
     private ComicStoryboardApproval? AcceptedStoryboard => generationResult?.Run?.StoryboardApproval;
     private BoardTemplateDefinition DisplayTemplateDefinition => AcceptedStoryboard is { } approval
@@ -215,7 +215,7 @@ public partial class Home : IAsyncDisposable
         selectedTemplate = BoardTemplate.Standard;
         rewritePrompt = true;
         isGenerating = isSubmitting = isRefreshing = false;
-        isScriptDirty = isStoryboardDirty = isVisualBibleDirty = isContinuityDirty = false;
+        isScriptDirty = isStoryboardDirty = isVisualBibleDirty = isContinuityDirty = isLetteringDirty = false;
         activeTab = StudioTab.Scenes;
         characters.Clear();
         panels.Clear();
@@ -311,6 +311,12 @@ public partial class Home : IAsyncDisposable
         if (revisedPanelPrompts.Values.Any(value => !string.IsNullOrWhiteSpace(value)) &&
             !await ConfirmAsync("Les consignes révisées des versions de cases ne font pas partie de cette nouvelle planche et seront effacées du brouillon. Continuer ?")) return;
         if (EditingLocked || isRefreshing || isScriptDirty) return;
+        if (isLetteringDirty)
+        {
+            activeTab = StudioTab.Preview;
+            workspaceError = "Enregistrez le lettrage ou rechargez le calque avant de lancer une nouvelle planche.";
+            return;
+        }
         isSubmitting = true;
         try
         {
@@ -528,6 +534,7 @@ public partial class Home : IAsyncDisposable
         viewerOpening = false;
     }
     private void SelectPanel(int index) { selectedPanel = index; activeTab = StudioTab.Scenes; }
+    private string? LetteringPanelImage(int number) => panels.FirstOrDefault(panel => panel.GenerationPanelNumber == number)?.ImageDataUrl;
     private ComicPanelDraft PanelForGenerationNumber(int number) =>
         panels.FirstOrDefault(panel => panel.GenerationPanelNumber == number) ?? panels[number - 1];
     private void MovePanel(int offset)

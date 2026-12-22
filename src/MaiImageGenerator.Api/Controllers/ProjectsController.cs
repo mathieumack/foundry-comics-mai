@@ -1,3 +1,4 @@
+using System.Text.Json;
 using MaiImageGenerator.Api.Contracts;
 using MaiImageGenerator.Api.Services;
 using MaiImageGenerator.Editorial;
@@ -76,6 +77,69 @@ public sealed class ProjectsController(
             return Conflict(new ProblemDetails { Detail = "This comic script uses an unsupported schema." });
         return Ok(draft);
     }
+
+    [HttpGet("{projectId:guid}/boards/{boardId:guid}/lettering")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<BoardLetteringWorkspace>> GetBoardLettering(
+        Guid projectId, Guid boardId, [FromServices] BoardLetteringService lettering, CancellationToken cancellationToken)
+    {
+        var result = await GetProjectAsync(projectId, cancellationToken);
+        if (result.Result is not null)
+            return result.Result;
+
+        var board = await lettering.FindAsync(result.OwnerId!, result.Project!, boardId, cancellationToken);
+        if (board is null)
+            return NotFound();
+        try
+        {
+            return BoardLetteringService.Read(result.OwnerId!, result.Project!, board) is { } workspace
+                ? Ok(workspace) : NotFound();
+        }
+        catch (Exception exception) when (exception is InvalidDataException or JsonException)
+        {
+            return InvalidStoredLettering();
+        }
+    }
+
+    [HttpPut("{projectId:guid}/boards/{boardId:guid}/lettering")]
+    [RequestSizeLimit(160 * 1024)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<BoardLetteringLayer>> SaveBoardLettering(
+        Guid projectId, Guid boardId, SaveBoardLetteringRequest request, [FromServices] BoardLetteringService lettering,
+        CancellationToken cancellationToken)
+    {
+        var result = await GetProjectAsync(projectId, cancellationToken);
+        if (result.Result is not null)
+            return result.Result;
+
+        var board = await lettering.FindAsync(result.OwnerId!, result.Project!, boardId, cancellationToken);
+        if (board is null)
+            return NotFound();
+        try
+        {
+            return await lettering.SaveAsync(result.OwnerId!, result.Project!, board, request, cancellationToken) is { } layer
+                ? Ok(layer) : NotFound();
+        }
+        catch (ArgumentException exception)
+        {
+            return BadRequest(new ProblemDetails { Title = "Invalid board lettering", Detail = exception.Message });
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict(new ProblemDetails
+            {
+                Title = "Board lettering conflict",
+                Detail = "Wait for active artwork operations to finish or reload the saved lettering before retrying."
+            });
+        }
+        catch (Exception exception) when (exception is InvalidDataException or JsonException)
+        {
+            return InvalidStoredLettering();
+        }
+    }
+
+    private ConflictObjectResult InvalidStoredLettering() =>
+        Conflict(new ProblemDetails { Title = "The saved board layout or lettering version cannot be edited." });
 
     [HttpPost("{projectId:guid}/comic-script/proposals")]
     [RequestSizeLimit(64 * 1024)]

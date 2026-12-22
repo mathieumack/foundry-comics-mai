@@ -1,0 +1,20 @@
+.lettering-editor { margin-block: 1rem; }
+.lettering-workspace, .lettering-fields { display: grid; gap: .75rem; }
+.lettering-workspace { grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); margin-block: .75rem; }
+.lettering-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); }
+.lettering-map { display: grid; gap: .35rem; margin-block-end: .75rem; }
+.lettering-map button { min-width: 0; padding-inline: .25rem; overflow-wrap: anywhere; }
+.lettering-editor button[aria-pressed="true"] { outline: 2px solid currentColor; outline-offset: -2px; }
+.lettering-editor button:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.lettering-order { padding-inline-start: 1.65rem; }
+.lettering-order li { margin-block: .25rem; }
+.lettering-editor fieldset { min-width: 0; margin: .5rem 0; }
+.lettering-editor label { display: block; margin-block: .4rem; }
+.lettering-editor .text { width: 100%; }
+.lettering-placement { width: 100%; position: relative; overflow: hidden; border: 1px solid currentColor; }
+.lettering-placement img { width: 100%; height: 100%; object-fit: cover; position: absolute; inset: 0; }
+.lettering-box, .lettering-anchor { position: absolute; color: #141414; }
+.lettering-box { border: 2px dashed #141414; box-shadow: inset 0 0 0 1px #fff; }
+.lettering-box.selected { border-style: solid; background: rgb(255 255 255 / 28%); }
+.lettering-box span { background: #fff; padding-inline: .2rem; }
+.lettering-anchor { width: .65rem; height: .65rem; transform: translate(-50%, -50%); border: 2px solid #141414; border-radius: 50%; background: #fff; }
