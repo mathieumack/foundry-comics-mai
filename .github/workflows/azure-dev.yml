@@ -60,6 +60,13 @@ jobs:
       - name: Provision Infrastructure
         run: azd provision --no-prompt
 
-      - name: Deploy Application
-        run: azd deploy --no-prompt
+      - name: Deploy board snapshot consumer
+        run: azd deploy generationjob --no-prompt
+
+      - name: Deploy remaining services
+        run: |
+          azd deploy bookplanjob --no-prompt
+          azd deploy comicpreparationjob --no-prompt
+          azd deploy api --no-prompt
+          azd deploy web --no-prompt
         

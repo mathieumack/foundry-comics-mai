@@ -132,12 +132,11 @@ public sealed partial class GenerationService
                     }
                     await CheckpointAsync(null, token);
                 }
-                var references = await LoadSnapshotReferencesAsync(document, snapshot, token);
+                var acceptedContext = BoardContextBuilder.Build(snapshot, target.Number, version.EffectivePrompt);
+                var references = await LoadSnapshotReferencesAsync(document, acceptedContext.GetReferences(), token);
                 var (characters, sheet) = await PrepareReferencesAsync(
-                    request.OwnerId, snapshot, references, composer, project, target, token);
-                var prompt = characters.Length == 0 ? version.EffectivePrompt :
-                    $"Use the reference sheet only as identity guidance for {string.Join(", ", characters)}. Preserve their identity and create this new scene: {version.EffectivePrompt}";
-                _ = BoardContextBuilder.Build(snapshot, target.Number, version.EffectivePrompt);
+                    request.OwnerId, acceptedContext, references, composer, project, target, token);
+                var prompt = BuildImagePrompt(acceptedContext, characters, acceptedContext.Prompt);
                 var slot = layout.Slots[document.Panels.IndexOf(target)];
                 await NotifyStartedAsync(request, target.Number, token);
                 var bytes = await coordinator.ExecuteWithRetryAsync(
@@ -280,7 +279,7 @@ public sealed partial class GenerationService
     {
         var snapshot = document.InputSnapshot;
         if (document.SchemaVersion < 5 || snapshot is null || snapshot.RunId != document.Id ||
-            snapshot.PromptTemplateVersion != BoardInputVersions.PromptTemplate ||
+            !BoardInputVersions.HasSupportedPrompt(snapshot) ||
             snapshot.Settings.Provider != "Microsoft Foundry" ||
             string.IsNullOrWhiteSpace(snapshot.Settings.PromptDeployment) ||
             string.IsNullOrWhiteSpace(snapshot.Settings.ImageDeployment) ||

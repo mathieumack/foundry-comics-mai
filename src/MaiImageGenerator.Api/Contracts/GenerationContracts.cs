@@ -79,7 +79,14 @@ public sealed record GenerationRunResponse(
     GenerationModelSettings Settings,
     IReadOnlyList<GenerationAttempt> Attempts,
     IReadOnlyList<GenerationReferenceVersionResponse> References,
-    ApprovedComicStoryboard? StoryboardApproval = null);
+    ApprovedComicStoryboard? StoryboardApproval = null,
+    GenerationVisualBibleResponse? VisualBible = null);
+
+public sealed record GenerationVisualBibleResponse(int Revision, IReadOnlyList<GenerationPanelVisualEntriesResponse> Panels,
+    IReadOnlyList<GenerationVisualEntryResponse> Entries);
+public sealed record GenerationPanelVisualEntriesResponse(int Number, IReadOnlyList<Guid> EntryIds);
+public sealed record GenerationVisualEntryResponse(Guid Id, int Version, VisualBibleKind Kind, string? CharacterId,
+    string Name, string Guidance, string? Outfit, string? Expression, IReadOnlyList<string> ReferenceIds);
 
 public sealed record GenerationReferenceVersionResponse(string ReferenceId, string ContentSha256);
 

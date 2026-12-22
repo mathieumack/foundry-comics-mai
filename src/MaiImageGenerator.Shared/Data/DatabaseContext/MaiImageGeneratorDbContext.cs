@@ -86,6 +86,17 @@ public sealed class MaiImageGeneratorDbContext(
                 character.OwnsMany(item => item.References, reference =>
                     reference.Property(item => item.Id).ValueGeneratedNever());
             });
+            snapshot.OwnsOne(item => item.VisualBible, bible =>
+            {
+                bible.ToJsonProperty("visualBible");
+                bible.OwnsMany(item => item.Entries, entry =>
+                {
+                    entry.Property(item => item.Id).ValueGeneratedNever();
+                    entry.Property(item => item.Kind).HasConversion<string>();
+                    entry.OwnsMany(item => item.References, reference =>
+                        reference.Property(item => item.Id).ValueGeneratedNever());
+                });
+            });
         });
         var project = modelBuilder.Entity<ProjectDocument>();
         project.ToContainer("projects");
@@ -103,6 +114,7 @@ public sealed class MaiImageGeneratorDbContext(
         project.Property(item => item.ComicScriptReviewsJson).ToJsonProperty("comicScriptReviewsJson");
         project.Property(item => item.ComicStoryboardJson).ToJsonProperty("comicStoryboardJson");
         project.Property(item => item.ComicPreparationJson).ToJsonProperty("comicPreparationJson");
+        project.Property(item => item.VisualBibleJson).ToJsonProperty("visualBibleJson");
         project.Property(item => item.ScaffoldId).ToJsonProperty("scaffoldId");
         project.OwnsMany(item => item.ScaffoldTraces, trace => ConfigureTrace(trace, "scaffoldTraces"));
         project.Property(item => item.CreatedAt).ToJsonProperty("createdAt");

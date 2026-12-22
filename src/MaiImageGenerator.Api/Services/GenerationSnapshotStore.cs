@@ -1,5 +1,7 @@
 using System.Security.Cryptography;
+using Azure;
 using Azure.Storage.Blobs;
+using Azure.Storage.Blobs.Models;
 using MaiImageGenerator.Api.Configuration;
 using MaiImageGenerator.Shared.Comics;
 using MaiImageGenerator.Shared.Data.Entities;
@@ -33,12 +35,21 @@ public sealed class GenerationSnapshotStore(BlobServiceClient blobs, IOptions<Fo
         return content.ToStream();
     }
 
-    public async Task<GenerationInputSnapshot> CaptureAsync(
+    public Task<GenerationInputSnapshot> CaptureAsync(
         GenerationDocument document,
         ProjectDocument project,
         IReadOnlyDictionary<string, ReferenceDocument> references,
         CancellationToken cancellationToken,
-        ApprovedComicStoryboard? approval = null)
+        ApprovedComicStoryboard? approval = null) =>
+        CaptureAsync(document, project, references, cancellationToken, approval, null);
+
+    internal async Task<GenerationInputSnapshot> CaptureAsync(
+        GenerationDocument document,
+        ProjectDocument project,
+        IReadOnlyDictionary<string, ReferenceDocument> references,
+        CancellationToken cancellationToken,
+        ApprovedComicStoryboard? approval,
+        ResolvedVisualBible? bible)
     {
         if (document.OwnerId != project.OwnerId || document.ProjectId != project.Id)
         {
@@ -59,9 +70,16 @@ public sealed class GenerationSnapshotStore(BlobServiceClient blobs, IOptions<Fo
             throw new ArgumentException("A selected character was not found.");
         }
 
+        var pins = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var pin in bible?.Entries.SelectMany(entry => entry.References) ?? [])
+        {
+            if (!pins.TryAdd(pin.Id, pin.ETag) && pins[pin.Id] != pin.ETag)
+                throw ReferenceService.MissingVisualReference();
+        }
+
         var retained = new Dictionary<string, GenerationInputReference>(StringComparer.Ordinal);
         foreach (var referenceId in characters.SelectMany(character => character.References)
-                     .Select(reference => reference.Id).Distinct(StringComparer.Ordinal))
+                     .Select(reference => reference.Id).Union(pins.Keys, StringComparer.Ordinal))
         {
             if (!references.TryGetValue(referenceId, out var reference) ||
                 reference.OwnerId != document.OwnerId ||
@@ -72,8 +90,31 @@ public sealed class GenerationSnapshotStore(BlobServiceClient blobs, IOptions<Fo
                 throw new ArgumentException("A selected reference was not found for this owner.");
             }
 
-            var content = (await blobs.GetBlobContainerClient("references").GetBlobClient(reference.BlobName)
-                .DownloadContentAsync(cancellationToken)).Value.Content;
+            var source = blobs.GetBlobContainerClient("references").GetBlobClient(reference.BlobName);
+            BinaryData content;
+            try
+            {
+                if (pins.TryGetValue(referenceId, out var etag))
+                {
+                    if (!ReferenceService.IsEligibleVisualReference(reference, document.OwnerId, referenceId) ||
+                        string.IsNullOrWhiteSpace(etag) || etag == "*")
+                        throw ReferenceService.MissingVisualReference();
+                    content = (await source.DownloadContentAsync(new BlobDownloadOptions
+                    {
+                        Conditions = new BlobRequestConditions { IfMatch = new ETag(etag) }
+                    }, cancellationToken)).Value.Content;
+                    if (content.ToMemory().Length != reference.Length)
+                        throw ReferenceService.MissingVisualReference();
+                }
+                else
+                {
+                    content = (await source.DownloadContentAsync(cancellationToken)).Value.Content;
+                }
+            }
+            catch (RequestFailedException exception) when (ReferenceService.IsUnavailableVersion(exception))
+            {
+                throw ReferenceService.MissingVisualReference(exception);
+            }
             var hash = Convert.ToHexString(SHA256.HashData(content.ToMemory().Span)).ToLowerInvariant();
             var blobName = ArtifactPathBuilder.GetGenerationBlobName(
                 document.OwnerId, Guid.Parse(document.Id), $"input-{referenceId}-{hash}");
@@ -89,9 +130,9 @@ public sealed class GenerationSnapshotStore(BlobServiceClient blobs, IOptions<Fo
             });
         }
 
-        return new GenerationInputSnapshot
+        var snapshot = new GenerationInputSnapshot
         {
-            Version = approval is null ? 1 : 2,
+            Version = bible is not null ? 3 : approval is null ? 1 : 2,
             RunId = document.Id,
             AcceptedAt = document.CreatedAt,
             Title = document.Title,
@@ -99,7 +140,7 @@ public sealed class GenerationSnapshotStore(BlobServiceClient blobs, IOptions<Fo
             Context = document.Context,
             RewritePrompt = document.RewritePrompt,
             Template = document.Template,
-            PromptTemplateVersion = BoardInputVersions.PromptTemplate,
+            PromptTemplateVersion = bible is null ? BoardInputVersions.PromptTemplate : BoardInputVersions.VisualBiblePromptTemplate,
             LayoutVersion = approval is null ? BoardInputVersions.Layout : BoardInputVersions.GuidedLayout,
             StoryboardApproval = approval,
             Settings = new GenerationModelSettings
@@ -117,25 +158,50 @@ public sealed class GenerationSnapshotStore(BlobServiceClient blobs, IOptions<Fo
             {
                 Number = panel.Number,
                 Prompt = panel.Prompt,
-                CharacterIds = panel.CharacterIds.ToList()
+                CharacterIds = panel.CharacterIds.ToList(),
+                VisualEntryIds = bible?.Panels.TryGetValue(panel.Number, out var entries) == true
+                    ? entries.Select(id => id.ToString("D")).ToList() : []
             }).ToList(),
             Characters = characters.Select(character => new GenerationInputCharacter
             {
                 Id = character.Id,
                 Name = character.Name,
-                References = character.References.Select(reference =>
+                References = character.References.Select(reference => CopyReference(reference.Id)).ToList()
+            }).ToList(),
+            VisualBible = bible is null ? null : new GenerationInputVisualBible
+            {
+                Revision = bible.Revision,
+                Entries = bible.Entries.Select(entry => new GenerationInputVisualEntry
                 {
-                    var input = retained[reference.Id];
-                    return new GenerationInputReference
-                    {
-                        Id = input.Id,
-                        FileName = input.FileName,
-                        BlobName = input.BlobName,
-                        ContentType = input.ContentType,
-                        ContentSha256 = input.ContentSha256
-                    };
+                    Id = entry.Id.ToString("D"),
+                    Version = entry.Version,
+                    Kind = entry.Kind,
+                    CharacterId = entry.CharacterId,
+                    Name = entry.CharacterId is { } id
+                        ? characters.Single(character => character.Id == id).Name : entry.Name!,
+                    Guidance = entry.Guidance,
+                    Outfit = entry.Outfit,
+                    Expression = entry.Expression,
+                    References = entry.References.Select(reference => CopyReference(reference.Id)).ToList()
                 }).ToList()
-            }).ToList()
+            }
         };
+        if (bible is not null)
+            foreach (var panel in snapshot.Panels)
+                _ = BoardContextBuilder.Build(snapshot, panel.Number);
+        return snapshot;
+
+        GenerationInputReference CopyReference(string id)
+        {
+            var input = retained[id];
+            return new()
+            {
+                Id = input.Id,
+                FileName = input.FileName,
+                BlobName = input.BlobName,
+                ContentType = input.ContentType,
+                ContentSha256 = input.ContentSha256
+            };
+        }
     }
 }

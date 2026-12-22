@@ -132,7 +132,7 @@ public sealed record GenerationResponse(
     GenerationRunBudget? Budget = null,
     GenerationRunProvenance? Run = null);
 
-public sealed record GenerationRunProvenance(ComicStoryboardApproval? StoryboardApproval);
+public sealed record GenerationRunProvenance(ComicStoryboardApproval? StoryboardApproval, AcceptedVisualBible? VisualBible = null);
 
 public sealed record CreativeExecutionResponse(
     string Id,

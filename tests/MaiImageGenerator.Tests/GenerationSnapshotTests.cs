@@ -4,6 +4,7 @@ using System.Net;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using System.Security.Cryptography;
 using Azure;
 using Azure.Core;
 using Azure.Messaging.ServiceBus;
@@ -207,6 +208,7 @@ public sealed class GenerationSnapshotTests
     [Theory]
     [InlineData("script")]
     [InlineData("storyboard")]
+    [InlineData("bible")]
     [InlineData("submission")]
     public async Task GuidedSubmission_ProjectWriteThatWinsTheLeaseFencePreventsStaleEnqueue(string winner)
     {
@@ -217,6 +219,13 @@ public sealed class GenerationSnapshotTests
         var draft = await SaveStoryboardAsync(writer, project);
         var approved = await new ComicStoryboardService(writer).ApproveAsync(project, new(1, draft.Revision, null), default);
         var request = new CreateGuidedBoardRequest(1, draft.Revision, approved.Draft!.Approval!.ApprovalId);
+        var bibleService = new VisualBibleService(writer, new ReferenceLookup(), new MemoryBlobs());
+        var guide = new VisualBibleEntryEdit(null, VisualBibleKind.Style, null, "Paper", "Ink on cotton paper", null, null, []);
+        if (winner == "bible")
+        {
+            var bible = await bibleService.SaveAsync(Owner, project, new(1, 0, [guide]), default);
+            request = request with { VisualBible = new(bible.Revision, [new(draft.Placements[0].PanelId, [bible.Entries[0].Id])]) };
+        }
         var staleProject = Clone(committed.Saved!);
         var acquireReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -251,6 +260,12 @@ public sealed class GenerationSnapshotTests
                 await new ComicStoryboardService(writer).SaveAsync(project, new(1, draft.Revision, 1, BoardTemplate.Dynamic1,
                     [draft.Placements[0] with { Slot = 2, FramingNotes = "New framing" }, draft.Placements[1]], []), default);
             }
+            else if (winner == "bible")
+            {
+                var previous = VisualBibleStorage.Read(project);
+                await bibleService.SaveAsync(Owner, project, new(1, previous.Revision,
+                    [guide with { Id = previous.Entries[0].Id, Guidance = "New inking style" }]), default);
+            }
             else
             {
                 await CreateApi(writer, blobs, queue).CreateGuidedBoardAsync(Owner, project, request, default);
@@ -265,6 +280,223 @@ public sealed class GenerationSnapshotTests
         await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() =>
             CreateApi(writer, blobs, queue).CreateGuidedBoardAsync(Owner, project, request, default));
         Assert.Equal(winner == "submission" ? 1 : 0, queue.Messages.Count);
+    }
+
+    [Fact]
+    public async Task VisualBible_SaveReopenAndEdit_PreservesIdentityAndRejectsStaleOrForeignInputs()
+    {
+        var store = new ProjectCheckpoint();
+        await using var db = CreateContext(new Checkpoints { ProjectStore = store });
+        var project = CreateProject();
+        var blobs = new MemoryBlobs();
+        var reference = AddReference(blobs, project);
+        db.Attach(project);
+        var lookup = new ReferenceLookup(reference);
+        var service = new VisualBibleService(db, lookup, blobs);
+        var character = new VisualBibleEntryEdit(null, VisualBibleKind.Character, "hero", null,
+            "  Silver hair and a small scar  ", "Blue cloak", "Quiet smile", [reference.Id]);
+        var palette = new VisualBibleEntryEdit(null, VisualBibleKind.Palette, null, "Evening", "Ochre and indigo", null, null, []);
+
+        var saved = await service.SaveAsync(Owner, project, new(1, 0, [character, palette]), default);
+        var reopened = VisualBibleStorage.Read(Clone(store.Saved!));
+        Assert.Equal(saved.Revision, reopened.Revision);
+        Assert.Equal(saved.Entries.Select(item => item.Id), reopened.Entries.Select(item => item.Id));
+        Assert.Equal("Silver hair and a small scar", reopened.Entries[0].Guidance);
+        Assert.Equal("Blue cloak", reopened.Entries[0].Outfit);
+        Assert.Equal("Quiet smile", reopened.Entries[0].Expression);
+        Assert.Equal(reference.Id, Assert.Single(reopened.Entries[0].References).Id);
+
+        var edit = new SaveVisualBibleRequest(1, 1, [character with { Id = saved.Entries[0].Id, Outfit = "Raincoat" },
+            palette with { Id = saved.Entries[1].Id }]);
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => service.SaveAsync("other-owner", project, edit, default));
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => service.SaveAsync(Owner, project, edit with { Revision = 0 }, default));
+        await Assert.ThrowsAsync<ArgumentException>(() => service.SaveAsync(Owner, project, edit with
+        {
+            Entries = [edit.Entries[0] with { ReferenceIds = [Guid.NewGuid().ToString("N")] }]
+        }, default));
+        await Assert.ThrowsAsync<ArgumentException>(() => service.SaveAsync(Owner, CreateProject(),
+            new(1, 0, edit.Entries), default));
+        Assert.Equal(saved.Revision, VisualBibleStorage.Read(store.Saved!).Revision);
+
+        var changed = await service.SaveAsync(Owner, project, edit, default);
+        Assert.Equal(2, changed.Revision);
+        Assert.Equal(saved.Entries.Select(item => item.Id), changed.Entries.Select(item => item.Id));
+        Assert.Equal(new[] { 2, 1 }, changed.Entries.Select(item => item.Version));
+        Assert.Equal("Raincoat", changed.Entries[0].Outfit);
+        Assert.Empty(db.Generations.Local);
+    }
+
+    [Fact]
+    public async Task GuidedVisualBible_FreezesOnlySelectedPanelGuidanceAndAssetsAcrossRetryAndCleanup()
+    {
+        var checks = new Checkpoints();
+        await using var db = CreateContext(checks);
+        var project = CreateProject();
+        var blobs = new MemoryBlobs();
+        var reference = AddReference(blobs, project);
+        project.Characters.Add(new() { Id = "holding-uploads", Name = "Reference uploader", References = [project.Characters[0].References[0]] });
+        project.Characters[0].References.Clear();
+        var referenceSource = "references/" + reference.BlobName;
+        var bytes = blobs.Content[referenceSource].ToArray();
+        var lookup = new ReferenceLookup(reference);
+        var queue = new Queue(checks);
+        var draft = await SaveStoryboardAsync(db, project);
+        var bibleService = new VisualBibleService(db, lookup, blobs);
+        VisualBibleEntryEdit[] edits =
+        [
+            new(null, VisualBibleKind.Character, "hero", null, "Silver braid", "Blue cloak", "Wry smile", []),
+            new(null, VisualBibleKind.Location, null, "Depot", "Frozen copper station", null, null, [reference.Id]),
+            new(null, VisualBibleKind.Prop, null, "Prop", "Unused guidance", null, null, [])
+        ];
+        var bible = await bibleService.SaveAsync(Owner, project, new(1, 0, edits), default);
+        var approval = (await new ComicStoryboardService(db).ApproveAsync(project, new(1, draft.Revision, null), default)).Draft!.Approval!;
+        var request = new CreateGuidedBoardRequest(1, draft.Revision, approval.ApprovalId,
+            new(bible.Revision, [
+                new(draft.Placements[0].PanelId, [bible.Entries[0].Id]),
+                new(draft.Placements[1].PanelId, [bible.Entries[1].Id])
+            ]));
+        var response = await CreateApi(db, blobs, queue, lookup).CreateGuidedBoardAsync(Owner, project, request, default);
+        var run = response.Run!;
+        Assert.Equal(3, run.SnapshotVersion);
+        Assert.Equal(approval.ApprovalId, run.StoryboardApproval!.ApprovalId);
+        Assert.Equal(1, run.VisualBible!.Revision);
+        Assert.Equal(bible.Entries.Take(2).Select(item => item.Id).Order(), run.VisualBible.Entries.Select(entry => entry.Id));
+        Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(), Assert.Single(run.References).ContentSha256);
+        var message = Assert.Single(queue.Messages).Body.ToObjectFromJson<BoardGenerationRequestMessage>()!;
+        var document = checks.Saved.Last();
+        Assert.Equal(BoardContextBuilder.VisualBibleVersion, Assert.Single(document.Executions).ContextVersion);
+        var retained = Assert.Single(document.InputSnapshot!.GetReferences());
+        Assert.Equal(bytes, blobs.Content["generations/" + retained.BlobName].ToArray());
+        Assert.Empty(BoardContextBuilder.Build(document.InputSnapshot, 1).GetReferences());
+        Assert.Equal(reference.Id, Assert.Single(BoardContextBuilder.Build(document.InputSnapshot, 2).GetReferences()).Id);
+
+        await bibleService.SaveAsync(Owner, project, new(1, bible.Revision,
+            [edits[1] with { Id = bible.Entries[1].Id, Guidance = "Mutable new text", ReferenceIds = [] }]), default);
+        project.Characters.Clear();
+        blobs.Content.Remove(referenceSource);
+        await using var workerDb = CreateContext(new Checkpoints());
+        workerDb.Generations.Attach(document);
+        var failLocation = true;
+        var provider = new Provider { Reject = body => failLocation && body.Contains("Red bicycle", StringComparison.Ordinal) };
+        var worker = CreateWorker(workerDb, blobs, provider);
+        await ProcessAsync(worker, message, document, project);
+        Assert.Equal(GenerationStatus.Completed, document.Status);
+        var firstImage = document.Panels[0].ImageBlobName;
+        Assert.NotNull(firstImage);
+        var board = document.BoardBlobName;
+        Assert.NotNull(board);
+        Assert.Equal(PanelGenerationStatus.Failed, document.Panels[1].Status);
+        var first = Assert.Single(provider.Requests, body => body.Contains("Blue kite", StringComparison.Ordinal));
+        Assert.Contains("Silver braid", first);
+        Assert.Contains("Blue cloak", first);
+        Assert.Contains("Wry smile", first);
+        Assert.DoesNotContain("Frozen copper station", first);
+
+        var retry = Guid.NewGuid();
+        Assert.True(PanelVersionCommands.CreateAttempt(document, 2, retry, document.Revision, true, null, null, DateTimeOffset.UtcNow));
+        failLocation = false;
+        await ProcessAsync(worker, message with
+        {
+            SchemaVersion = 4, CommandId = retry.ToString("D"), PanelNumber = 2,
+            Operation = "panel", Revision = document.Revision
+        }, document, project);
+        Assert.Equal(PanelGenerationStatus.Completed, document.Panels[1].Versions.Single(version => version.Id == retry.ToString("D")).Status);
+        var locationCalls = provider.Requests.Where(body => body.Contains("Red bicycle", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(2, locationCalls.Length);
+        Assert.All(locationCalls, body =>
+        {
+            Assert.Contains("Frozen copper station", body);
+            Assert.Contains("Reference tile(s): 1", body);
+            Assert.DoesNotContain("Silver braid", body);
+            Assert.DoesNotContain("Unused guidance", body);
+            Assert.DoesNotContain("Mutable new text", body);
+        });
+        Assert.Equal(firstImage, document.Panels[0].ImageBlobName);
+        Assert.Equal(board, document.BoardBlobName);
+        Assert.Equal(PanelGenerationStatus.Failed, document.Panels[1].Status);
+
+        var foreignPath = "generations/" + ArtifactPathBuilder.GetGenerationBlobName("other-owner", Guid.Parse(document.Id), "input-foreign");
+        blobs.Content[foreignPath] = BinaryData.FromBytes([7]);
+        await new BlobProjectArtifactStore(blobs).DeleteAsync(Owner, Guid.Parse(project.Id), [Guid.Parse(document.Id)],
+            document.InputSnapshot.GetReferences().Select(item => item.Id).ToArray(), default);
+        Assert.Equal(foreignPath, Assert.Single(blobs.Content).Key);
+    }
+
+    [Theory]
+    [InlineData("unlinked")]
+    [InlineData("missing-row")]
+    [InlineData("missing-blob")]
+    [InlineData("foreign")]
+    [InlineData("stale-version")]
+    public async Task GuidedVisualBible_RejectsInvalidSelectedReferenceWithoutQueueOrAcceptedSnapshot(string failure)
+    {
+        var checks = new Checkpoints();
+        await using var db = CreateContext(checks);
+        var project = CreateProject();
+        var blobs = new MemoryBlobs();
+        var reference = AddReference(blobs, project);
+        var lookup = new ReferenceLookup(reference);
+        var draft = await SaveStoryboardAsync(db, project);
+        var bible = await new VisualBibleService(db, lookup, blobs).SaveAsync(Owner, project, new(1, 0, [
+            new(null, VisualBibleKind.Location, null, "Location", "Stone pillars", null, null, [reference.Id])
+        ]), default);
+        var approval = (await new ComicStoryboardService(db).ApproveAsync(project, new(1, draft.Revision, null), default)).Draft!.Approval!;
+        switch (failure)
+        {
+            case "unlinked": project.Characters[0].References.Clear(); break;
+            case "missing-row": lookup.Items.Clear(); break;
+            case "missing-blob": blobs.Content.Remove("references/" + reference.BlobName); break;
+            case "foreign": reference.OwnerId = "other-owner"; break;
+            case "stale-version": blobs.Versions["references/" + reference.BlobName] = new ETag("\"changed\""); break;
+        }
+        var request = new CreateGuidedBoardRequest(1, draft.Revision, approval.ApprovalId,
+            new(bible.Revision, [new(draft.Placements[1].PanelId, [bible.Entries[0].Id])]));
+        var queue = new Queue(checks);
+        var service = CreateApi(db, blobs, queue, lookup);
+        var error = await Assert.ThrowsAsync<ArgumentException>(() => service.CreateGuidedBoardAsync(Owner, project, request, default));
+        Assert.Contains("reference", error.Message);
+        Assert.Empty(queue.Messages);
+        Assert.All(db.Generations.Local, item => Assert.Null(item.InputSnapshot));
+        Assert.DoesNotContain(blobs.Content.Keys, key => key.StartsWith("generations/", StringComparison.Ordinal));
+        Assert.False(BoardSubmissionLease.IsActive(project, DateTimeOffset.UtcNow));
+    }
+
+    [Fact]
+    public async Task GuidedVisualBible_RejectsOversizedUnmappedAndStaleSelections_AndRemainsOptIn()
+    {
+        var checks = new Checkpoints();
+        await using var db = CreateContext(checks);
+        var project = CreateProject();
+        var blobs = new MemoryBlobs();
+        var queue = new Queue(checks);
+        var draft = await SaveStoryboardAsync(db, project);
+        var bible = await new VisualBibleService(db, new ReferenceLookup(), blobs).SaveAsync(Owner, project, new(1, 0,
+            Enumerable.Range(1, 5).Select(index => new VisualBibleEntryEdit(null, VisualBibleKind.Style, null,
+                $"Style {index}", "A distinct pencil texture", null, null, [])).ToArray()), default);
+        var approval = (await new ComicStoryboardService(db).ApproveAsync(project, new(1, draft.Revision, null), default)).Draft!.Approval!;
+        var request = new CreateGuidedBoardRequest(1, draft.Revision, approval.ApprovalId);
+        var id = draft.Placements[0].PanelId;
+        var service = CreateApi(db, blobs, queue);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => service.CreateGuidedBoardAsync(Owner, project, request with
+        {
+            VisualBible = new(bible.Revision, [new(id, bible.Entries.Select(item => item.Id).ToArray())])
+        }, default));
+        await Assert.ThrowsAsync<ArgumentException>(() => service.CreateGuidedBoardAsync(Owner, project, request with
+        {
+            VisualBible = new(bible.Revision, [new(Guid.NewGuid(), [bible.Entries[0].Id])])
+        }, default));
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => service.CreateGuidedBoardAsync(Owner, project, request with
+        {
+            VisualBible = new(0, [new(id, [bible.Entries[0].Id])])
+        }, default));
+        Assert.Empty(queue.Messages);
+        Assert.Empty(db.Generations.Local);
+
+        var legacy = await service.CreateGuidedBoardAsync(Owner, project, request, default);
+        Assert.Equal(2, legacy.Run!.SnapshotVersion);
+        Assert.Null(legacy.Run.VisualBible);
+        Assert.Single(queue.Messages);
     }
 
     [Theory]
@@ -562,13 +794,14 @@ public sealed class GenerationSnapshotTests
     private static ReferenceDocument AddReference(MemoryBlobs blobs, ProjectDocument project)
     {
         var id = Guid.NewGuid().ToString("N");
+        var data = Png();
         var reference = new ReferenceDocument
         {
-            Id = id, OwnerId = Owner, FileName = "identity.png", ContentType = "image/png",
+            Id = id, OwnerId = Owner, FileName = "identity.png", ContentType = "image/png", Length = data.Length,
             BlobName = ArtifactPathBuilder.GetReferenceBlobName(Owner, id, ".png")
         };
         project.Characters[0].References.Add(new ProjectCharacterReference { Id = id, FileName = reference.FileName });
-        blobs.Content["references/" + reference.BlobName] = BinaryData.FromBytes(Png());
+        blobs.Content["references/" + reference.BlobName] = BinaryData.FromBytes(data);
         return reference;
     }
 
@@ -577,8 +810,8 @@ public sealed class GenerationSnapshotTests
             .UseCosmos("https://localhost:8081", Convert.ToBase64String(new byte[64]), "snapshot-tests")
             .AddInterceptors(checkpoints).Options);
 
-    private static GenerationService CreateApi(MaiImageGeneratorDbContext db, MemoryBlobs blobs, Queue queue) =>
-        new(db, new ReferenceService(db, blobs), blobs, queue,
+    private static GenerationService CreateApi(MaiImageGeneratorDbContext db, MemoryBlobs blobs, Queue queue, IReferenceLookup? lookup = null) =>
+        new(db, lookup ?? new ReferenceService(db, blobs), blobs, queue,
             new ScaffoldTraceStore(blobs, NullLogger<ScaffoldTraceStore>.Instance),
             new GenerationSnapshotStore(blobs, Options.Create(Settings)), NullLogger<GenerationService>.Instance);
 
@@ -680,11 +913,22 @@ public sealed class GenerationSnapshotTests
         }
     }
 
+    private sealed class ReferenceLookup(params ReferenceDocument[] documents) : IReferenceLookup
+    {
+        public Dictionary<string, ReferenceDocument> Items { get; } = documents.ToDictionary(document => document.Id);
+        public Task<ReferenceDocument?> GetAsync(string ownerId, string referenceId, CancellationToken cancellationToken)
+        {
+            Assert.Equal(Owner, ownerId);
+            return Task.FromResult(Items.GetValueOrDefault(referenceId));
+        }
+    }
+
     private sealed class Provider : HttpMessageHandler
     {
         public List<string> Requests { get; } = [];
         public int FailuresRemaining { get; set; }
         public Func<string, byte[]>? ReplyImage { get; init; }
+        public Func<string, bool>? Reject { get; init; }
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             var body = await request.Content!.ReadAsStringAsync(token);
@@ -694,9 +938,10 @@ public sealed class GenerationSnapshotTests
                 Requests.Add(body);
                 fail = FailuresRemaining-- > 0;
             }
-            return new HttpResponseMessage(fail ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK)
+            var rejected = Reject?.Invoke(body) == true;
+            return new HttpResponseMessage(fail ? HttpStatusCode.ServiceUnavailable : rejected ? HttpStatusCode.BadRequest : HttpStatusCode.OK)
             {
-                Content = new StringContent(fail ? """{"error":{"code":"unavailable"}}""" :
+                Content = new StringContent(fail || rejected ? """{"error":{"code":"unavailable"}}""" :
                     $$"""{"data":[{"b64_json":"{{Convert.ToBase64String(ReplyImage?.Invoke(body) ?? Png())}}"}]}""", Encoding.UTF8, "application/json")
             };
         }
@@ -713,6 +958,7 @@ public sealed class GenerationSnapshotTests
     private sealed class MemoryBlobs : BlobServiceClient
     {
         public Dictionary<string, BinaryData> Content { get; } = [];
+        public Dictionary<string, ETag> Versions { get; } = [];
         public bool FailInputs { get; init; }
         public Action? BeforeInputUpload { get; set; }
         public override BlobContainerClient GetBlobContainerClient(string name) => new Container(this, name);
@@ -732,6 +978,8 @@ public sealed class GenerationSnapshotTests
 
         private sealed class Blob(MemoryBlobs service, string key) : BlobClient
         {
+            private ETag CurrentVersion => service.Versions.TryGetValue(key, out var version) ? version : new("\"original\"");
+
             public override Task<Response<BlobContentInfo>> UploadAsync(BinaryData content,
                 CancellationToken cancellationToken = default)
             {
@@ -752,6 +1000,21 @@ public sealed class GenerationSnapshotTests
                 service.Content.TryGetValue(key, out var content)
                     ? Task.FromResult(Response.FromValue(BlobsModelFactory.BlobDownloadResult(content), null!))
                     : throw new RequestFailedException(404, "Not found");
+            public override Task<Response<BlobDownloadResult>> DownloadContentAsync(BlobDownloadOptions options,
+                CancellationToken cancellationToken = default)
+            {
+                if (options.Conditions?.IfMatch != CurrentVersion)
+                    throw new RequestFailedException(412, "Version changed");
+                return DownloadContentAsync(cancellationToken);
+            }
+            public override Task<Response<BlobProperties>> GetPropertiesAsync(BlobRequestConditions? conditions = null,
+                CancellationToken cancellationToken = default) =>
+                service.Content.TryGetValue(key, out var content)
+                    ? Task.FromResult(Response.FromValue(BlobsModelFactory.BlobProperties(contentLength: content.ToMemory().Length,
+                        eTag: CurrentVersion), null!))
+                    : throw new RequestFailedException(404, "Not found");
+            public override Task<Response<BlobContentInfo>> UploadAsync(BinaryData content, BlobUploadOptions options,
+                CancellationToken cancellationToken = default) => UploadAsync(content, cancellationToken);
             public override Task<Response<BlobInfo>> SetHttpHeadersAsync(BlobHttpHeaders headers,
                 BlobRequestConditions? conditions = null, CancellationToken cancellationToken = default) =>
                 Task.FromResult(Response.FromValue(BlobsModelFactory.BlobInfo(new ETag("test"), DateTimeOffset.UtcNow), null!));

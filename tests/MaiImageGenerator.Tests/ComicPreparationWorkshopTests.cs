@@ -154,11 +154,34 @@ public sealed class ComicPreparationWorkshopTests
         Assert.Empty(api.Commands);
     }
 
+    [Fact]
+    public async Task VisualBibleEditor_SavesAnEditAndReopensTheSavedVersion()
+    {
+        var api = new WorkshopApi();
+        var id = Guid.NewGuid();
+        api.Bible = new(1, 1, [new(id, 1, VisualBibleKind.Location, null, "Station", "Stone stairs", null, null, [])]);
+        await using (var workshop = await WorkshopRenderer.OpenAsync(api))
+        {
+            await workshop.ClickAsync("Bible visuelle");
+            Assert.Contains("Bible visuelle v1 enregistrée.", await workshop.TextAsync());
+            await workshop.EditAsync("Stone stairs", "Brass stairs");
+            await workshop.ClickAsync("Enregistrer la bible");
+            Assert.Contains("Bible visuelle v2 enregistrée.", await workshop.TextAsync());
+        }
+
+        await using var reopened = await WorkshopRenderer.OpenAsync(api);
+        await reopened.ClickAsync("Bible visuelle");
+        Assert.True(await reopened.HasInputAsync("Brass stairs"));
+        Assert.Equal(id, Assert.Single(api.Bible.Entries).Id);
+        Assert.Equal(["PUT /visual-bible"], api.Commands);
+    }
+
     private sealed class WorkshopApi : HttpMessageHandler
     {
         public readonly Guid ProjectId = Guid.NewGuid(), OtherProjectId = Guid.NewGuid(), StageId = Guid.NewGuid();
         public readonly List<string> Commands = [];
         public ComicScriptDraft? Script;
+        public VisualBible Bible = new(1, 0, []);
         public volatile string? State;
         public bool LoseSubmissionResponse;
         public int StoryboardReads;
@@ -197,6 +220,18 @@ public sealed class ComicPreparationWorkshopTests
                         DateTimeOffset.UnixEpoch, GenerationStatus.Completed, null) });
                 case ("GET", "/comic-script"):
                     return Script is null || isOtherProject ? new(HttpStatusCode.NoContent) : Json(Script);
+                case ("GET", "/visual-bible"):
+                    return Json(Bible);
+                case ("PUT", "/visual-bible"):
+                    var edit = (await request.Content!.ReadFromJsonAsync<SaveVisualBibleRequest>(token))!;
+                    Assert.Equal(Bible.Revision, edit.Revision);
+                    var entry = Assert.Single(edit.Entries);
+                    Assert.Equal(Bible.Entries[0].Id, entry.Id);
+                    return Json(Bible = Bible with
+                    {
+                        Revision = Bible.Revision + 1,
+                        Entries = [Bible.Entries[0] with { Version = 2, Guidance = entry.Guidance }]
+                    });
                 case ("GET", "/comic-preparation"):
                     if (!isOtherProject && BeforeStatusReturns is not null) await BeforeStatusReturns(token);
                     return Json(new { SchemaVersion = 1, Creator = !isOtherProject && State is { } state

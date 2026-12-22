@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace MaiImageGenerator.Web.Models;
 
 public sealed record ComicStoryboardWorkspace(
@@ -11,7 +13,7 @@ public sealed record ComicStoryboardWorkspace(
 
 public sealed record ComicStoryboardSourcePanel(
     Guid SceneId, Guid PanelId, int SceneOrder, int PanelOrder, string? Framing, IReadOnlyList<ComicScriptLine>? Dialogue,
-    string? VisualDescription = null);
+    string? VisualDescription = null, IReadOnlyList<string>? CharacterIds = null);
 
 public sealed record ComicStoryboardApproval(Guid ApprovalId, int ScriptRevision, int StoryboardRevision,
     BoardTemplate Template, ComicReadingDirection ReadingDirection, int Columns, int Rows,
@@ -19,7 +21,8 @@ public sealed record ComicStoryboardApproval(Guid ApprovalId, int ScriptRevision
 
 public sealed record ApprovedComicPanel(Guid SceneId, Guid PanelId, int Slot, int Row, int Column, int ColumnSpan, int RowSpan);
 
-public sealed record GuidedBoardRequest(int ScriptRevision, int StoryboardRevision, Guid ApprovalId);
+public sealed record GuidedBoardRequest(int ScriptRevision, int StoryboardRevision, Guid ApprovalId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] VisualBibleSelection? VisualBible = null);
 
 public sealed record ComicStoryboardDraft(
     int SchemaVersion,

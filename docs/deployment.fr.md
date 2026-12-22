@@ -115,6 +115,8 @@ Le compte de stockage désactive volontairement la suppression réversible des b
 
 Utilisez `azd deploy` pour les modifications purement applicatives et `azd provision` lorsque l’infrastructure change. `azd up` effectue les deux.
 
+Lors de la mise à niveau d’un déploiement existant vers les [instantanés de bible visuelle](architecture.fr.md#entrées-de-bd-immuables-et-corrélation), déployez d’abord le consommateur de planches avec `azd deploy generationjob`, puis les nouveaux services `api` et `web`. Le workflow GitHub de déploiement respecte cet ordre. Le nouveau job lit toujours les instantanés et les messages existants. Ne rétablissez pas un worker sans prise en charge de la v3 tant que des planches v3 peuvent être soumises, livrées ou relancées.
+
 Les connexions du projet Foundry deviennent la propriété de l’hôte de capacités après le premier déploiement. Le hook preprovision détecte un hôte existant et ignore ces ressources immuables lors des provisionnements suivants. Ne supprimez pas le hook sans remplacer ce comportement.
 
 ### Migrer depuis Storage Queues

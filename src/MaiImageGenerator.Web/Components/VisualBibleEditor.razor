@@ -1,0 +1,236 @@
+@using System.Net
+@using System.Text.Json
+@implements IDisposable
+@inject GenerationApiClient GenerationClient
+@inject IJSRuntime JS
+
+<section class="surface" aria-label="Bible visuelle">
+    <h2>Bible visuelle</h2>
+    <p class="hint">Enregistrez des repères réutilisables sans lancer de modèle. Pour ajouter des images existantes, utilisez les références téléversées dans Personnages.</p>
+    @if (error is not null)
+    {
+        <p class="error" role="alert">@error</p>
+    }
+    @if (busy)
+    {
+        <p role="status">@(loading ? "Ouverture de la bible…" : "Enregistrement de la bible…")</p>
+    }
+    @if (saved is not null)
+    {
+        <p role="status">@(saved.Revision == 0 ? "Aucune bible enregistrée." : $"Bible visuelle v{saved.Revision} enregistrée.")</p>
+        <fieldset disabled="@(busy || needsReload)">
+            @foreach (var entry in entries)
+            {
+                <details @key="entry" open="@(entry.Id is null)">
+                    <summary>@EntryLabel(entry) @(entry.Version > 0 ? $"· v{entry.Version}" : "· Nouveau")</summary>
+                    @if (entry.Kind != VisualBibleKind.Character)
+                    {
+                        <label class="field">Nom <input class="text" maxlength="@VisualBible.MaxNameLength" @bind="entry.Name" @bind:event="oninput" @bind:after="MarkDirtyAsync" /></label>
+                    }
+                    <label class="field">
+                        @(entry.Kind == VisualBibleKind.Character ? "Apparence et signes distinctifs" : "Consignes visuelles")
+                        <textarea class="text" rows="3" maxlength="@VisualBible.MaxGuideLength" @bind="entry.Guidance" @bind:event="oninput" @bind:after="MarkDirtyAsync"></textarea>
+                    </label>
+                    @if (entry.Kind == VisualBibleKind.Character)
+                    {
+                        <label class="field">Tenue <input class="text" maxlength="@VisualBible.MaxDetailLength" @bind="entry.Outfit" @bind:event="oninput" @bind:after="MarkDirtyAsync" /></label>
+                        <label class="field">Expressions <input class="text" maxlength="@VisualBible.MaxDetailLength" @bind="entry.Expression" @bind:event="oninput" @bind:after="MarkDirtyAsync" /></label>
+                    }
+                    <details>
+                        <summary>Images de référence (@entry.ReferenceIds.Count sur @VisualBible.MaxReferencesPerEntry)</summary>
+                        @foreach (var reference in AvailableReferences)
+                        {
+                            var included = entry.ReferenceIds.Contains(reference.ReferenceId);
+                            <label class="checkline">
+                                <input type="checkbox" checked="@included" disabled="@(!included && entry.ReferenceIds.Count >= VisualBible.MaxReferencesPerEntry)"
+                                       @onchange="args => SetReferenceAsync(entry, reference.ReferenceId, args.Value is true)" />
+                                @reference.FileName
+                            </label>
+                        }
+                        @foreach (var id in entry.ReferenceIds.Where(id => AvailableReferences.All(reference => reference.ReferenceId != id)).ToArray())
+                        {
+                            <label class="checkline">
+                                <input type="checkbox" checked @onchange="() => SetReferenceAsync(entry, id, false)" />
+                                Référence dissociée · décochez pour la retirer
+                            </label>
+                        }
+                        @if (AvailableReferences.Count == 0)
+                        {
+                            <p>Aucune image associée aux personnages de ce projet.</p>
+                        }
+                    </details>
+                    <button class="btn quiet" type="button" aria-label="@($"Retirer {EntryLabel(entry)}")" @onclick="() => RemoveAsync(entry)">Retirer l’entrée</button>
+                </details>
+            }
+            <div class="row-actions">
+                <label>Personnage existant
+                    <select class="text" @bind="newCharacterId">
+                        <option value="">Choisir…</option>
+                        @foreach (var character in Characters.Where(character => entries.All(entry => entry.CharacterId != character.Id)))
+                        {
+                            <option value="@character.Id">@character.Name</option>
+                        }
+                    </select>
+                </label>
+                <button class="btn" type="button" disabled="@(entries.Count >= VisualBible.MaxEntries || string.IsNullOrEmpty(newCharacterId))"
+                        @onclick="AddCharacterAsync">Ajouter le personnage</button>
+            </div>
+            <div class="row-actions">
+                <label>Type de repère
+                    <select class="text" @bind="newKind">
+                        @foreach (var kind in Enum.GetValues<VisualBibleKind>().Where(kind => kind != VisualBibleKind.Character))
+                        {
+                            <option value="@kind">@VisualBible.KindLabel(kind)</option>
+                        }
+                    </select>
+                </label>
+                <button class="btn" type="button" disabled="@(entries.Count >= VisualBible.MaxEntries)" @onclick="AddEntryAsync">Ajouter le repère</button>
+            </div>
+        </fieldset>
+        <button class="btn primary" type="button" disabled="@(busy || needsReload || !dirty || entries.Any(Invalid))"
+                @onclick="SaveAsync">Enregistrer la bible</button>
+    }
+    @if (saved is not null || error is not null)
+    {
+        <button class="btn quiet" type="button" disabled="@busy" @onclick="ReloadAsync">Recharger la bible</button>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public Guid ProjectId { get; set; }
+    [Parameter] public bool Active { get; set; }
+    [Parameter] public IReadOnlyList<CharacterDraft> Characters { get; set; } = [];
+    [Parameter] public EventCallback<bool> DirtyChanged { get; set; }
+
+    private readonly CancellationTokenSource lifetime = new();
+    private VisualBible? saved;
+    private List<EntryDraft> entries = [];
+    private List<UploadedReference> AvailableReferences => Characters.SelectMany(character => character.References)
+        .DistinctBy(reference => reference.ReferenceId).ToList();
+    private string? error;
+    private string newCharacterId = "";
+    private VisualBibleKind newKind = VisualBibleKind.Location;
+    private bool wasActive, busy, loading, dirty, needsReload;
+
+    protected override Task OnParametersSetAsync()
+    {
+        var activating = Active && !wasActive;
+        wasActive = Active;
+        return activating && !dirty ? LoadAsync() : Task.CompletedTask;
+    }
+
+    private Task LoadAsync() => ReadAsync(token => GenerationClient.GetVisualBibleAsync(ProjectId, token), true);
+
+    private async Task ReloadAsync()
+    {
+        if (!dirty || await JS.InvokeAsync<bool>("confirm", "Abandonner les modifications non enregistrées de la bible ?"))
+            await LoadAsync();
+    }
+
+    private Task SaveAsync() => saved is { } current && dirty && !needsReload && !entries.Any(Invalid)
+        ? ReadAsync(token => GenerationClient.SaveVisualBibleAsync(ProjectId,
+            new(current.SchemaVersion, current.Revision, entries.Select(entry => entry.ToEdit()).ToArray()), token), false)
+        : Task.CompletedTask;
+
+    private async Task ReadAsync(Func<CancellationToken, Task<VisualBible>> request, bool isLoad)
+    {
+        if (busy) return;
+        busy = true;
+        loading = isLoad;
+        error = null;
+        var token = lifetime.Token;
+        try
+        {
+            var result = await request(token);
+            token.ThrowIfCancellationRequested();
+            saved = result;
+            entries = result.Entries.Select(entry => new EntryDraft(entry.Kind, entry.CharacterId)
+            {
+                Id = entry.Id, Version = entry.Version, Name = entry.Name, Guidance = entry.Guidance,
+                Outfit = entry.Outfit, Expression = entry.Expression,
+                ReferenceIds = entry.References.Select(reference => reference.Id).ToHashSet(StringComparer.Ordinal)
+            }).ToList();
+            needsReload = dirty = false;
+            await DirtyChanged.InvokeAsync(false);
+        }
+        catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
+        catch (GenerationApiException exception) when (exception.StatusCode == HttpStatusCode.Conflict)
+        {
+            error = "La bible n’a pas pu être confirmée. Rechargez la version enregistrée avant de réessayer.";
+            needsReload = true;
+        }
+        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or JsonException)
+        { error = exception.Message; }
+        catch (OperationCanceledException)
+        {
+            if (!token.IsCancellationRequested)
+                error = "L’opération n’a pas été confirmée. Rechargez la bible pour vérifier son état.";
+        }
+        finally { busy = false; }
+    }
+
+    private string EntryLabel(EntryDraft entry) => $"{VisualBible.KindLabel(entry.Kind)} · " +
+        (entry.Kind == VisualBibleKind.Character
+            ? Characters.FirstOrDefault(character => character.Id == entry.CharacterId)?.Name ?? "Personnage indisponible"
+            : entry.Name ?? "Sans nom");
+
+    private static bool Invalid(EntryDraft entry) => string.IsNullOrWhiteSpace(entry.Guidance) ||
+        (entry.Kind != VisualBibleKind.Character && string.IsNullOrWhiteSpace(entry.Name));
+
+    private Task AddCharacterAsync()
+    {
+        if (entries.Count >= VisualBible.MaxEntries || !Characters.Any(character => character.Id == newCharacterId) ||
+            entries.Any(entry => entry.CharacterId == newCharacterId)) return Task.CompletedTask;
+        var id = newCharacterId;
+        newCharacterId = "";
+        return AddAsync(new(VisualBibleKind.Character, id));
+    }
+
+    private Task AddEntryAsync() => AddAsync(new(newKind, null));
+    private Task AddAsync(EntryDraft entry)
+    {
+        if (entries.Count >= VisualBible.MaxEntries) return Task.CompletedTask;
+        entries.Add(entry);
+        return MarkDirtyAsync();
+    }
+
+    private Task RemoveAsync(EntryDraft entry)
+    {
+        entries.Remove(entry);
+        return MarkDirtyAsync();
+    }
+
+    private Task SetReferenceAsync(EntryDraft entry, string id, bool included)
+    {
+        if (!included) entry.ReferenceIds.Remove(id);
+        else if (entry.ReferenceIds.Count < VisualBible.MaxReferencesPerEntry) entry.ReferenceIds.Add(id);
+        return MarkDirtyAsync();
+    }
+
+    private Task MarkDirtyAsync()
+    {
+        dirty = true;
+        return DirtyChanged.InvokeAsync(true);
+    }
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
+
+    private sealed class EntryDraft(VisualBibleKind kind, string? characterId)
+    {
+        public Guid? Id { get; init; }
+        public int Version { get; init; }
+        public VisualBibleKind Kind { get; } = kind;
+        public string? CharacterId { get; } = characterId;
+        public string? Name { get; set; }
+        public string Guidance { get; set; } = "";
+        public string? Outfit { get; set; }
+        public string? Expression { get; set; }
+        public HashSet<string> ReferenceIds { get; init; } = new(StringComparer.Ordinal);
+
+        public VisualBibleEntryEdit ToEdit() => new(Id, Kind, CharacterId, Name, Guidance, Outfit, Expression, ReferenceIds.ToArray());
+    }
+}

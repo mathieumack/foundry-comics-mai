@@ -151,6 +151,60 @@ public sealed class ProjectsController(
         }
     }
 
+    [HttpGet("{projectId:guid}/visual-bible")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<VisualBible>> GetVisualBible(Guid projectId, CancellationToken cancellationToken)
+    {
+        var result = await GetProjectAsync(projectId, cancellationToken);
+        if (result.Result is not null)
+            return result.Result;
+        if (result.Project!.Type != ProjectType.Comic)
+            return NotFound();
+        try
+        {
+            return Ok(VisualBibleStorage.Read(result.Project));
+        }
+        catch (InvalidDataException exception)
+        {
+            return Conflict(new ProblemDetails { Detail = exception.Message });
+        }
+    }
+
+    [HttpPut("{projectId:guid}/visual-bible")]
+    [RequestSizeLimit(192 * 1024)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<VisualBible>> SaveVisualBible(
+        Guid projectId, SaveVisualBibleRequest request, [FromServices] VisualBibleService service,
+        CancellationToken cancellationToken)
+    {
+        var result = await GetProjectAsync(projectId, cancellationToken);
+        if (result.Result is not null)
+            return result.Result;
+        if (result.Project!.Type != ProjectType.Comic)
+            return NotFound();
+        try
+        {
+            return Ok(await service.SaveAsync(result.OwnerId!, result.Project, request, cancellationToken));
+        }
+        catch (ArgumentException exception)
+        {
+            return BadRequest(new ProblemDetails { Title = "Invalid visual bible", Detail = exception.Message });
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict(new ProblemDetails { Detail = "The visual bible or project changed. Reload before saving." });
+        }
+        catch (InvalidDataException exception)
+        {
+            return Conflict(new ProblemDetails { Detail = exception.Message });
+        }
+        catch (Azure.RequestFailedException)
+        {
+            return Problem(statusCode: StatusCodes.Status503ServiceUnavailable,
+                detail: "The reference library could not be checked. Try saving again later.");
+        }
+    }
+
     [HttpGet("{projectId:guid}/comic-storyboard")]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<ActionResult<ComicStoryboardWorkspace>> GetComicStoryboard(Guid projectId, CancellationToken cancellationToken)
@@ -511,8 +565,17 @@ public sealed class ProjectsController(
             return Conflict(new ProblemDetails
             {
                 Title = "Storyboard submission conflict",
-                Detail = "The approval is missing, changed or already used, or a submission is in progress. Reload the storyboard."
+                Detail = "The approval or visual bible changed, the approval was already used, or a submission is in progress. Reload before submitting."
             });
+        }
+        catch (InvalidDataException) when (request.VisualBible is not null)
+        {
+            return Conflict(new ProblemDetails { Detail = "The selected visual guidance could not be validated. Reload the visual bible and storyboard." });
+        }
+        catch (Azure.RequestFailedException) when (request.VisualBible is not null)
+        {
+            return Problem(statusCode: StatusCodes.Status503ServiceUnavailable,
+                detail: "The selected reference bytes could not be retained. No board was queued.");
         }
     }
 

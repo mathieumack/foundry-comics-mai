@@ -115,6 +115,8 @@ The storage account intentionally disables blob soft delete so confirmed project
 
 Use `azd deploy` for application-only changes and `azd provision` when infrastructure changes. `azd up` performs both.
 
+When upgrading an existing deployment to [visual-bible snapshots](architecture.md#immutable-comic-inputs-and-correlation), deploy the board consumer first with `azd deploy generationjob`, then deploy the new `api` and `web` services. The GitHub deployment workflow uses this ordering. The new job still reads existing snapshots and queue messages. Do not roll back the board worker to a build without v3 support while v3 boards can still be submitted, delivered, or retried.
+
 Foundry project connections become owned by the capability host after the first deployment. The preprovision hook detects an existing host and skips those immutable resources on subsequent provisions. Do not remove the hook without replacing this behavior.
 
 ### Upgrade from Storage Queues

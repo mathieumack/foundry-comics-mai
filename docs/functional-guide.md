@@ -88,6 +88,14 @@ Choose **Approve this revision** (`Approuver cette révision`) to approve the sa
 
 An approval authorizes one submission. If the request is stale or already used, reload the storyboard. If an upload or queue attempt failed or the response was lost, check the project’s boards before explicitly approving another submission. Open the saved board to monitor images and see its original script/storyboard revisions; later edits do not change its accepted layout or inputs.
 
+### Save and use a visual bible
+
+Open **Story → Visual bible** (`Histoire → Bible visuelle`). Add project characters with canonical appearance, distinguishing details, outfit and expression notes. Add named locations, props, palettes or styles with their own visual constraints. You can link up to four existing images per entry from uploads already attached to this project's characters; create or attach uploads in **Characters**. A bible holds up to 32 entries. Saving or reopening it does not call a model. Each entry keeps its ID and gets a new version when its notes or image links change. If a save conflicts, reload the saved bible before applying your changes again.
+
+After approving a storyboard, choose **Choose guidance from the bible** (`Choisir des repères de la bible`). Expand each applicable panel, tick up to four entries, and choose **Illustrate with selected guidance**. Canonical character entries are only available for panels where that character appears in the saved script. Each panel can use at most 16 distinct images, including its existing character references. The accepted board displays the selected entry versions and uses their exact text and retained image bytes for later attempts, including prompt revisions. Unchecked entries do not contribute guidance; leaving everything unchecked or using free-form illustration preserves the existing behavior.
+
+If the bible has changed, reload the storyboard and refresh the guidance, then review and select again. A missing, detached or replaced upload must be corrected before illustration can be queued; return to the bible to remove or update its link. Editing the bible never regenerates artwork or changes a selected panel version. Visual guidance is not a guarantee of model consistency.
+
 ### Layouts and limits
 
 | Layout | Panels | Arrangement |

@@ -99,6 +99,8 @@ builder.Services.AddHttpClient(
 builder.Services.AddHttpClient(FoundryImageGenerator.DownloadClientName).RemoveAllLoggers();
 builder.Services.AddDaprClient();
 builder.Services.AddScoped<ReferenceService>();
+builder.Services.AddScoped<IReferenceLookup>(services => services.GetRequiredService<ReferenceService>());
+builder.Services.AddScoped<VisualBibleService>();
 builder.Services.AddScoped<ImageComposer>();
 builder.Services.AddScoped<GenerationService>();
 builder.Services.AddScoped<ProjectService>();

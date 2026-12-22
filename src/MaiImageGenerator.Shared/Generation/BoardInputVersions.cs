@@ -5,6 +5,7 @@ namespace MaiImageGenerator.Shared.Generation;
 public static class BoardInputVersions
 {
     public const string PromptTemplate = "board-prompts/1";
+    public const string VisualBiblePromptTemplate = "board-prompts/2";
     public const string Layout = "board-layouts/1";
     public const string GuidedLayout = "comic-storyboard-layouts/1";
     public const string RewriteInstructions = """
@@ -13,11 +14,16 @@ public static class BoardInputVersions
         displayed text, dialogue, and constraints. Return only the final prompt without Markdown or commentary.
         """;
 
+    public static bool HasSupportedPrompt(GenerationInputSnapshot snapshot) =>
+        snapshot.Version == 3
+            ? snapshot.PromptTemplateVersion == VisualBiblePromptTemplate
+            : snapshot.PromptTemplateVersion == PromptTemplate;
+
     public static BoardTemplateDefinition ResolveLayout(GenerationInputSnapshot snapshot, int panelCount) =>
         (snapshot.Version, snapshot.LayoutVersion, snapshot.StoryboardApproval) switch
         {
             (1, Layout, null) => BoardTemplateDefinitions.Resolve(snapshot.Template, panelCount),
-            (2, GuidedLayout, { } approval) when approval.Template == snapshot.Template => approval.GetLayout(panelCount),
+            (2 or 3, GuidedLayout, { } approval) when approval.Template == snapshot.Template => approval.GetLayout(panelCount),
             _ => throw new InvalidDataException("The generation input snapshot layout is unsupported or invalid.")
         };
 }
