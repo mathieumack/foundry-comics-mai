@@ -15,6 +15,7 @@ public sealed class ProjectDocument
     public string? ComicScriptJson { get; set; }
     public string? ComicScriptReviewsJson { get; set; }
     public string? ComicStoryboardJson { get; set; }
+    public string? ComicContinuityJson { get; set; }
     public string? ComicPreparationJson { get; set; }
     public string? VisualBibleJson { get; set; }
     public List<ProjectCharacter> Characters { get; set; } = [];

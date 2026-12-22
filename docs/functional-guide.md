@@ -88,6 +88,14 @@ Choose **Approve this revision** (`Approuver cette révision`) to approve the sa
 
 An approval authorizes one submission. If the request is stale or already used, reload the storyboard. If an upload or queue attempt failed or the response was lost, check the project’s boards before explicitly approving another submission. Open the saved board to monitor images and see its original script/storyboard revisions; later edits do not change its accepted layout or inputs.
 
+### Record panel continuity
+
+Open **Storyboard → Continuity** (`Continuité`) after saving the script. Pick any script panel, even if it is not placed in the storyboard. For each of **Before the panel** and **After the panel**, record only what is known: location, time, visible characters, their on-screen left/right positions, gaze, movement, outfits, and held props. Characters come from the project; locations and props come from the saved visual bible. No fields are filled from prose or canonical guidance. Leave an unknown inventory unspecified; selecting **Record held props** and leaving every prop unchecked explicitly records that the character holds none.
+
+Save to compare the saved **after** facts with the **before** facts of the immediately following panel in the same scene. Warnings name both panels and show explicit prop loss, outfit changes or movement reversals; missing facts do not count as contradictions. For a deliberate crossing, time jump or other intended transition, explain that warning and save the exception. The warning remains visible with your explanation, which you can edit or remove.
+
+Reopening shows the saved facts and current explanations. Changing saved facts invalidates previous exceptions. If the script or bible advances, prior warnings and explanations no longer apply: review the retained facts for surviving IDs and save again. If another save wins, reload the saved version before retrying. Continuity does not edit the script, change approval, alter accepted board inputs or start or block illustration.
+
 ### Save and use a visual bible
 
 Open **Story → Visual bible** (`Histoire → Bible visuelle`). Add project characters with canonical appearance, distinguishing details, outfit and expression notes. Add named locations, props, palettes or styles with their own visual constraints. You can link up to four existing images per entry from uploads already attached to this project's characters; create or attach uploads in **Characters**. A bible holds up to 32 entries. Saving or reopening it does not call a model. Each entry keeps its ID and gets a new version when its notes or image links change. If a save conflicts, reload the saved bible before applying your changes again.

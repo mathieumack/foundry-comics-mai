@@ -61,6 +61,38 @@ public sealed class GenerationApiClient(HttpClient httpClient)
             : await ReadComicStoryboardAsync(response, cancellationToken);
     }
 
+    public async Task<ComicContinuityWorkspace?> GetComicContinuityAsync(Guid projectId, CancellationToken token)
+    {
+        using var response = await httpClient.GetAsync($"api/projects/{projectId:D}/comic-continuity", token);
+        if (response.StatusCode == HttpStatusCode.NoContent)
+            return null;
+        return await ReadComicContinuityAsync(response, token);
+    }
+
+    public async Task<ComicContinuityWorkspace> SaveComicContinuityAsync(Guid projectId, ContinuityVersion version,
+        IEnumerable<PanelContinuity> states, CancellationToken token)
+    {
+        using var response = await httpClient.PutAsJsonAsync($"api/projects/{projectId:D}/comic-continuity",
+            new { Version = version, States = states }, token);
+        return await ReadComicContinuityAsync(response, token);
+    }
+
+    public async Task<ComicContinuityWorkspace> DecideComicContinuityAsync(Guid projectId, ContinuityVersion version,
+        ContinuityWarningKey warning, ContinuityExplanation? explanation, CancellationToken token)
+    {
+        using var response = await httpClient.PutAsJsonAsync($"api/projects/{projectId:D}/comic-continuity/decision",
+            new { Version = version, Warning = warning, Explanation = explanation }, token);
+        return await ReadComicContinuityAsync(response, token);
+    }
+
+    private static async Task<ComicContinuityWorkspace> ReadComicContinuityAsync(HttpResponseMessage response, CancellationToken token)
+    {
+        await EnsureSuccessAsync(response, token);
+        var workspace = await response.Content.ReadFromJsonAsync<ComicContinuityWorkspace>(token);
+        return workspace is { Version.SchemaVersion: 1 } ? workspace
+            : throw new GenerationApiException("Le serveur n’a pas renvoyé un état de continuité valide.");
+    }
+
     public async Task<VisualBible> GetVisualBibleAsync(Guid projectId, CancellationToken token)
     {
         using var response = await httpClient.GetAsync($"api/projects/{projectId:D}/visual-bible", token);

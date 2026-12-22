@@ -107,6 +107,7 @@ builder.Services.AddScoped<GenerationService>();
 builder.Services.AddScoped<ProjectService>();
 builder.Services.AddScoped<ComicScriptReviewService>();
 builder.Services.AddScoped<ComicStoryboardService>();
+builder.Services.AddScoped<ComicContinuityService>();
 builder.Services.AddScoped<ScaffoldTraceStore>();
 builder.Services.AddScoped<IProjectDeletionRepository, CosmosProjectDeletionRepository>();
 builder.Services.AddScoped<IProjectArtifactStore, BlobProjectArtifactStore>();
