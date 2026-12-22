@@ -8,6 +8,7 @@ Language: **English** | [Français](README.fr.md)
 - [Creative harness](creative-harness.md): implemented comic control policy, construction logic, creative-role catalog, bounded context, recovery/budget semantics, capability matrix, and roadmap.
 - [Harness design rationale](harness-design-rationale.md): engineering motivation, trade-offs, and a tested failure/recovery example; not a measured production case study.
 - [Multi-page comic discovery](multi-page-comic-discovery.md): proposed page contract, continuity and recovery boundaries, and bounded follow-up work; not an implemented feature.
+- [Native vertical webtoon discovery](native-webtoon-discovery.md): proposed scroll pacing, mobile storyboard, accessibility and segmented export; not an implemented feature.
 - [Requirements](requirements.md): local tools, Azure permissions, model availability, quota, and operational considerations.
 - [Deployment](deployment.md): provision, deploy, verify, update, troubleshoot, and remove an environment with `azd`.
 - [Agent development](agent-development.md): GitHub Copilot specialists, scoped instructions, skills, task assignment, credential-free validation, and setup.
