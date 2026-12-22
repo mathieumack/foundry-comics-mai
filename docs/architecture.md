@@ -53,6 +53,8 @@ Saves validate the source and storyboard revisions, slot and source membership, 
 
 On explicit request, `GET /api/projects/{projectId}/comic-script/editorial/pacing` checks the saved script and storyboard revisions in the owner’s partition and derives exactly three advisory pacing options without a model. Each option contains a supported template and an ordered subset of stable panel IDs. When reducing the count, the rule samples the reference sequence without reordering it and retains the opening and closing beats. The browser rereads the saved storyboard on selection, rejects revision or mapping mismatches, and compares canonical slot geometry in the saved reading direction. It derives unmapped items from the saved sources instead of trusting an omission list in the option. These reads cannot write, approve, alter accepted inputs, or queue work.
 
+Explicit apply recomputes the original option and canonical reading order from the owner’s saved source and checks an opaque version bound to both revisions and the project ETag. The request names only source panels and numbered destinations; the API keeps the exact server-side content, derives the final omissions (including displaced or still-unmapped panels), and requires an exact discard confirmation. The new script revision retains all content. One conditional Cosmos project write commits the new script/storyboard pair, clears storyboard approval and stores the prior mapping for a single revision-bound undo. Undo restores that mapping without restoring approval, or removes the draft if no storyboard existed, while advancing the script revision. Neither action updates accepted board inputs, selected artwork or the separate lettering layer, or invokes providers or queues.
+
 `POST /api/projects/{projectId}/comic-storyboard/approval` explicitly approves the exact saved `scriptRevision` and `storyboardRevision`. The API assigns an approval ID and timestamp, records the reading direction and occupied slot geometry in the same project document, and checks its ETag. Saving a storyboard revision clears approval; advancing the script makes an old storyboard's approval inapplicable. Reviewer dispositions are separate. After using an approval, requesting another for the same revisions must include the consumed `previousApprovalId`.
 
 `POST /api/projects/{projectId}/guided-boards` accepts `scriptRevision`, `storyboardRevision`, `approvalId`, and optionally `visualBible` with the exact bible revision and entry IDs per stable storyboard panel ID. The API validates the current persisted tuple, mapping and selection in the owner's partition. It derives visual inputs from saved script, storyboard and selected bible fields, not from caller prompts, context, template or settings overrides. It consumes the approval in the same conditional project write as the submission lease, before creating a board, capturing references or enqueueing. A stale/used token, stale bible revision or ETag race returns `409` without queueing the rejected request. Once the write commits, even a later retention or dispatch failure requires a new explicit approval to submit another run. Approval never calls a model; only the separate submission invokes the existing worker. `/api/projects/{projectId}/boards` and `/api/generations` retain the free-form contract and need no approval.
@@ -190,6 +192,12 @@ sequenceDiagram
         User->>Web: Select an option
         Web->>API: Recheck saved storyboard workspace
         Web->>Web: Compare reading order and list unmapped panels
+        opt Author chooses to save
+            User->>Web: Review remaps and confirm storyboard omissions
+            Web->>API: Apply exact variant, revisions and remaps
+            API->>DB: Save paired revisions and undo checkpoint with project ETag
+            API-->>Web: Return saved workspace without approval
+        end
     end
     User->>Web: Review layout, prompts and selected characters
     alt Guided board
@@ -541,6 +549,7 @@ Paths are relative to the API origin; IDs are server-issued. User-facing stored-
 | `/api/projects/{projectId}/characters/{characterId}/references` | Multipart `POST` uploads PNG/JPEG; `GET` on `/{referenceId}/content` streams a reference. |
 | `/api/projects/{projectId}/comic-storyboard` | `GET` reads (`204` without a script); revision-checked `PUT` saves the draft. |
 | `/api/projects/{projectId}/comic-script/editorial/pacing` | Owner `GET` derives three read-only options for the requested saved revisions. |
+| `/api/projects/{projectId}/comic-script/editorial/pacing/{apply,undo}` | Owner `POST` conditionally saves a previewed mapping or restores the previous one; never approves or queues. |
 | `/api/projects/{projectId}/comic-storyboard/approval` | Owner `POST` approves one saved revision pair without a model call or queue submission. |
 | `/api/projects/{projectId}/comic-continuity` and `/decision` | Owner `GET` reads facts and current warnings (`204` without a script); revision-checked `PUT` saves facts or, at `/decision`, sets/removes an explicit explanation. |
 | `/api/projects/{projectId}/visual-bible` | Owner `GET` reads and `PUT` saves revision-checked text guidance and project upload links; no model call or queue submission. |

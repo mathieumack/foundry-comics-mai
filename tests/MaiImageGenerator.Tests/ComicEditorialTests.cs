@@ -201,13 +201,20 @@ public sealed class ComicEditorialTests
         Assert.IsType<UnauthorizedResult>((await controller.Propose(id, proposal.Scope, null!, default)).Result);
         Assert.IsType<UnauthorizedResult>((await controller.Preview(id, proposal, default)).Result);
         Assert.IsType<UnauthorizedResult>((await controller.Pacing(id, 7, 0, default)).Result);
+        var pacing = new ComicPacingService(db);
+        var revision = new ComicPacingRevision(7, 0, "preview");
+        var apply = new ApplyComicPacingRequest(revision, new(ComicPacingKind.Fast, BoardTemplate.Storyline, []), [], []);
+        Assert.IsType<UnauthorizedResult>((await controller.ApplyPacing(id, apply, pacing, default)).Result);
+        Assert.IsType<UnauthorizedResult>((await controller.UndoPacing(id, revision, pacing, default)).Result);
         Assert.Equal(0, transport.DocumentReads);
         accessor.HttpContext.Request.Headers["X-MS-CLIENT-PRINCIPAL-ID"] = "other-owner";
         Assert.IsType<NotFoundResult>((await controller.Apply(id, new(proposal, "preview"), default)).Result);
         Assert.IsType<NotFoundResult>((await controller.Undo(id, new(7), default)).Result);
         Assert.IsType<NotFoundResult>((await controller.Continuity(id, 7, proposal.Scope.SceneId, default)).Result);
         Assert.IsType<NotFoundResult>((await controller.Pacing(id, 7, 0, default)).Result);
-        Assert.Equal(4, transport.DocumentReads);
+        Assert.IsType<NotFoundResult>((await controller.ApplyPacing(id, apply, pacing, default)).Result);
+        Assert.IsType<NotFoundResult>((await controller.UndoPacing(id, revision, pacing, default)).Result);
+        Assert.Equal(6, transport.DocumentReads);
     }
 
     [Fact]

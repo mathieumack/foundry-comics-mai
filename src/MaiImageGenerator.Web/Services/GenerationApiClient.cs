@@ -100,6 +100,12 @@ public sealed class GenerationApiClient(HttpClient httpClient)
             : await ReadComicStoryboardAsync(response, cancellationToken);
     }
 
+    public Task<ComicStoryboardWorkspace> ApplyPacingAsync(Guid projectId, ApplyComicPacingRequest request, CancellationToken token) =>
+        PostEditorialAsync<ComicStoryboardWorkspace>(projectId, "pacing/apply", request, token);
+
+    public Task<ComicStoryboardWorkspace> UndoPacingAsync(Guid projectId, ComicPacingRevision revision, CancellationToken token) =>
+        PostEditorialAsync<ComicStoryboardWorkspace>(projectId, "pacing/undo", revision, token);
+
     public async Task<ComicContinuityWorkspace?> GetComicContinuityAsync(Guid projectId, CancellationToken token)
     {
         using var response = await httpClient.GetAsync($"api/projects/{projectId:D}/comic-continuity", token);

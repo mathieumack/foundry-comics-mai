@@ -14,6 +14,7 @@ public sealed class ProjectDocument
     public BookPlan? BookPlan { get; set; }
     public string? ComicScriptJson { get; set; }
     public string? ComicEditorialUndoJson { get; set; }
+    public string? ComicPacingUndoJson { get; set; }
     public string? ComicScriptReviewsJson { get; set; }
     public string? ComicStoryboardJson { get; set; }
     public string? ComicContinuityJson { get; set; }

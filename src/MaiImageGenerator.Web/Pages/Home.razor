@@ -87,6 +87,7 @@
                     }
                     <div hidden="@(activeTab != StudioTab.Story)">
                         <ComicScriptEditor @key="project.ProjectId" ProjectId="project.ProjectId" Active="@(activeTab == StudioTab.Story)"
+                                           PacingScriptRevision="@(pacingScriptVersion.ProjectId == project.ProjectId ? pacingScriptVersion.Revision : 0)"
                                            Locked="isSubmitting" Idea="@project.SourceIdea" Template="selectedTemplate" Characters="characters"
                                            SourceBoard="generationResult" DirtyChanged="dirty => isScriptDirty = dirty"
                                            ContinueToStoryboard="() => activeTab = StudioTab.StoryboardDraft" />
@@ -103,6 +104,7 @@
                         <ComicStoryboardEditor @key="project.ProjectId" ProjectId="project.ProjectId" Active="@(activeTab == StudioTab.StoryboardDraft)"
                                                Characters="characters" ScriptDirty="isScriptDirty" DirtyChanged="dirty => isStoryboardDirty = dirty"
                                                VisualBibleDirty="isVisualBibleDirty"
+                                               PacingSaved="revision => pacingScriptVersion = (project.ProjectId, revision)"
                                                BoardSubmitted="AddGuidedBoard"
                                                OpenScript="() => activeTab = StudioTab.Story" />
                     </div>

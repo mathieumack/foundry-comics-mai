@@ -36,11 +36,12 @@ public sealed class ComicStoryboardService(MaiImageGeneratorDbContext dbContext)
             <= 5 => BoardTemplate.Dynamic1,
             _ => BoardTemplate.Standard
         };
-        var previouslyOmitted = draft?.OmittedPanelIds.ToHashSet() ?? [];
-        var retained = (draft?.Placements.Select(panel => panel.PanelId) ?? [])
+        var previouslyOmitted = draft?.OmittedPanelIds?.ToHashSet() ?? [];
+        var retained = (draft?.Placements?.Where(panel => panel is not null).Select(panel => panel.PanelId) ?? [])
             .Union(panels.Select(panel => panel.PanelId).Where(id => !previouslyOmitted.Contains(id))).ToArray();
 
-        return new(script.Revision, script.Brief.ReadingDirection, defaultTemplate, panels, layouts, retained, draft);
+        return new(script.Revision, script.Brief.ReadingDirection, defaultTemplate, panels, layouts, retained, draft,
+            ComicPacingService.Version(project, script.Revision, draft), ComicPacingService.CanUndo(project, script.Revision, draft));
     }
 
     public async Task<ComicStoryboardWorkspace> SaveAsync(
@@ -54,27 +55,11 @@ public sealed class ComicStoryboardService(MaiImageGeneratorDbContext dbContext)
             !workspace.Layouts.TryGetValue(request.Template, out var layout))
             throw new ArgumentException("Unsupported storyboard schema or template.");
 
-        if (request.Placements is not { Count: > 0 } placements || placements.Count > layout.Slots.Count)
-            throw new ArgumentException("Map at least one panel and no more than the template can hold.");
-
-        var sources = workspace.SourcePanels.ToDictionary(panel => panel.PanelId);
-        HashSet<Guid> assigned = [];
-        HashSet<int> usedSlots = [];
-        foreach (var placement in placements)
-        {
-            if (placement is null || !sources.TryGetValue(placement.PanelId, out var source) || placement.SceneId != source.SceneId ||
-                !assigned.Add(placement.PanelId) || placement.Slot < 1 || placement.Slot > layout.Slots.Count ||
-                !usedSlots.Add(placement.Slot))
-                throw new ArgumentException("Each placement must use a distinct slot and a distinct panel from the saved script.");
-            if (placement.FramingNotes?.Length > ComicStoryboardDraft.MaxFramingLength ||
-                placement.TextSafeArea?.FitsPanel() == false)
-                throw new ArgumentException("Framing notes are too long or a text-safe area is outside its panel.");
-        }
+        var placements = request.Placements;
+        var assigned = ValidatePlacements(workspace, layout, placements);
 
         var removed = workspace.RetainedPanelIds.Where(id => !assigned.Contains(id)).ToHashSet();
-        if (request.ConfirmedDiscardedPanelIds is not { } confirmed ||
-            removed.Count != confirmed.Count || !removed.SetEquals(confirmed))
-            throw new ArgumentException("Confirm exactly the panels that will be removed from the storyboard.");
+        ConfirmDiscards(removed, request.ConfirmedDiscardedPanelIds);
 
         var omitted = workspace.SourcePanels.Where(panel => !assigned.Contains(panel.PanelId)).Select(panel => panel.PanelId).ToArray();
         var saved = new ComicStoryboardDraft(request.SchemaVersion, checked(request.Revision + 1), workspace.ScriptRevision,
@@ -82,7 +67,7 @@ public sealed class ComicStoryboardService(MaiImageGeneratorDbContext dbContext)
         project.ComicStoryboardJson = JsonSerializer.Serialize(saved, JsonSerializerOptions.Web);
         project.UpdatedAt = DateTimeOffset.UtcNow;
         await dbContext.SaveChangesAsync(cancellationToken);
-        return workspace with { Draft = saved, RetainedPanelIds = saved.Placements.Select(panel => panel.PanelId).ToArray() };
+        return Read(project)!;
     }
 
     public async Task<ComicStoryboardWorkspace> ApproveAsync(
@@ -112,7 +97,35 @@ public sealed class ComicStoryboardService(MaiImageGeneratorDbContext dbContext)
         var approved = draft with { Approval = approval, SubmittedApprovalId = null };
         Write(project, approved);
         await dbContext.SaveChangesAsync(cancellationToken);
-        return workspace with { Draft = approved };
+        return Read(project)!;
+    }
+
+    internal static HashSet<Guid> ValidatePlacements(ComicStoryboardWorkspace workspace, BoardTemplateDefinition layout,
+        IReadOnlyList<ComicStoryboardPlacement> placements)
+    {
+        if (placements is not { Count: > 0 } || placements.Count > layout.Slots.Count)
+            throw new ArgumentException("Map at least one panel and no more than the template can hold.");
+
+        var sources = workspace.SourcePanels.ToDictionary(panel => panel.PanelId);
+        HashSet<Guid> assigned = [];
+        HashSet<int> usedSlots = [];
+        foreach (var placement in placements)
+        {
+            if (placement is null || !sources.TryGetValue(placement.PanelId, out var source) || placement.SceneId != source.SceneId ||
+                !assigned.Add(placement.PanelId) || placement.Slot < 1 || placement.Slot > layout.Slots.Count ||
+                !usedSlots.Add(placement.Slot))
+                throw new ArgumentException("Each placement must use a distinct slot and a distinct panel from the saved script.");
+            if (placement.FramingNotes?.Length > ComicStoryboardDraft.MaxFramingLength ||
+                placement.TextSafeArea?.FitsPanel() == false)
+                throw new ArgumentException("Framing notes are too long or a text-safe area is outside its panel.");
+        }
+        return assigned;
+    }
+
+    internal static void ConfirmDiscards(HashSet<Guid> removed, IReadOnlyList<Guid>? confirmed)
+    {
+        if (confirmed is null || removed.Count != confirmed.Count || !removed.SetEquals(confirmed))
+            throw new ArgumentException("Confirm exactly the panels that will be removed from the storyboard.");
     }
 
     internal static (ComicStoryboardDraft Draft, PanelRequest[] Panels) ResolveSubmission(

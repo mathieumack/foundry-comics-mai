@@ -109,6 +109,7 @@ builder.Services.AddScoped<GenerationService>();
 builder.Services.AddScoped<ProjectService>();
 builder.Services.AddScoped<ComicScriptReviewService>();
 builder.Services.AddScoped<ComicEditorialService>();
+builder.Services.AddScoped<ComicPacingService>();
 builder.Services.AddScoped<ComicStoryboardService>();
 builder.Services.AddScoped<ComicContinuityService>();
 builder.Services.AddScoped<ScaffoldTraceStore>();
