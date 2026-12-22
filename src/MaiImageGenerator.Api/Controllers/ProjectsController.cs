@@ -149,6 +149,59 @@ public sealed class ProjectsController(
         }
     }
 
+    [HttpGet("{projectId:guid}/comic-storyboard")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<ComicStoryboardWorkspace>> GetComicStoryboard(Guid projectId, CancellationToken cancellationToken)
+    {
+        var result = await GetProjectAsync(projectId, cancellationToken);
+        if (result.Result is not null)
+            return result.Result;
+        if (result.Project!.Type != ProjectType.Comic)
+            return NotFound();
+
+        try
+        {
+            return ComicStoryboardService.Read(result.Project) is { } workspace ? Ok(workspace) : NoContent();
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict(new ProblemDetails { Detail = "The saved script or storyboard uses an unsupported schema or layout." });
+        }
+    }
+
+    [HttpPut("{projectId:guid}/comic-storyboard")]
+    [RequestSizeLimit(64 * 1024)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<ComicStoryboardWorkspace>> SaveComicStoryboard(
+        Guid projectId, ComicStoryboardSaveRequest request, [FromServices] ComicStoryboardService storyboards,
+        CancellationToken cancellationToken)
+    {
+        var result = await GetProjectAsync(projectId, cancellationToken);
+        if (result.Result is not null)
+            return result.Result;
+        if (result.Project!.Type != ProjectType.Comic)
+            return NotFound();
+        if (BoardSubmissionLease.IsActive(result.Project, DateTimeOffset.UtcNow))
+            return Conflict(new ProblemDetails { Detail = "Wait for the board submission to finish before saving the storyboard." });
+
+        try
+        {
+            return Ok(await storyboards.SaveAsync(result.Project, request, cancellationToken));
+        }
+        catch (ArgumentException exception)
+        {
+            return BadRequest(new ProblemDetails { Title = "Invalid comic storyboard", Detail = exception.Message });
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict(new ProblemDetails
+            {
+                Title = "Storyboard save conflict",
+                Detail = "The saved script or storyboard changed or is unsupported. Reload before saving."
+            });
+        }
+    }
+
     [HttpPut("{projectId:guid}")]
     public async Task<ActionResult<ProjectResponse>> Update(
         Guid projectId,

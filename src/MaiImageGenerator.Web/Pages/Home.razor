@@ -61,7 +61,7 @@
                     @if (project is not null)
                     {
                         <button class="segment" aria-pressed="@(activeTab is StudioTab.Story or StudioTab.Characters ? "true" : "false")" @onclick="() => activeTab = StudioTab.Story">1. Histoire</button>
-                        <button class="segment" aria-pressed="@(activeTab == StudioTab.Scenes ? "true" : "false")" @onclick="() => activeTab = StudioTab.Scenes">2. Storyboard</button>
+                        <button class="segment" aria-pressed="@(activeTab is StudioTab.StoryboardDraft or StudioTab.Scenes ? "true" : "false")" @onclick="() => activeTab = StudioTab.StoryboardDraft">2. Storyboard</button>
                         <button class="segment" aria-pressed="@(activeTab == StudioTab.Preview ? "true" : "false")" @onclick="() => activeTab = StudioTab.Preview">3. Résultat</button>
                     }
                     else
@@ -84,7 +84,19 @@
                         <ComicScriptEditor @key="project.ProjectId" ProjectId="project.ProjectId" Active="@(activeTab == StudioTab.Story)"
                                            Locked="isSubmitting" Idea="project.SourceIdea" Template="selectedTemplate" Characters="characters"
                                            SourceBoard="generationResult" DirtyChanged="dirty => isScriptDirty = dirty"
-                                           ContinueToStoryboard="() => activeTab = StudioTab.Scenes" />
+                                           ContinueToStoryboard="() => activeTab = StudioTab.StoryboardDraft" />
+                    </div>
+                    @if (activeTab is StudioTab.StoryboardDraft or StudioTab.Scenes)
+                    {
+                        <div class="row-actions" role="group" aria-label="Préparation de la planche">
+                            <button type="button" class="btn quiet" aria-pressed="@(activeTab == StudioTab.StoryboardDraft ? "true" : "false")" @onclick="() => activeTab = StudioTab.StoryboardDraft">Brouillon du storyboard</button>
+                            <button type="button" class="btn quiet" aria-pressed="@(activeTab == StudioTab.Scenes ? "true" : "false")" @onclick="() => activeTab = StudioTab.Scenes">Planche à illustrer</button>
+                        </div>
+                    }
+                    <div hidden="@(activeTab != StudioTab.StoryboardDraft)">
+                        <ComicStoryboardEditor @key="project.ProjectId" ProjectId="project.ProjectId" Active="@(activeTab == StudioTab.StoryboardDraft)"
+                                               Characters="characters" DirtyChanged="dirty => isStoryboardDirty = dirty"
+                                               OpenScript="() => activeTab = StudioTab.Story" />
                     </div>
                 }
                 @if (generationResult is { } result)

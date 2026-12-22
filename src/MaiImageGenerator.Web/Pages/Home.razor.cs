@@ -47,9 +47,9 @@ public partial class Home : IAsyncDisposable
     private StudioTab activeTab;
     private bool initialized, rewritePrompt = true, isGenerating, isSubmitting, isRefreshing, isScaffolding, isProjectLoading, isBoardLoading = true, isCharacterSaving;
     private bool refreshRequested, allowNavigation, viewerOpening;
-    private bool isScriptDirty;
+    private bool isScriptDirty, isStoryboardDirty;
     private bool EditingLocked => isGenerating || isSubmitting || isScaffolding || isCharacterSaving || isBoardLoading || isPanelCommandSubmitting;
-    private bool HasUnsavedChanges => !allowNavigation && initialized && (isScriptDirty || isScaffolding || isCharacterSaving || !string.IsNullOrWhiteSpace(newCharacterName) || revisedPanelPrompts.Values.Any(value => !string.IsNullOrWhiteSpace(value)) || CaptureDraft() != baseline || CaptureCharacters() != characterBaseline);
+    private bool HasUnsavedChanges => !allowNavigation && initialized && (isScriptDirty || isStoryboardDirty || isScaffolding || isCharacterSaving || !string.IsNullOrWhiteSpace(newCharacterName) || revisedPanelPrompts.Values.Any(value => !string.IsNullOrWhiteSpace(value)) || CaptureDraft() != baseline || CaptureCharacters() != characterBaseline);
     private BoardTemplateDefinition DisplayTemplateDefinition => BoardTemplateDefinitions.Resolve(selectedTemplate, panels.Count);
     private string BoardGridStyle => $"grid-template-columns:repeat({DisplayTemplateDefinition.Columns},minmax(0,1fr));";
     private bool HasPendingArtifacts => generationResult is { } result &&
@@ -210,7 +210,7 @@ public partial class Home : IAsyncDisposable
         selectedTemplate = BoardTemplate.Standard;
         rewritePrompt = true;
         isGenerating = isSubmitting = isRefreshing = false;
-        isScriptDirty = false;
+        isScriptDirty = isStoryboardDirty = false;
         activeTab = StudioTab.Scenes;
         characters.Clear();
         panels.Clear();
@@ -671,7 +671,7 @@ public partial class Home : IAsyncDisposable
         _ when panel.Status == PanelGenerationStatus.Failed => "Échec technique de cette image. Vous pouvez générer une nouvelle version.",
         _ => null
     };
-    private enum StudioTab { Scenes, Characters, Preview, Story }
+    private enum StudioTab { Scenes, Characters, Preview, Story, StoryboardDraft }
     private sealed record PanelNotification(string BoardId, int PanelNumber);
     public async ValueTask DisposeAsync()
     {
