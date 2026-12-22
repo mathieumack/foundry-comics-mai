@@ -181,6 +181,14 @@ Legacy saved boards without retained inputs remain readable and downloadable. Cr
 
 Stable attempt IDs and durable checkpoints avoid additional artifacts for committed duplicate work and reuse saved PNGs after interruption. They do **not** guarantee exactly-once provider requests or billing: a timeout after the provider accepted a request but before its image was saved can have an uncertain outcome, and retrying may incur another request.
 
+### Edit board lettering
+
+On a saved project board, go to **Result → Open lettering** (`Résultat → Ouvrir le lettrage`). Start a blank layer or explicitly import dialogue retained when the guided board was submitted. Import uses that board’s approved dialogue and speakers, not the current script. Older and free-form boards without retained dialogue start manually. If dialogue exceeds the editor’s limits, import is unavailable rather than truncating it.
+
+Select a panel, add a speech bubble or caption, and edit its text and placement. Positions and sizes are in thousandths of the panel; the numbered boxes show placement and reading order, not the final typeset result. Speech can use a retained speaker and a separate anchor point when available. Choose sans serif or serif and a font size from 10 to 150 thousandths of panel height. Use the reading-order buttons to move blocks earlier or later. A board supports up to 64 blocks, 16 per panel, 2,000 UTF-16 code units per block and 16,000 across all blocks.
+
+Save explicitly, then reopen the same board to resume. If another save wins, the workshop keeps your local edits visible and asks you to reload before saving again. Saving is unavailable while illustration is in progress. Lettering does not call a model, queue work or change the script, approved storyboard, or selected artwork. The existing PNG and EPUB downloads do not include this layer.
+
 ### Run limits and stage diagnostics
 
 Automatic comic generation has server-controlled model-call, execution-attempt, per-stage retry, and time limits. The same saved budget covers queue redelivery and later candidate-panel corrections; neither retrying a delivery nor reopening the editor replenishes it. The time limit includes queue/backoff time. When exhausted, the board saves a plain-language stop reason and keeps already-created artwork rather than retrying indefinitely. Create a new board run if more model work is needed. You can still select and compose successfully saved panel versions without spending model-call budget.

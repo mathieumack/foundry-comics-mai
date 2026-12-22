@@ -281,6 +281,56 @@ public sealed class ComicPreparationWorkshopTests
         Assert.Equal(["PUT /comic-continuity", "PUT /comic-continuity/decision", "PUT /comic-continuity/decision"], api.Commands);
     }
 
+    [Fact]
+    public async Task BoardLettering_ImportsEditsPlacementAndOrder_ReopensAndKeepsLocalTextOnConflict()
+    {
+        using var api = new WorkshopApi();
+        var panelId = Guid.NewGuid();
+        api.Lettering = new(1, 1, 3,
+            [new(1, panelId, new(0, 2), [new("guide", "Guide")]), new(2, Guid.NewGuid(), new(0, 0), [])],
+            null, BoardLetteringImportStatus.Ready,
+            [new(Guid.NewGuid(), 1, panelId, 1, LetteringKind.Speech, "Où sont les clés ?",
+                new(75, 40, 620, 220), LetteringFont.SansSerif, 40, new("guide", 500, 300))]);
+        const string revised = "Où sont les clés ?\nLe gardien les a trouvées.";
+        await using (var workshop = await WorkshopRenderer.OpenAsync(api))
+        {
+            await workshop.OpenProjectAsync(api.ProjectId, api.BoardId);
+            Assert.Equal(0, api.LetteringReads);
+            await workshop.ClickAsync("Ouvrir le lettrage");
+            Assert.Contains("Aucun calque enregistré.", await workshop.TextAsync());
+            await workshop.ClickAsync("Importer les dialogues approuvés");
+            await workshop.EditAsync("Où sont les clés ?", revised);
+            await workshop.EditAsync("75", "105", "input", "onchange");
+            await workshop.ClickAsync("Case 2");
+            await workshop.ClickAsync("Ajouter un cartouche");
+            await workshop.EditAsync("", "Épilogue");
+            await workshop.ClickAsync("Lire plus tôt");
+            Assert.Empty(api.Commands);
+            await workshop.ClickAsync("Enregistrer le lettrage");
+            Assert.Contains("Calque enregistré · version 1.", await workshop.TextAsync());
+        }
+
+        Assert.Equal(new[] { "Épilogue", revised }, api.Lettering.Layer!.Blocks.Select(block => block.Text));
+        Assert.Equal(105, api.Lettering.Layer.Blocks[1].Box.X);
+        Assert.Equal(new LetteringSpeakerAnchor("guide", 500, 300), api.Lettering.Layer.Blocks[1].Anchor);
+        await using var reopened = await WorkshopRenderer.OpenAsync(api);
+        await reopened.OpenProjectAsync(api.ProjectId, api.BoardId);
+        await reopened.ClickAsync("Ouvrir le lettrage");
+        Assert.True(await reopened.HasInputAsync(revised));
+        Assert.True(await reopened.HasInputAsync("105", "input", "onchange"));
+        await reopened.EditAsync(revised, "Mon brouillon doit rester.");
+        await reopened.ClickAsync("1. Histoire");
+        await reopened.ClickAsync("3. Résultat");
+        Assert.True(await reopened.HasInputAsync("Mon brouillon doit rester."));
+        api.Lettering = api.Lettering with { Layer = api.Lettering.Layer with { Revision = 2 } };
+        await reopened.ClickAsync("Enregistrer le lettrage");
+        Assert.Contains("Vos modifications locales sont conservées.", await reopened.TextAsync());
+        Assert.True(await reopened.HasInputAsync("Mon brouillon doit rester."));
+        Assert.Equal(revised, api.Lettering.Layer!.Blocks[1].Text);
+        Assert.Equal(2, api.LetteringReads);
+        Assert.Equal(Enumerable.Repeat($"PUT /boards/{api.BoardId:D}/lettering", 2), api.Commands);
+    }
+
     private sealed class WorkshopApi : HttpMessageHandler
     {
         public readonly Guid ProjectId = Guid.NewGuid(), OtherProjectId = Guid.NewGuid(), StageId = Guid.NewGuid();
@@ -288,6 +338,8 @@ public sealed class ComicPreparationWorkshopTests
         public readonly List<string> Commands = [];
         public ComicScriptDraft? Script;
         public ComicContinuityTests.Fixture? Continuity;
+        public BoardLetteringWorkspace? Lettering;
+        public int LetteringReads;
         public int ContinuityReads;
         public VisualBible Bible = new(1, 0, []);
         public VisualBibleImpact? Impact;
@@ -334,6 +386,17 @@ public sealed class ComicPreparationWorkshopTests
                 case ("GET", "/boards"):
                     return Json(new[] { new GenerationSummaryResponse(BoardId, "Legacy board",
                         DateTimeOffset.UnixEpoch, GenerationStatus.Completed, null) });
+                case ("GET", _) when !isOtherProject && suffix == $"/boards/{BoardId:D}/lettering":
+                    LetteringReads++;
+                    return Json(Assert.IsType<BoardLetteringWorkspace>(Lettering));
+                case ("PUT", _) when !isOtherProject && suffix == $"/boards/{BoardId:D}/lettering":
+                    var layer = Assert.IsType<BoardLetteringWorkspace>(Lettering);
+                    var lettering = Assert.IsType<SaveBoardLetteringRequest>(
+                        await request.Content!.ReadFromJsonAsync<SaveBoardLetteringRequest>(token));
+                    if (lettering.ExpectedRevision != (layer.Layer?.Revision ?? 0))
+                        return new(HttpStatusCode.Conflict);
+                    Lettering = layer with { Layer = new(lettering.SchemaVersion, lettering.ExpectedRevision + 1, lettering.Blocks) };
+                    return Json(Lettering.Layer);
                 case ("GET", _) when !isOtherProject && suffix == $"/boards/{BoardId:D}/visual-bible-impact":
                     ImpactReads++;
                     if (BeforeImpactReturns is not null) await BeforeImpactReturns(token);
@@ -464,11 +527,12 @@ public sealed class ComicPreparationWorkshopTests
                 null, new MouseEventArgs());
         });
 
-        public Task EditAsync(string currentValue, string newValue, string tag = "textarea") => Dispatcher.InvokeAsync(() =>
-            DispatchEventAsync(Assert.Single(Input(currentValue, tag)).Single(field => field.AttributeName == "oninput").AttributeEventHandlerId,
+        public Task EditAsync(string currentValue, string newValue, string tag = "textarea", string eventName = "oninput") => Dispatcher.InvokeAsync(() =>
+            DispatchEventAsync(Assert.Single(Input(currentValue, tag, eventName)).Single(field => field.AttributeName == eventName).AttributeEventHandlerId,
                 null, new ChangeEventArgs { Value = newValue }));
 
-        public Task<bool> HasInputAsync(string value, string tag = "textarea") => Dispatcher.InvokeAsync(() => Input(value, tag).Any());
+        public Task<bool> HasInputAsync(string value, string tag = "textarea", string eventName = "oninput") =>
+            Dispatcher.InvokeAsync(() => Input(value, tag, eventName).Any());
         public Task<bool> HasButtonAsync(string label) => Dispatcher.InvokeAsync(() => Controls("button", label).Any());
         public Task<string> TextAsync() => Dispatcher.InvokeAsync(Text);
         public async Task WaitForTextAsync(string expected)
@@ -479,9 +543,9 @@ public sealed class ComicPreparationWorkshopTests
         }
 
         private string Text() => string.Join(" ", Frames(root).Select(FrameText));
-        private IEnumerable<RenderTreeFrame[]> Input(string value, string tag) => Controls(tag)
-            .Where(attributes => attributes.Any(field => field.AttributeName == "value" && Equals(field.AttributeValue, value) &&
-                attributes.Any(item => item.AttributeName == "oninput")));
+        private IEnumerable<RenderTreeFrame[]> Input(string value, string tag, string eventName) => Controls(tag)
+            .Where(attributes => attributes.Any(field => field.AttributeName == "value" && field.AttributeValue?.ToString() == value) &&
+                attributes.Any(item => item.AttributeName == eventName));
 
         private IEnumerable<RenderTreeFrame[]> Controls(string tag, string? label = null)
         {

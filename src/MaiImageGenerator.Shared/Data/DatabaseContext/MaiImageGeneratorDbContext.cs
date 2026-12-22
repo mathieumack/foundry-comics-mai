@@ -32,6 +32,8 @@ public sealed class MaiImageGeneratorDbContext(
         generation.Property(item => item.Status).HasConversion<string>().ToJsonProperty("status");
         generation.Property(item => item.BoardBlobName).ToJsonProperty("boardBlobName");
         generation.Property(item => item.Error).ToJsonProperty("error");
+        generation.Property(item => item.LetteringSourceJson).ToJsonProperty("letteringSourceJson");
+        generation.Property(item => item.LetteringLayerJson).ToJsonProperty("letteringLayerJson");
         generation.Property(item => item.CreatedAt).ToJsonProperty("createdAt");
         generation.Property(item => item.UpdatedAt).ToJsonProperty("updatedAt");
         generation.Property(item => item.ETag).ToJsonProperty("_etag").IsETagConcurrency();

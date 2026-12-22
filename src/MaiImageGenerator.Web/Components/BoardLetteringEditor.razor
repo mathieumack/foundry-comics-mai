@@ -1,0 +1,178 @@
+@using static MaiImageGenerator.Web.Models.BoardLetteringLayer
+@implements IDisposable
+@inject GenerationApiClient Client
+@inject IJSRuntime JS
+
+<section class="surface lettering-editor" aria-label="Lettrage de la planche">
+    <h2>Lettrage de la planche</h2>
+    <p>Le lettrage est enregistré séparément. Les blocs numérotés servent à placer le texte, pas à prévisualiser son rendu final. Le PNG téléchargé reste sans ce calque.</p>
+    <button type="button" class="btn quiet" disabled="@busy" @onclick="LoadAsync">
+        @(workspace is null ? "Ouvrir le lettrage" : "Recharger le lettrage")
+    </button>
+    @if (busy)
+    {
+        <p role="status">@(loading ? "Chargement du lettrage…" : "Enregistrement du lettrage…")</p>
+    }
+    @if (error is not null)
+    {
+        <p role="alert">@error</p>
+    }
+    @if (workspace is { } data)
+    {
+        @if (IsArtworkBusy)
+        {
+            <p role="status">Vous pouvez préparer le lettrage. Attendez la fin de l’illustration avant de l’enregistrer.</p>
+        }
+        @if (blocks is null)
+        {
+            <p>Aucun calque enregistré. @ImportMessage(data.ImportStatus)</p>
+            <div class="row-actions">
+                @if (data.ImportStatus == BoardLetteringImportStatus.Ready)
+                {
+                    <button type="button" class="btn primary" disabled="@busy" @onclick="() => StartAsync(true)">Importer les dialogues approuvés</button>
+                }
+                <button type="button" class="btn quiet" disabled="@busy" @onclick="() => StartAsync(false)">Créer un calque vide</button>
+            </div>
+        }
+        else
+        {
+            <p role="status">@(dirty ? "Modifications du lettrage non enregistrées." : $"Calque enregistré · version {revision}.")</p>
+            <div class="lettering-workspace">
+                <div>
+                    <div class="lettering-map" role="group" aria-label="Choisir une case"
+                         style="@($"grid-template-columns: repeat({data.Columns}, minmax(0, 1fr)); grid-template-rows: repeat({data.Rows}, 1fr)")">
+                        @foreach (var panel in data.Panels)
+                        {
+                            <button type="button" class="btn quiet" style="@SlotStyle(panel.Slot)"
+                                    aria-pressed="@Pressed(panel.Number == panelNumber)" @onclick="() => SelectPanel(panel.Number)">
+                                Case @panel.Number
+                            </button>
+                        }
+                    </div>
+                    @if (ActivePanel is { } active)
+                    {
+                        <div class="lettering-placement" style="@($"aspect-ratio: {active.Slot.ColumnSpan} / {active.Slot.RowSpan}")"
+                             aria-hidden="true">
+                            @if (PanelImage?.Invoke(active.Number) is { } image)
+                            {
+                                <img src="@image" alt="" />
+                            }
+                            @foreach (var item in blocks.Where(item => item.PanelNumber == active.Number && item.Box.FitsPanel()))
+                            {
+                                <span class="lettering-box @(item.Id == blockId ? "selected" : null)" style="@BoxStyle(item.Box)">
+                                    <span>@item.Order</span>
+                                </span>
+                                @if (item.Anchor is { } anchor)
+                                {
+                                    <span class="lettering-anchor" style="@PointStyle(anchor.X, anchor.Y)"></span>
+                                }
+                            }
+                        </div>
+                        <p class="hint">Repères de placement · case @active.Number · sans rendu du texte</p>
+                        <div class="row-actions">
+                            <button type="button" class="btn quiet" disabled="@CannotAdd" @onclick="() => AddAsync(LetteringKind.Speech)">Ajouter une bulle</button>
+                            <button type="button" class="btn quiet" disabled="@CannotAdd" @onclick="() => AddAsync(LetteringKind.Caption)">Ajouter un cartouche</button>
+                        </div>
+                    }
+                </div>
+                <div>
+                    <h3>Ordre de lecture du lettrage</h3>
+                    @if (blocks.Count == 0)
+                    {
+                        <p>Aucun bloc de texte.</p>
+                    }
+                    else
+                    {
+                        <ol class="lettering-order">
+                            @foreach (var item in blocks)
+                            {
+                                <li @key="item.Id">
+                                    <button type="button" class="btn quiet" aria-pressed="@Pressed(item.Id == blockId)"
+                                            aria-label="@($"Bloc {item.Order}, case {item.PanelNumber}, {KindLabel(item.Kind)}")"
+                                            @onclick="() => SelectBlock(item)">
+                                        Case @item.PanelNumber · @KindLabel(item.Kind)
+                                    </button>
+                                </li>
+                            }
+                        </ol>
+                    }
+                    @if (ActiveBlock is { } block && ActivePanel is { } current)
+                    {
+                        <fieldset @key="block.Id" disabled="@busy">
+                            <legend>Bloc @block.Order · Case @block.PanelNumber</legend>
+                            <div class="row-actions">
+                                <button type="button" class="btn quiet" disabled="@(block.Order <= 1)" @onclick="() => MoveAsync(block, -1)">Lire plus tôt</button>
+                                <button type="button" class="btn quiet" disabled="@(block.Order >= blocks.Count)" @onclick="() => MoveAsync(block, 1)">Lire plus tard</button>
+                                <button type="button" class="btn quiet" @onclick="() => RemoveAsync(block)">Retirer le bloc</button>
+                            </div>
+                            <label>Texte
+                                <textarea class="text" rows="4" maxlength="@MaxTextLength" @bind:event="oninput"
+                                          @bind:get="block.Text" @bind:set="(string value) => UpdateAsync(block with { Text = value })"></textarea>
+                            </label>
+                            <p class="hint">Placement et taille en millièmes de la case (1000 = taille entière).</p>
+                            <div class="lettering-fields">
+                                <label>Position horizontale (X)
+                                    <input class="text" type="number" min="0" max="999" @bind:get="block.Box.X"
+                                           @bind:set="(int value) => UpdateAsync(block with { Box = block.Box with { X = value } })" />
+                                </label>
+                                <label>Position verticale (Y)
+                                    <input class="text" type="number" min="0" max="999" @bind:get="block.Box.Y"
+                                           @bind:set="(int value) => UpdateAsync(block with { Box = block.Box with { Y = value } })" />
+                                </label>
+                                <label>Largeur
+                                    <input class="text" type="number" min="1" max="@PanelUnits" @bind:get="block.Box.Width"
+                                           @bind:set="(int value) => UpdateAsync(block with { Box = block.Box with { Width = value } })" />
+                                </label>
+                                <label>Hauteur
+                                    <input class="text" type="number" min="1" max="@PanelUnits" @bind:get="block.Box.Height"
+                                           @bind:set="(int value) => UpdateAsync(block with { Box = block.Box with { Height = value } })" />
+                                </label>
+                                <label>Police
+                                    <select class="text" @bind:get="block.Font" @bind:set="(LetteringFont value) => UpdateAsync(block with { Font = value })">
+                                        <option value="@LetteringFont.SansSerif">Sans empattement</option>
+                                        <option value="@LetteringFont.Serif">Avec empattements</option>
+                                    </select>
+                                </label>
+                                <label>Taille de police (hauteur de la case)
+                                    <input class="text" type="number" min="@MinFontSize" max="@MaxFontSize" @bind:get="block.FontSize"
+                                           @bind:set="(int value) => UpdateAsync(block with { FontSize = value })" />
+                                </label>
+                            </div>
+                            @if (block.Kind == LetteringKind.Speech && current.Speakers.Count > 0)
+                            {
+                                <label>Intervenant
+                                    <select class="text" @bind:get="@(block.Anchor?.SpeakerId ?? string.Empty)"
+                                            @bind:set="(string value) => SetSpeakerAsync(block, value)">
+                                        <option value="">Non attribué</option>
+                                        @foreach (var speaker in current.Speakers)
+                                        {
+                                            <option value="@speaker.Id">@speaker.Name</option>
+                                        }
+                                    </select>
+                                </label>
+                                @if (block.Anchor is { } position)
+                                {
+                                    <div class="lettering-fields">
+                                        <label>Ancrage horizontal (X)
+                                            <input class="text" type="number" min="0" max="@PanelUnits" @bind:get="position.X"
+                                                   @bind:set="(int value) => UpdateAsync(block with { Anchor = position with { X = value } })" />
+                                        </label>
+                                        <label>Ancrage vertical (Y)
+                                            <input class="text" type="number" min="0" max="@PanelUnits" @bind:get="position.Y"
+                                                   @bind:set="(int value) => UpdateAsync(block with { Anchor = position with { Y = value } })" />
+                                        </label>
+                                    </div>
+                                }
+                            }
+                        </fieldset>
+                    }
+                </div>
+            </div>
+            @if (ValidationMessage is { } validation)
+            {
+                <p class="hint" role="status">@validation</p>
+            }
+            <button type="button" class="btn primary" disabled="@(!CanSave)" @onclick="SaveAsync">Enregistrer le lettrage</button>
+        }
+    }
+</section>

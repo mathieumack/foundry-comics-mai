@@ -408,6 +408,23 @@ public sealed class GenerationApiClient(HttpClient httpClient)
             ?? throw new GenerationApiException("The API returned no boards list.");
     }
 
+    public async Task<BoardLetteringWorkspace> ReadBoardLetteringAsync(Guid projectId, Guid boardId, CancellationToken token)
+    {
+        using var response = await httpClient.GetAsync($"api/projects/{projectId:D}/boards/{boardId:D}/lettering", token);
+        await EnsureSuccessAsync(response, token);
+        return await response.Content.ReadFromJsonAsync<BoardLetteringWorkspace>(token)
+            ?? throw new GenerationApiException("The API returned no board lettering workspace.");
+    }
+
+    public async Task<BoardLetteringLayer> SaveBoardLetteringAsync(
+        Guid projectId, Guid boardId, SaveBoardLetteringRequest request, CancellationToken token)
+    {
+        using var response = await httpClient.PutAsJsonAsync($"api/projects/{projectId:D}/boards/{boardId:D}/lettering", request, token);
+        await EnsureSuccessAsync(response, token);
+        return await response.Content.ReadFromJsonAsync<BoardLetteringLayer>(token)
+            ?? throw new GenerationApiException("The API returned no saved board lettering.");
+    }
+
     public async Task<GenerationResponse> CreateBoardAsync(
         Guid projectId,
         CreateBoardRequest request,

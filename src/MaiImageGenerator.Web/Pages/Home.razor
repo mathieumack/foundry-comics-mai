@@ -351,6 +351,15 @@
                         }
                     </section>
                 }
+                @if (project is { } letteringProject && generationResult is { } letteringBoard)
+                {
+                    <div hidden="@(activeTab != StudioTab.Preview)" inert="@(isSubmitting ? string.Empty : null)">
+                        <BoardLetteringEditor @key="(letteringProject.ProjectId, letteringBoard.GenerationId)"
+                                              ProjectId="letteringProject.ProjectId" BoardId="letteringBoard.GenerationId"
+                                              IsArtworkBusy="@(isGenerating || isPanelCommandSubmitting || letteringBoard.PendingCommandId is not null)"
+                                              PanelImage="LetteringPanelImage" DirtyChanged="dirty => isLetteringDirty = dirty" />
+                    </div>
+                }
             </div>
         </div>
     }

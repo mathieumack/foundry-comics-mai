@@ -288,8 +288,9 @@ public sealed partial class GenerationService(
         }
         using var operationScope = logger.BeginScope("OperationId:{OperationId} GenerationId:{GenerationId} ProjectId:{ProjectId}",
             OperationTelemetry.Id(document.Id), OperationTelemetry.Id(document.Id), OperationTelemetry.Id(project.Id));
+        var letteringSource = approvedDraft is null ? null : BoardLetteringService.Capture(project, approvedDraft);
         var submissionId = BoardSubmissionLease.Acquire(project, DateTimeOffset.UtcNow);
-        // The project ETag fences the script, storyboard, bible and continuity reads and consumption of the approval.
+        // The project ETag fences the accepted editorial inputs and consumption of the approval.
         if (approvedDraft is not null)
             ComicStoryboardService.ConsumeApproval(project, approvedDraft);
         await OperationTelemetry.TrackAsync(logger, "SubmitBoard", "AcquireSubmissionLease", "Database",
@@ -314,6 +315,7 @@ public sealed partial class GenerationService(
             }
             document.InputSnapshot = await OperationTelemetry.TrackAsync(logger, "SubmitBoard", "RetainInputs", "Storage",
                 () => snapshotStore.CaptureAsync(document, project, references, timeout.Token, approvedDraft?.Approval, bible, continuity), cancellationToken);
+            document.LetteringSourceJson = letteringSource;
             CreativeExecutionControl.GetOrCreate(document, document.Id, "board", DateTimeOffset.UtcNow);
             await OperationTelemetry.TrackAsync(logger, "SubmitBoard", "PersistRetainedInputs", "Database",
                 () => dbContext.SaveChangesAsync(timeout.Token), cancellationToken);

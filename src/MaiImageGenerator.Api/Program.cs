@@ -102,6 +102,7 @@ builder.Services.AddScoped<ReferenceService>();
 builder.Services.AddScoped<IReferenceLookup>(services => services.GetRequiredService<ReferenceService>());
 builder.Services.AddScoped<VisualBibleService>();
 builder.Services.AddScoped<VisualBibleImpactService>();
+builder.Services.AddScoped<BoardLetteringService>();
 builder.Services.AddScoped<ImageComposer>();
 builder.Services.AddScoped<GenerationService>();
 builder.Services.AddScoped<ProjectService>();

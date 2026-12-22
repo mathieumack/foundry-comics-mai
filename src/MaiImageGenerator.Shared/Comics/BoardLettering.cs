@@ -1,0 +1,30 @@
+namespace MaiImageGenerator.Shared.Comics;
+
+public sealed record BoardLetteringLayer(int SchemaVersion, int Revision, IReadOnlyList<BoardLetteringBlock> Blocks)
+{
+    public const int CurrentSchemaVersion = 1;
+    public const int MaxBlocks = 64;
+    public const int MaxBlocksPerPanel = 16;
+    public const int MaxTextLength = 2000;
+    public const int MaxTotalTextLength = 16000;
+    public const int PanelUnits = 1000;
+    public const int MinFontSize = 10;
+    public const int MaxFontSize = 150;
+}
+
+public sealed record BoardLetteringBlock(
+    Guid Id, int PanelNumber, Guid? PanelId, int Order, LetteringKind Kind, string Text,
+    LetteringBox Box, LetteringFont Font, int FontSize, LetteringSpeakerAnchor? Anchor);
+
+public enum LetteringKind { Speech, Caption }
+public enum LetteringFont { SansSerif, Serif }
+
+public sealed record LetteringBox(int X, int Y, int Width, int Height)
+{
+    public bool FitsPanel() =>
+        X is >= 0 and < BoardLetteringLayer.PanelUnits && Y is >= 0 and < BoardLetteringLayer.PanelUnits &&
+        Width > 0 && Width <= BoardLetteringLayer.PanelUnits - X &&
+        Height > 0 && Height <= BoardLetteringLayer.PanelUnits - Y;
+}
+
+public sealed record LetteringSpeakerAnchor(string SpeakerId, int X, int Y);

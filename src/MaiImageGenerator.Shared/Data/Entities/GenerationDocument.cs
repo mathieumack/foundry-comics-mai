@@ -7,6 +7,8 @@ public sealed class GenerationDocument
     public string ProjectId { get; set; } = string.Empty;
     public int SchemaVersion { get; set; } = 3;
     public GenerationInputSnapshot? InputSnapshot { get; set; }
+    public string? LetteringSourceJson { get; set; }
+    public string? LetteringLayerJson { get; set; }
     public List<GenerationAttempt> Attempts { get; set; } = [];
     public List<CreativeExecution> Executions { get; set; } = [];
     public GenerationRunBudget? Budget { get; set; }
