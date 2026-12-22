@@ -73,6 +73,16 @@ public sealed class GenerationApiClient(HttpClient httpClient)
         return await ReadComicContinuityAsync(response, token);
     }
 
+    public async Task<ComicPacingOptions> GetPacingOptionsAsync(Guid projectId, int scriptRevision,
+        int storyboardRevision, CancellationToken token)
+    {
+        using var response = await httpClient.GetAsync(
+            $"api/projects/{projectId:D}/comic-script/editorial/pacing?scriptRevision={scriptRevision}&storyboardRevision={storyboardRevision}", token);
+        await EnsureSuccessAsync(response, token);
+        return await response.Content.ReadFromJsonAsync<ComicPacingOptions>(token)
+            ?? throw new GenerationApiException("Le serveur n’a pas renvoyé de variantes de rythme.");
+    }
+
     private async Task<T> PostEditorialAsync<T>(Guid projectId, string action, object input, CancellationToken token)
     {
         using var response = await httpClient.PostAsJsonAsync($"api/projects/{projectId:D}/comic-script/editorial/{action}", input, token);
