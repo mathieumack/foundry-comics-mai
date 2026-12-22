@@ -1,13 +1,12 @@
 using System.ClientModel;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using MaiImageGenerator.Api.Contracts;
 using MaiImageGenerator.Shared.Comics;
 using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Generation;
 using OpenAI.Chat;
 
-namespace MaiImageGenerator.Api.Services;
+namespace MaiImageGenerator.Editorial;
 
 public sealed class ComicScriptCreator(ChatClient client, string model)
 {
@@ -35,10 +34,9 @@ public sealed class ComicScriptCreator(ChatClient client, string model)
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
 
-    public async Task<IReadOnlyList<ComicScriptDraft>> CreateAsync(
+    public static ProjectCharacter[] ValidateRequest(
         ProjectDocument project,
-        ComicScriptProposalRequest request,
-        CancellationToken cancellationToken)
+        ComicScriptProposalRequest request)
     {
         if (request.SchemaVersion != ComicScriptDraft.CurrentSchemaVersion || request.Revision is < 0 or int.MaxValue)
             throw new ArgumentException("Unsupported script schema or invalid draft revision.");
@@ -57,7 +55,17 @@ public sealed class ComicScriptCreator(ChatClient client, string model)
         if (selectedIds.Count != request.CharacterIds.Count || characters.Length != selectedIds.Count)
             throw new ArgumentException("Select distinct characters from this comic project.");
 
-        ProjectService.EnsureComicScriptRevision(project, request.Revision);
+        ComicScriptStorage.EnsureRevision(project, request.Revision);
+        return characters;
+    }
+
+    public async Task<IReadOnlyList<ComicScriptDraft>> CreateAsync(
+        ProjectDocument project, ComicScriptProposalRequest request, CancellationToken cancellationToken,
+        Func<AiGenerationTrace, CancellationToken, Task>? reserveCall = null)
+    {
+        var characters = ValidateRequest(project, request);
+        var selectedIds = characters.Select(character => character.Id).ToHashSet(StringComparer.Ordinal);
+        var brief = request.Brief;
         var count = request.AlternativeTo is null ? 1 : 2;
         var prompt = JsonSerializer.Serialize(new
         {
@@ -77,7 +85,11 @@ public sealed class ComicScriptCreator(ChatClient client, string model)
         for (var attempt = 1; attempt <= 2; attempt++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var completion = await CompleteAsync(messages, attempt, cancellationToken);
+            var trace = new AiGenerationTrace { RetryNumber = attempt - 1 };
+            if (reserveCall is not null)
+                await reserveCall(trace, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            var completion = await CompleteAsync(messages, trace, cancellationToken);
             var text = string.Concat(completion.Content.Select(part => part.Text));
             try
             {
@@ -101,9 +113,8 @@ public sealed class ComicScriptCreator(ChatClient client, string model)
     }
 
     private async Task<ChatCompletion> CompleteAsync(
-        List<ChatMessage> messages, int attempt, CancellationToken cancellationToken)
+        List<ChatMessage> messages, AiGenerationTrace trace, CancellationToken cancellationToken)
     {
-        var trace = new AiGenerationTrace { RetryNumber = attempt - 1 };
         using var capture = AiTraceCapture.Begin(trace, "comic-script-creator", model);
         try
         {
@@ -175,7 +186,7 @@ public sealed class ComicScriptCreator(ChatClient client, string model)
                 throw new FormatException(invalid);
             try
             {
-                ProjectService.SerializeComicScript(draft with { Revision = draft.Revision + 1 });
+                ComicScriptStorage.Serialize(draft with { Revision = draft.Revision + 1 });
             }
             catch (ArgumentException error)
             {

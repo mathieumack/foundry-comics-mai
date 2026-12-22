@@ -33,6 +33,9 @@ param generationJobContainerImage string
 @description('Container image for the book plan generation job')
 param bookPlanGenerationJobContainerImage string
 
+@description('Container image for the comic preparation job')
+param comicPreparationJobContainerImage string
+
 @minValue(1)
 @maxValue(16)
 @description('Maximum number of image provider requests per board or book batch')
@@ -76,6 +79,7 @@ var entraClientId = manageEntraApplication ? entraApiRegistration!.outputs.clien
 var entraApiScope = '${entraApiAudience}/access_as_user'
 var generationJobsQueueName = 'generation-jobs'
 var bookPlanJobsQueueName = 'book-plan-jobs'
+var comicPreparationQueueName = 'comic-preparation-jobs'
 var panelGenerationStartedQueueName = 'panel-generation-started'
 var panelGenerationCompletedQueueName = 'panel-generation-completed'
 
@@ -205,6 +209,7 @@ module serviceBus 'modules/messaging/service-bus.bicep' = {
     queueNames: [
       generationJobsQueueName
       bookPlanJobsQueueName
+      comicPreparationQueueName
       panelGenerationStartedQueueName
       panelGenerationCompletedQueueName
     ]
@@ -457,6 +462,7 @@ module apiContainerApp 'modules/hosting/container-app.bicep' = {
     serviceBusFullyQualifiedNamespace: serviceBus.outputs.fullyQualifiedNamespace
     jobsQueueName: generationJobsQueueName
     bookPlanJobsQueueName: bookPlanJobsQueueName
+    comicPreparationQueueName: comicPreparationQueueName
     azureFoundryEndpoint: foundry.outputs.foundryEndpoint
     maxParallelImages: imageGenerationMaxParallelism
     azureAISearchEndpoint: aiSearch.outputs.searchServiceEndpoint
@@ -522,6 +528,34 @@ module bookPlanGenerationJob 'modules/hosting/container-app-job.bicep' = {
     foundryEndpoint: foundry.outputs.foundryEndpoint
     maxExecutions: generationJobMaxExecutions
     serviceName: 'bookplanjob'
+  }
+  dependsOn: [
+    roleAssignments
+  ]
+}
+
+module comicPreparationJob 'modules/hosting/container-app-job.bicep' = {
+  name: 'comics-preparation-job'
+  params: {
+    name: '${abbrs.containerApp}prepare-${environmentName}-${regionalSuffix}'
+    location: location
+    tags: apiTags
+    environmentId: containerAppEnv.outputs.id
+    managedIdentityId: managedIdentity.outputs.id
+    managedIdentityClientId: managedIdentity.outputs.clientId
+    containerRegistryServer: containerRegistry.outputs.loginServer
+    containerImage: comicPreparationJobContainerImage
+    appInsightsConnectionString: appInsights.outputs.connectionString
+    cosmosDbEndpoint: cosmosDb.outputs.cosmosDbEndpoint
+    cosmosDbDatabaseName: cosmosDb.outputs.databaseName
+    storageBlobEndpoint: storage.outputs.blobEndpoint
+    serviceBusNamespace: serviceBus.outputs.name
+    serviceBusFullyQualifiedNamespace: serviceBus.outputs.fullyQualifiedNamespace
+    jobsQueueName: comicPreparationQueueName
+    foundryEndpoint: foundry.outputs.foundryEndpoint
+    maxExecutions: generationJobMaxExecutions
+    serviceName: 'comicpreparationjob'
+    comicPreparationWorker: true
   }
   dependsOn: [
     roleAssignments

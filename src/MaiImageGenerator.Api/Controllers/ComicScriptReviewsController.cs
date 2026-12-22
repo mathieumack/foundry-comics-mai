@@ -1,7 +1,9 @@
 using MaiImageGenerator.Api.Contracts;
 using MaiImageGenerator.Api.Services;
+using MaiImageGenerator.Editorial;
 using MaiImageGenerator.Shared.Comics;
 using MaiImageGenerator.Shared.Data.Entities;
+using MaiImageGenerator.Shared.Generation;
 using MDev.Dotnet.Azure.ContainerApps.Authentication.Extensions;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;

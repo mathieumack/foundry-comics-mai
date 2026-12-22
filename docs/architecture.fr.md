@@ -12,9 +12,10 @@ Cette page décrit l’application pédagogique implémentée, et non une archit
 | API .NET | Frontière HTTP authentifiée, vérifications de propriété, validation, persistance, diffusion en continu des références/artefacts, soumission aux files, création d’ébauches de BD et génération au premier plan des textes/images de chapitres. |
 | Tâche de génération de planches | Consomme la file des planches, réécrit éventuellement les prompts, génère les cases, compose les planches, persiste les états et émet les notifications de progression. |
 | Tâche de génération de plans de livres | Consomme la file des plans de livres, génère et valide des plans structurés, et persiste les chapitres modifiables et les états. |
+| Tâche de préparation de BD | Consomme une file dédiée et enregistre les propositions textuelles et les revues consultatives explicitement demandées. |
 | Bibliothèque partagée | Types de données/configuration interprocessus, contexte Cosmos, messages versionnés, politique d’exécution des BD et contexte de case borné. |
 
-Le déploiement comprend quatre services : `web`, `api`, `generationjob` et `bookplanjob`. Seules la génération de planches et la planification de livres passent par des files. Des ressources Azure AI Search et de projet/hôte de capacités Foundry sont provisionnées, mais les services de génération actuels n’effectuent pas de récupération fondée sur la recherche et n’utilisent pas d’orchestration par agents hébergés.
+Le déploiement comprend cinq services : `web`, `api`, `generationjob`, `bookplanjob` et `comicpreparationjob`. Les deux derniers partagent le code du worker textuel, mais utilisent des files et une mise à l’échelle indépendantes. Des ressources Azure AI Search et de projet/hôte de capacités Foundry sont provisionnées, mais les services de génération actuels n’effectuent pas de récupération fondée sur la recherche et n’utilisent pas d’orchestration par agents hébergés.
 
 Le [harnais créatif](creative-harness.fr.md) s’appuie sur ces composants au lieu de remplacer leur pile technique : des contrôles d’exécution déterministes encadrent les adaptateurs créatifs et la sélection humaine. Son [récit de construction](harness-design-rationale.fr.md) et son [diagramme de flux de contrôle](diagrams/creative-harness.fr.md) expliquent le socle réutilisable et sa première intégration volontairement limitée aux BD.
 
@@ -58,6 +59,23 @@ Les deux espaces de travail proposent des téléchargements EPUB authentifiés p
 
 L’interface générale utilise des jetons de thème CSS et des composants Radzen. Le mode clair/sombre suit par défaut la préférence du navigateur ; seul le choix du thème est stocké localement. Les illustrations de la bibliothèque identifient le format, et ne sont pas des couvertures générées. La [conception UX](ux-design.fr.md) et le prototype consignent les choix de conception, et non une surface de déploiement supplémentaire.
 
+## Préparation de BD en arrière-plan
+
+Le chemin de base authentifié est `/api/projects/{projectId}/comic-preparation`. Seul le propriétaire peut soumettre, lire ou remettre en file une étape. Les projets appartenant à un autre utilisateur, absents, non BD ou en cours de suppression ne sont pas exposés. Les routes actuelles de l’éditeur et du mode libre restent inchangées ; aucune interface de préparation n’est encore fournie.
+
+| Méthode et suffixe | Contrat |
+| --- | --- |
+| `GET` | Renvoie `{ schemaVersion: 1, creator, review }` ; les deux étapes indépendantes peuvent être nulles. Aucune écriture ni mise en file. Utilisez cette même lecture après la fermeture d’une page ou la perte d’une réponse ; l’interrogation périodique suffit, sans notification. |
+| `POST /creator` | Accepte `{ schemaVersion: 1, revision, brief, characterIds }`. Utilisez la révision `0` uniquement sans scénario enregistré ; sinon indiquez la révision enregistrée exacte. Une seule proposition, sans variante. Le brief, le contexte du projet et au plus 32 identifiants/noms de personnages sélectionnés sont bornés et enregistrés. |
+| `POST /review` | Accepte `{ schemaVersion: 1, scriptRevision, intentionalExceptions? }` pour une révision enregistrée positive. Les notes sont limitées à 800 caractères. S’exécute seulement sur demande explicite, indépendamment de l’étape de création, et n’évalue jamais une proposition non enregistrée. |
+| `POST /{stageId}/dispatch` | Remet explicitement la même étape en file à partir de `retryDispatchAt`. Un `409` indique une étape obsolète, une demande prématurée ou une remise en file impossible ; une étape inaccessible renvoie `404`. |
+
+Les commandes renvoient l’étape (`202` en cours, `200` pour un résultat terminal existant, `503` avec l’étape si l’envoi n’est pas confirmé). Une soumission identique pour la même révision renvoie l’étape existante sans nouvel envoi ; des entrées différentes produisent un `409`. Le statut comprend `id`, `scriptRevision`, `state`, `reason`, `deadline`, `dispatchAttempts`, `retryDispatchAt` nullable, `reservedCalls` et les résultats des appels avec des compteurs de jetons nullables. `proposal` ou `review` n’est renseigné que pour un résultat enregistré et encore valable. La dernière création et la dernière revue sont conservées séparément dans le projet ; l’acceptation d’une révision plus récente ne remplace que l’emplacement correspondant. Une modification rend les résultats obsolètes (`Stale`) et masque leurs sorties. La suppression du projet supprime les deux emplacements. Appliquer une proposition requiert toujours une sauvegarde explicite du scénario avec contrôle de révision ; la préparation et la revue ne modifient jamais un scénario enregistré ou une approbation, ne soumettent pas de planche et n’appellent pas de modèle d’image. Les avis et leurs échecs ne bloquent pas l’approbation et ne dépendent pas de l’évaluation de la revue.
+
+L’API enregistre conditionnellement la tentative avant d’envoyer un message versionné ne contenant que les identifiants et métadonnées à `comic-preparation-jobs`. `Dispatching`, `DispatchUnconfirmed` et `Queued` permettent une remise en file explicite dans une fenêtre de cinq minutes, avec au plus trois envois. La première réservation conditionnelle d’appel acquiert aussi un bail limité par cette échéance d’origine ; l’unique réparation de format du créateur, si nécessaire, réserve un deuxième appel. La revue n’autorise qu’un appel. Les nouvelles tentatives automatiques du SDK sont désactivées pour ce worker. Une livraison répétée avant toute réservation peut reprendre l’étape ; pendant un bail ou après l’enregistrement d’un résultat, elle ne relance aucun appel. L’ETag du projet, l’identifiant d’étape, le bail et la révision d’entrée protègent chaque réservation et l’enregistrement du résultat.
+
+À l’échéance, le travail non commencé devient `Expired` ; une réservation abandonnée sans résultat confirmé devient `Unknown`. Les échecs connus deviennent `Failed` ; l’usage fournisseur n’est inclus que s’il a été observé et enregistré. Une réponse ou une écriture perdue peut signifier que le fournisseur a exécuté un appel sans résultat exploitable. La remise en file ne rejoue jamais un appel réservé ; ces limites ne garantissent pas une facturation exactement une fois.
+
 ## Topologie Azure
 
 ```mermaid
@@ -72,6 +90,7 @@ flowchart TB
             Dapr[Sidecar Dapr de l’API]
             BoardJob[Tâche de génération de planches]
             PlanJob[Tâche de génération de plans de livres]
+            PrepJob[Tâche de préparation de BD]
         end
         PE[Points de terminaison privés et DNS privé]
     end
@@ -79,15 +98,17 @@ flowchart TB
     API --> PE
     BoardJob --> PE
     PlanJob --> PE
+    PrepJob --> PE
     PE --> Storage[Storage - blobs]
     PE --> ServiceBus[Service Bus Premium - files]
     PE --> Cosmos[Cosmos DB]
     PE --> Foundry[Microsoft Foundry et déploiements MAI]
     PE --> Search[AI Search - dépendance provisionnée]
     Dapr -->|Liaison de sortie avec identité managée| SignalR
-    API -->|Soumission des messages de planches et de plans de livres| ServiceBus
+    API -->|Soumission des messages de planches, de plans de livres et de préparation| ServiceBus
     ServiceBus -->|generation-jobs - KEDA et PeekLock| BoardJob
     ServiceBus -->|book-plan-jobs - KEDA et PeekLock| PlanJob
+    ServiceBus -->|comic-preparation-jobs - KEDA et PeekLock| PrepJob
     BoardJob -->|panel-generation-started et completed| ServiceBus
     ServiceBus -->|Liaisons d’entrée avec identité managée| Dapr
     Dapr -->|Rappels internes de notification| API
@@ -95,6 +116,7 @@ flowchart TB
     ACR[Container Registry] --> API
     ACR --> BoardJob
     ACR --> PlanJob
+    ACR --> PrepJob
     API -. télémétrie .-> Monitor[Application Insights et Log Analytics]
     BoardJob -. télémétrie .-> Monitor
     PlanJob -. télémétrie .-> Monitor
@@ -423,10 +445,11 @@ Après la réussite du stockage, l’API supprime les documents de génération,
 | --- | --- | --- |
 | `generation-jobs` | API | Tâche de planche. |
 | `book-plan-jobs` | API | Tâche de plan de livre. |
+| `comic-preparation-jobs` | API | Tâche de préparation textuelle de BD. |
 | `panel-generation-started` | Tâche de planche | Liaison d’entrée Dapr de l’API. |
 | `panel-generation-completed` | Tâche de planche | Liaison d’entrée Dapr de l’API. |
 
-Chaque tâche reçoit un message Service Bus avec PeekLock. Le verrou de cinq minutes est renouvelé toutes les deux minutes pendant la génération. La réussite acquitte le message, l’annulation l’abandonne, et les échecs isolés sont abandonnés pour une nouvelle livraison immédiate ; la cinquième livraison en échec est déplacée vers la sous-file intégrée des messages non distribuables de la file. Bicep configure un délai d’expiration de réplique de six heures, aucune nouvelle tentative au niveau de la réplique, une interrogation toutes les 30 secondes et un maximum configurable d’exécutions simultanées par tâche. Les deux tâches montent en charge indépendamment.
+Chaque tâche reçoit un message Service Bus avec PeekLock. Le verrou de cinq minutes est renouvelé toutes les deux minutes pendant la génération. La réussite acquitte le message ; les livraisons interrompues ou en échec non géré sont abandonnées pour une nouvelle livraison immédiate, et la cinquième livraison en échec est déplacée vers la sous-file intégrée des messages non distribuables. La préparation de BD peut aussi acquitter le message après avoir enregistré un échec terminal ou un résultat inconnu. Bicep configure un délai d’expiration de réplique de six heures, aucune nouvelle tentative au niveau de la réplique, une interrogation toutes les 30 secondes et un maximum configurable d’exécutions simultanées par tâche. Chaque tâche monte en charge indépendamment.
 
 Les quatre files exigent la détection des doublons. Les messages de tâches de l’API et les notifications de cases utilisent des ID de message stables dérivés du métier, réduisant les livraisons en double pendant une fenêtre de détection de dix minutes. L’acquittement et les vérifications de persistance existantes assurent toujours un traitement au moins une fois plutôt qu’exactement une fois.
 
@@ -475,6 +498,7 @@ Les chemins sont relatifs à l’origine de l’API ; les ID sont émis par le s
 | `/api/projects/{projectId}` | `GET` lit ; `PUT` met à jour les métadonnées ; `DELETE` supprime définitivement les données et artefacts du propriétaire. |
 | `/api/projects/{projectId}/comic-script` | `GET` lit (`204` si absent) ; `PUT` contrôlé par révision enregistre le scénario sans mettre de travail en file. |
 | `/api/projects/{projectId}/comic-script/proposals` | `POST` renvoie des propositions structurées au premier plan sans enregistrer de scénario ni générer d’images. |
+| `/api/projects/{projectId}/comic-preparation` | [Contrat de préparation en arrière-plan](#préparation-de-bd-en-arrière-plan) : `GET` lit le statut ; des sous-routes explicites mettent ou remettent les étapes en file. |
 | `/api/projects/{projectId}/comic-script/review` | `GET` lit les conseils courants (`204` si absents) ; un `POST` explicite crée/réutilise les conseils de la révision enregistrée. |
 | `/api/projects/{projectId}/comic-script/review/{reviewId}/findings/{findingId}/decision` | `PUT` enregistre une décision explicite d’acceptation/refus, pas une modification du scénario. |
 | `/api/projects/{projectId}/characters` | `GET` liste ; `POST` crée ; `/{characterId}` prend en charge `GET`, `PUT`, `DELETE`. |
@@ -512,6 +536,8 @@ Bicep injecte les variables d’environnement backend ; les doubles traits de so
 | `ServiceBus__FullyQualifiedNamespace` | Nom d’hôte obligatoire de l’espace de noms Service Bus utilisé avec l’identité managée ; aucun espace de noms de repli enregistré dans le dépôt. |
 | `ServiceBus__JobsQueueName` | File de planches dans l’API ; file de déclenchement propre à la tâche dans les workers. |
 | `ServiceBus__BookPlanJobsQueueName` | File dédiée aux plans dans l’API. |
+| `ServiceBus__ComicPreparationQueueName` | File dédiée à la préparation de BD dans l’API. |
+| `ServiceBus__ComicPreparationWorker` | Sélectionne le mode de préparation de BD pour la tâche textuelle dédiée. |
 | `SignalR__ConnectionString` | Configuration de point de terminaison fondée sur l’identité (`AuthType=azure.msi`), et non un secret de clé d’accès. L’API analyse le point de terminaison et fournit explicitement au SDK son objet d’authentification Azure Identity. |
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | Télémétrie propre à l’environnement. |
 | Web `ApiBaseUrl`, `AzureAd` | Origine API générée, autorité/client Entra et étendue de jeton. |

@@ -1,0 +1,123 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using MaiImageGenerator.Shared.Data.Entities;
+
+namespace MaiImageGenerator.Shared.Comics;
+
+[JsonConverter(typeof(JsonStringEnumConverter<ComicPreparationKind>))]
+public enum ComicPreparationKind { Creator, Review }
+
+[JsonConverter(typeof(JsonStringEnumConverter<ComicPreparationState>))]
+public enum ComicPreparationState { Dispatching, DispatchUnconfirmed, Queued, Running, Completed, Failed, Unknown, Expired, Stale }
+
+public sealed record ComicPreparationCharacter(string Id, string Name);
+public sealed record ComicPreparationCreatorInput(
+    ComicScriptProposalRequest Request, string? Context, ComicPreparationCharacter[] Characters);
+
+public sealed record ComicPreparationStage(
+    Guid Id, ComicPreparationKind Kind, int ScriptRevision, DateTimeOffset Deadline,
+    ComicPreparationCreatorInput? CreatorInput = null, string? IntentionalExceptions = null)
+{
+    public ComicPreparationState State { get; init; }
+    public string? Reason { get; init; }
+    public int DispatchAttempts { get; init; }
+    public DateTimeOffset RetryDispatchAt { get; init; }
+    public Guid? LeaseId { get; init; }
+    public AiGenerationTrace[] Calls { get; init; } = [];
+    public ComicScriptDraft? Proposal { get; init; }
+    public ComicScriptReview? Review { get; init; }
+
+    public int CallLimit => Kind == ComicPreparationKind.Creator ? 2 : 1;
+    public bool CanDispatch(DateTimeOffset now) =>
+        now < Deadline && DispatchAttempts < ComicPreparationCheckpoint.DispatchLimit &&
+        (State == ComicPreparationState.DispatchUnconfirmed ||
+         (State is ComicPreparationState.Dispatching or ComicPreparationState.Queued) && now >= RetryDispatchAt);
+
+    public ComicPreparationStage BeginDispatch(DateTimeOffset now) => this with
+    {
+        State = ComicPreparationState.Dispatching,
+        Reason = null,
+        DispatchAttempts = DispatchAttempts + 1,
+        RetryDispatchAt = now.AddSeconds(30)
+    };
+}
+
+public sealed record ComicPreparationCheckpoint(int SchemaVersion, ComicPreparationStage? Creator, ComicPreparationStage? Review)
+{
+    public const int CurrentSchemaVersion = 1;
+    public const int DispatchLimit = 3;
+    public static readonly TimeSpan StageDuration = TimeSpan.FromMinutes(5);
+
+    public static ComicPreparationCheckpoint Read(ProjectDocument project)
+    {
+        if (project.ComicPreparationJson is null)
+            return new(CurrentSchemaVersion, null, null);
+        var checkpoint = JsonSerializer.Deserialize<ComicPreparationCheckpoint>(
+            project.ComicPreparationJson, JsonSerializerOptions.Web);
+        return checkpoint is { SchemaVersion: CurrentSchemaVersion }
+            ? checkpoint
+            : throw new InvalidDataException("Unsupported comic preparation checkpoint.");
+    }
+
+    public ComicPreparationStage? Find(Guid id) =>
+        Creator?.Id == id ? Creator : Review?.Id == id ? Review : null;
+
+    public ComicPreparationCheckpoint With(ComicPreparationStage stage) =>
+        stage.Kind == ComicPreparationKind.Creator ? this with { Creator = stage } : this with { Review = stage };
+
+    public static bool IsCurrent(ProjectDocument project, ComicPreparationStage stage)
+    {
+        if (project.DeletionRequestedAt is not null || !ComicScriptStorage.Matches(project, stage.ScriptRevision))
+            return false;
+        if (stage.CreatorInput is not { } input)
+            return true;
+        if (project.Context != input.Context)
+            return false;
+        return input.Characters.SequenceEqual(SnapshotCharacters(project.Characters, input.Request.CharacterIds));
+    }
+
+    public static ComicPreparationCharacter[] SnapshotCharacters(
+        IEnumerable<ProjectCharacter> characters, IReadOnlyList<string> ids)
+    {
+        var selected = ids.ToHashSet(StringComparer.Ordinal);
+        return characters.Where(character => selected.Contains(character.Id))
+            .OrderBy(character => character.Id, StringComparer.Ordinal)
+            .Select(character => new ComicPreparationCharacter(character.Id, character.Name)).ToArray();
+    }
+}
+
+public sealed record ComicPreparationCallStatus(string Outcome, long? InputTokens, long? OutputTokens, long? TotalTokens);
+
+public sealed record ComicPreparationStageStatus(
+    Guid Id, int ScriptRevision, ComicPreparationState State, string? Reason, DateTimeOffset Deadline,
+    int DispatchAttempts, DateTimeOffset? RetryDispatchAt, int ReservedCalls, IReadOnlyList<ComicPreparationCallStatus> Calls,
+    ComicScriptDraft? Proposal, ComicScriptReview? Review)
+{
+    public static ComicPreparationStageStatus From(ProjectDocument project, ComicPreparationStage stage, DateTimeOffset now)
+    {
+        var (state, reason) = (stage.State, stage.Reason);
+        var current = ComicPreparationCheckpoint.IsCurrent(project, stage);
+        if (!current)
+            (state, reason) = (ComicPreparationState.Stale, "inputs-changed");
+        else if (now >= stage.Deadline)
+        {
+            if (state == ComicPreparationState.Running)
+                (state, reason) = (ComicPreparationState.Unknown, "lease-expired");
+            else if (state is ComicPreparationState.Queued or ComicPreparationState.Dispatching or ComicPreparationState.DispatchUnconfirmed)
+                (state, reason) = (ComicPreparationState.Expired, "deadline");
+        }
+        var retryAt = current && stage.DispatchAttempts < ComicPreparationCheckpoint.DispatchLimit && now < stage.Deadline
+            ? state switch
+            {
+                ComicPreparationState.DispatchUnconfirmed => now,
+                ComicPreparationState.Dispatching or ComicPreparationState.Queued when stage.RetryDispatchAt < stage.Deadline
+                    => stage.RetryDispatchAt,
+                _ => (DateTimeOffset?)null
+            }
+            : null;
+        return new(stage.Id, stage.ScriptRevision, state, reason, stage.Deadline, stage.DispatchAttempts, retryAt,
+            stage.Calls.Length, stage.Calls.Select(call =>
+                new ComicPreparationCallStatus(call.ProviderOutcome, call.InputTokens, call.OutputTokens, call.TotalTokens)).ToArray(),
+            current ? stage.Proposal : null, current ? stage.Review : null);
+    }
+}

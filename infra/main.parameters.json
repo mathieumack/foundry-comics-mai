@@ -29,6 +29,9 @@
     "bookPlanGenerationJobContainerImage": {
       "value": "${SERVICE_BOOKPLANJOB_IMAGE_NAME=mcr.microsoft.com/dotnet/samples:dotnetapp}"
     },
+    "comicPreparationJobContainerImage": {
+      "value": "${SERVICE_COMICPREPARATIONJOB_IMAGE_NAME=mcr.microsoft.com/dotnet/samples:dotnetapp}"
+    },
     "deployFoundryCapabilityHost": {
       "value": "${DEPLOY_FOUNDRY_CAPABILITY_HOST=true}"
     }

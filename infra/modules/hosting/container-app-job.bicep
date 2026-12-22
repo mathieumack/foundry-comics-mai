@@ -59,6 +59,9 @@ param maxExecutions int = 3
 @description('azd service name')
 param serviceName string = 'generationjob'
 
+@description('Run the text worker in comic preparation mode')
+param comicPreparationWorker bool = false
+
 resource job 'Microsoft.App/jobs@2025-07-01' = {
   name: name
   location: location
@@ -142,6 +145,10 @@ resource job 'Microsoft.App/jobs@2025-07-01' = {
             {
               name: 'ServiceBus__JobsQueueName'
               value: jobsQueueName
+            }
+            {
+              name: 'ServiceBus__ComicPreparationWorker'
+              value: string(comicPreparationWorker)
             }
             {
               name: 'Foundry__Endpoint'

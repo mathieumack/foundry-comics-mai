@@ -55,6 +55,9 @@ param jobsQueueName string
 @description('Queue used to submit book plan generation jobs')
 param bookPlanJobsQueueName string
 
+@description('Queue used for version-bound comic preparation')
+param comicPreparationQueueName string
+
 @description('Azure Foundry endpoint')
 param azureFoundryEndpoint string
 
@@ -214,6 +217,10 @@ resource containerApp 'Microsoft.App/containerApps@2025-07-01' = {
               {
                 name: 'ServiceBus__BookPlanJobsQueueName'
                 value: bookPlanJobsQueueName
+              }
+              {
+                name: 'ServiceBus__ComicPreparationQueueName'
+                value: comicPreparationQueueName
               }
               {
                 name: 'AzureAISearch__Endpoint'

@@ -7,6 +7,7 @@ ARG BUILD_CONFIGURATION=Release
 WORKDIR /src
 COPY ["MaiImageGenerator.Jobs.BookPlanGeneration/MaiImageGenerator.Jobs.BookPlanGeneration.csproj", "MaiImageGenerator.Jobs.BookPlanGeneration/"]
 COPY ["MaiImageGenerator.Shared/MaiImageGenerator.Shared.csproj", "MaiImageGenerator.Shared/"]
+COPY ["MaiImageGenerator.Editorial/MaiImageGenerator.Editorial.csproj", "MaiImageGenerator.Editorial/"]
 RUN dotnet restore "./MaiImageGenerator.Jobs.BookPlanGeneration/MaiImageGenerator.Jobs.BookPlanGeneration.csproj"
 COPY . .
 WORKDIR "/src/MaiImageGenerator.Jobs.BookPlanGeneration"

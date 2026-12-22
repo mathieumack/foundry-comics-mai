@@ -1,5 +1,3 @@
-using System.Text;
-using System.Text.Json;
 using MaiImageGenerator.Api.Contracts;
 using MaiImageGenerator.Shared.Comics;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
@@ -47,9 +45,7 @@ public sealed class ProjectService(MaiImageGeneratorDbContext dbContext, Scaffol
     }
 
     public static ComicScriptDraft? ReadComicScript(ProjectDocument project) =>
-        project.ComicScriptJson is { } json
-            ? JsonSerializer.Deserialize<ComicScriptDraft>(json, JsonSerializerOptions.Web)
-            : null;
+        ComicScriptStorage.Read(project);
 
     public async Task<ComicScriptDraft> SaveComicScriptAsync(
         ProjectDocument project,
@@ -68,22 +64,10 @@ public sealed class ProjectService(MaiImageGeneratorDbContext dbContext, Scaffol
         return saved;
     }
 
-    internal static void EnsureComicScriptRevision(ProjectDocument project, int revision)
-    {
-        var current = ReadComicScript(project);
-        if ((current?.Revision ?? 0) != revision ||
-            current is not null && current.SchemaVersion != ComicScriptDraft.CurrentSchemaVersion)
-            throw new DbUpdateConcurrencyException();
-    }
+    internal static void EnsureComicScriptRevision(ProjectDocument project, int revision) =>
+        ComicScriptStorage.EnsureRevision(project, revision);
 
-    internal static string SerializeComicScript(ComicScriptDraft draft)
-    {
-        var json = JsonSerializer.Serialize(draft, JsonSerializerOptions.Web);
-        if (Encoding.UTF8.GetByteCount(json) > 128 * 1024)
-            throw new ArgumentException("The comic script is too long. Shorten it before saving.");
-
-        return json;
-    }
+    internal static string SerializeComicScript(ComicScriptDraft draft) => ComicScriptStorage.Serialize(draft);
 
     public async Task<IReadOnlyList<ProjectResponse>> ListAsync(
         string ownerId,
