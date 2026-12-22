@@ -23,6 +23,61 @@ namespace MaiImageGenerator.Tests;
 
 public sealed class ComicStoryboardTests
 {
+    [Theory]
+    [InlineData(1, BoardTemplate.Dynamic2)]
+    [InlineData(5, BoardTemplate.Dynamic2)]
+    [InlineData(6, BoardTemplate.Standard)]
+    [InlineData(8, BoardTemplate.Standard)]
+    public async Task PacingFitsSupportedLayouts_AndDoesNotSaveOrCreateWork(int count, BoardTemplate emotionTemplate)
+    {
+        var script = new ComicScriptDraft
+        {
+            Revision = 4,
+            Brief = new() { Format = ComicScriptFormat.Custom, TargetPanelCount = count },
+            Scenes = [new()
+            {
+                Id = Guid.NewGuid(), Order = 1, Panels = Enumerable.Range(1, count)
+                    .Select(order => new ComicScriptPanel { Id = Guid.NewGuid(), Order = order }).ToList()
+            }]
+        };
+        var project = Project(script);
+        var checkpoint = new Checkpoint();
+        await using var db = Context(project, checkpoint);
+        var source = ComicStoryboardService.Read(project)!;
+        var options = ComicPacingService.Derive(project, script.Revision, 0).Options;
+        Assert.Equal(
+            new[] { BoardTemplate.Storyline, BoardTemplate.Dynamic1, emotionTemplate },
+            options.Select(option => option.Template));
+        Assert.Equal(source.SourcePanels.Select(panel => panel.PanelId), options[2].PanelIds);
+        foreach (var option in options)
+        {
+            Assert.Equal(Math.Min(count, source.Layouts[option.Template].Slots.Count), option.PanelIds.Count);
+            Assert.Equal(source.SourcePanels[0].PanelId, option.PanelIds[0]);
+            Assert.Equal(source.SourcePanels[^1].PanelId, option.PanelIds[^1]);
+        }
+
+        Assert.Throws<ComicEditorialConflictException>(() => ComicPacingService.Derive(project, script.Revision - 1, 0));
+        Assert.Throws<ComicEditorialConflictException>(() => ComicPacingService.Derive(project, script.Revision, 1));
+        Assert.Equal(0, checkpoint.Writes);
+        Assert.False(db.ChangeTracker.HasChanges());
+        Assert.Empty(db.Generations.Local);
+    }
+
+    [Fact]
+    public void PacingRejectsClashingSavedSlotsInsteadOfDisplayingAnAmbiguousOriginal()
+    {
+        var script = Script();
+        script.Scenes[0].Panels[1].Dialogue = null;
+        var project = Project(script);
+        var workspace = ComicStoryboardService.Read(project)!;
+        var placements = Placements(workspace);
+        placements[1] = placements[1] with { Slot = placements[0].Slot };
+        project.ComicStoryboardJson = JsonSerializer.Serialize(
+            new ComicStoryboardDraft(1, 2, script.Revision, BoardTemplate.Dynamic1, placements, []), JsonSerializerOptions.Web);
+
+        Assert.Throws<InvalidDataException>(() => ComicPacingService.Derive(project, script.Revision, 2));
+    }
+
     [Fact]
     public async Task SaveAndReload_OnlyUseStoryboardResource_AndRenderSavedMappingAndSourceDialogue()
     {

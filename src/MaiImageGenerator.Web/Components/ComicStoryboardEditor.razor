@@ -44,6 +44,7 @@
         {
             <button type="button" class="btn primary" disabled="@busy" @onclick="() => ProposeAsync(workspace.DefaultTemplate)">Préparer le storyboard</button>
         }
+        <ComicPacingPanel ProjectId="ProjectId" Workspace="workspace" Active="@(Active && !busy)" />
         @if (proposal is not null)
         {
             <div class="storyboard-mapping" aria-label="Correspondance proposée">

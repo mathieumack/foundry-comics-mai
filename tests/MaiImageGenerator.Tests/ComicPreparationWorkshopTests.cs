@@ -16,11 +16,157 @@ using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
 using Radzen;
 using ContinuityApi = MaiImageGenerator.Api.Contracts;
+using SharedComics = MaiImageGenerator.Shared.Comics;
+using SharedData = MaiImageGenerator.Shared.Data.Entities;
 
 namespace MaiImageGenerator.Tests;
 
 public sealed class ComicPreparationWorkshopTests
 {
+    [Theory]
+    [InlineData(ComicReadingDirection.LeftToRight, 1)]
+    [InlineData(ComicReadingDirection.RightToLeft, 3)]
+    public async Task PacingPreviewUsesWorkshopControls_AndPreservesSavedAndUnsavedWork(ComicReadingDirection direction, int firstColumn)
+    {
+        using var api = new WorkshopApi();
+        var (project, original) = SetupPacing(api, direction);
+        var savedScript = project.ComicScriptJson;
+        var savedStoryboard = project.ComicStoryboardJson;
+        var reads = 0;
+        api.Editorial = (request, path, _) =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Equal("/comic-script/editorial/pacing", path);
+            Assert.Equal("?scriptRevision=4&storyboardRevision=2", request.RequestUri!.Query);
+            reads++;
+            return Task.FromResult(WorkshopApi.Json(ComicPacingService.Derive(project, 4, 2)));
+        };
+        await using var workshop = await WorkshopRenderer.OpenAsync(api);
+        await workshop.ClickAsync("2. Storyboard");
+        Assert.Equal(0, reads);
+        await workshop.EditAsync("Saved opening", "Keep this unsaved edit");
+        await workshop.ClickAsync("Proposer des variantes de rythme");
+        Assert.Equal(1, reads);
+        Assert.True(await workshop.HasButtonAsync("Suspense · 5 case(s)"));
+        Assert.True(await workshop.HasButtonAsync("Émotion · 6 case(s)"));
+
+        await workshop.ClickAsync("Rapide · 3 case(s)");
+        Assert.Equal(1, reads);
+        var html = string.Join(' ', (await workshop.TextAsync()).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        Assert.Contains("Aperçu : Rapide", html);
+        Assert.Contains("6 → 3", html);
+        Assert.Contains("Scène 1, case 3 est déjà volontairement muette", html);
+        Assert.Contains("Cases sans correspondance", html);
+        Assert.Contains("Do not drop this scene", html);
+        Assert.Contains("Saved framing from an unmapped panel", html);
+        Assert.Contains("Déplacée depuis 6", html);
+        var current = await workshop.ListItemsAsync("Ordre de lecture d’origine");
+        Assert.StartsWith("Scène 1, case 2", current[0].Text);
+        var proposed = await workshop.ListItemsAsync("Ordre de lecture proposé");
+        Assert.Collection(proposed,
+            item =>
+            {
+                Assert.StartsWith("1 · Scène 1, case 2", item.Text);
+                Assert.StartsWith($"grid-column:{firstColumn}/span 1;", item.Style);
+            },
+            item => Assert.StartsWith("2 · Scène 1, case 3", item.Text),
+            item => Assert.StartsWith("3 · Scène 1, case 6", item.Text));
+        Assert.True(await workshop.HasInputAsync("Keep this unsaved edit"));
+        Assert.Equal(2, api.StoryboardReads);
+
+        await workshop.ClickAsync("Émotion · 6 case(s)");
+        Assert.Contains("Conservée à sa place", await workshop.TextAsync());
+        Assert.Equal(6, (await workshop.ListItemsAsync("Ordre de lecture proposé")).Length);
+        Assert.Equal(3, api.StoryboardReads);
+
+        await workshop.ClickAsync("Écarter les variantes");
+        Assert.DoesNotContain("Aperçu :", await workshop.TextAsync());
+        await workshop.ClickAsync("1. Histoire");
+        await workshop.ClickAsync("2. Storyboard");
+        Assert.True(await workshop.HasInputAsync("Keep this unsaved edit"));
+        await using var reopened = await WorkshopRenderer.OpenAsync(api);
+        await reopened.ClickAsync("2. Storyboard");
+        Assert.Equal(1, reads);
+        Assert.True(await reopened.HasInputAsync("Saved opening"));
+        Assert.Contains("scénario v4 approuvés", await reopened.TextAsync());
+        Assert.Empty(api.Commands);
+        Assert.Equal(savedScript, project.ComicScriptJson);
+        Assert.Equal(savedStoryboard, project.ComicStoryboardJson);
+        Assert.Equal(original, ComicStoryboardService.Read(project)!.Draft!.Placements);
+    }
+
+    [Theory]
+    [InlineData("foreign", "ne correspondent pas aux cases ou aux modèles pris en charge")]
+    [InlineData("duplicate", "ne correspondent pas aux cases ou aux modèles pris en charge")]
+    [InlineData("reordered", "ne correspondent pas aux cases ou aux modèles pris en charge")]
+    [InlineData("template", "ne correspondent pas aux cases ou aux modèles pris en charge")]
+    [InlineData("geometry", "ne correspondent pas aux cases ou aux modèles pris en charge")]
+    [InlineData("stale", "ne correspondent plus aux révisions enregistrées")]
+    public async Task PacingDoesNotRenderStaleOrMalformedResponses(string fault, string message)
+    {
+        using var api = new WorkshopApi();
+        var (project, _) = SetupPacing(api, ComicReadingDirection.RightToLeft);
+        var result = ComicPacingService.Derive(project, 4, 2);
+        var fast = result.Options[0];
+        result = fault switch
+        {
+            "foreign" => result with { ProjectId = api.OtherProjectId },
+            "duplicate" => result with { Options = [fast with { PanelIds = [fast.PanelIds[0], fast.PanelIds[0], fast.PanelIds[^1]] }, .. result.Options.Skip(1)] },
+            "reordered" => result with { Options = [fast with { PanelIds = fast.PanelIds.Reverse().ToArray() }, .. result.Options.Skip(1)] },
+            "template" => result with { Options = [fast with { Template = SharedData.BoardTemplate.Dynamic2 }, .. result.Options.Skip(1)] },
+            _ => result
+        };
+        api.Editorial = (_, _, _) => Task.FromResult(WorkshopApi.Json(result));
+        await using var workshop = await WorkshopRenderer.OpenAsync(api);
+        await workshop.ClickAsync("2. Storyboard");
+        await workshop.ClickAsync("Proposer des variantes de rythme");
+        if (fault is "geometry" or "stale")
+        {
+            api.StoryboardResult = saved =>
+            {
+                if (fault == "stale")
+                    return saved with { ScriptRevision = 5 };
+                var layouts = saved.Layouts.ToDictionary();
+                var strip = layouts[SharedData.BoardTemplate.Storyline];
+                layouts[SharedData.BoardTemplate.Storyline] = strip with { Slots = [strip.Slots[0], strip.Slots[0], strip.Slots[2]] };
+                return saved with { Layouts = layouts };
+            };
+            await workshop.ClickAsync("Rapide · 3 case(s)");
+        }
+        Assert.Contains(message, await workshop.TextAsync());
+        Assert.DoesNotContain("Aperçu : Rapide", await workshop.TextAsync());
+        Assert.False(await workshop.HasButtonAsync("Rapide · 3 case(s)"));
+        Assert.Empty(api.Commands);
+    }
+
+    private static (SharedData.ProjectDocument Project, SharedComics.ComicStoryboardPlacement[] Placements)
+        SetupPacing(WorkshopApi api, ComicReadingDirection direction)
+    {
+        var script = WorkshopApi.MakeScript(4);
+        script.Brief.ReadingDirection = direction;
+        var scene = Assert.Single(script.Scenes);
+        scene.Panels[0].VisibleAction = "Do not drop this scene";
+        scene.Panels[2].Dialogue = [];
+        api.Script = script;
+        var project = new SharedData.ProjectDocument
+        {
+            Id = api.ProjectId.ToString("D"), OwnerId = "workshop-owner", Type = SharedData.ProjectType.Comic,
+            ComicScriptJson = JsonSerializer.Serialize(script, JsonSerializerOptions.Web)
+        };
+        var placements = scene.Panels.Select((panel, index) => new SharedComics.ComicStoryboardPlacement(
+            scene.Id, panel.Id, index == 0 ? 2 : index == 1 ? 1 : index + 1,
+            index == 0 ? "Saved framing from an unmapped panel" : index == 1 ? "Saved opening" : null, null)).ToArray();
+        var draft = new SharedComics.ComicStoryboardDraft(1, 2, 4, SharedData.BoardTemplate.Standard, placements, [],
+            new SharedComics.ApprovedComicStoryboard
+            {
+                ApprovalId = Guid.NewGuid(), StoryboardRevision = 2, ScriptRevision = 4,
+                Template = SharedData.BoardTemplate.Standard
+            });
+        project.ComicStoryboardJson = JsonSerializer.Serialize(draft, JsonSerializerOptions.Web);
+        api.PacingProject = project;
+        return (project, placements);
+    }
+
     [Fact]
     public async Task ReopenAfterLostResponse_RecoversSameRun_AndOnlyExplicitlyRetriesDispatch()
     {
@@ -417,6 +563,8 @@ public sealed class ComicPreparationWorkshopTests
         public readonly List<string> Commands = [];
         public ComicScriptDraft? Script;
         public Func<HttpRequestMessage, string, CancellationToken, Task<HttpResponseMessage>>? Editorial;
+        public SharedData.ProjectDocument? PacingProject;
+        public Func<ContinuityApi.ComicStoryboardWorkspace, ContinuityApi.ComicStoryboardWorkspace>? StoryboardResult;
         public ComicContinuityTests.Fixture? Continuity;
         public BoardLetteringWorkspace? Lettering;
         public int LetteringReads;
@@ -524,6 +672,11 @@ public sealed class ComicPreparationWorkshopTests
                     return Json(Script = draft with { Revision = draft.Revision + 1 });
                 case ("GET", "/comic-storyboard"):
                     StoryboardReads++;
+                    if (PacingProject is { } pacingProject)
+                    {
+                        var source = ComicStoryboardService.Read(pacingProject)!;
+                        return Json(StoryboardResult?.Invoke(source) ?? source);
+                    }
                     var saved = Assert.IsType<ComicScriptDraft>(Script);
                     var panels = saved.Scenes.SelectMany(scene => scene.Panels.Select(panel =>
                         new ComicStoryboardSourcePanel(scene.Id, panel.Id, scene.Order, panel.Order, null, null))).ToArray();
@@ -586,7 +739,10 @@ public sealed class ComicPreparationWorkshopTests
                 .AddSingleton<NavigationManager, TestNavigation>().AddSingleton<IAccessTokenProvider, NoTokenProvider>()
                 .AddSingleton<IConfiguration>(new ConfigurationBuilder().Build()).AddSingleton<IJSRuntime, NoJsRuntime>()
                 .AddSingleton<NotificationService>().AddSingleton<DialogService>().BuildServiceProvider();
-            var renderer = new WorkshopRenderer(services);
+            var renderer = new WorkshopRenderer(services)
+            {
+                ElementReferenceContext = new WebElementReferenceContext(services.GetRequiredService<IJSRuntime>())
+            };
             await renderer.Dispatcher.InvokeAsync(async () =>
             {
                 renderer.root = renderer.AssignRootComponentId(renderer.InstantiateComponent(typeof(Workshop)));
@@ -617,6 +773,23 @@ public sealed class ComicPreparationWorkshopTests
             Dispatcher.InvokeAsync(() => Input(value, tag, eventName).Any());
         public Task<bool> HasButtonAsync(string label) => Dispatcher.InvokeAsync(() => Controls("button", label).Any());
         public Task<string> TextAsync() => Dispatcher.InvokeAsync(Text);
+        public Task<(string Text, string? Style)[]> ListItemsAsync(string name) => Dispatcher.InvokeAsync(() =>
+        {
+            var frames = Frames(root).ToArray();
+            var list = Assert.Single(Enumerable.Range(0, frames.Length), index =>
+                frames[index].FrameType == RenderTreeFrameType.Element && frames[index].ElementName == "ol" &&
+                frames.Skip(index + 1).TakeWhile(frame => frame.FrameType == RenderTreeFrameType.Attribute)
+                    .Any(frame => frame.AttributeName == "aria-label" && Equals(frame.AttributeValue, name)));
+            return Enumerable.Range(list + 1, frames[list].ElementSubtreeLength - 1)
+                .Where(index => frames[index].FrameType == RenderTreeFrameType.Element && frames[index].ElementName == "li")
+                .Select(index =>
+                {
+                    var subtree = frames.Skip(index + 1).Take(frames[index].ElementSubtreeLength - 1).ToArray();
+                    return (string.Concat(subtree.Select(FrameText)).Trim(),
+                        subtree.FirstOrDefault(frame => frame.FrameType == RenderTreeFrameType.Attribute && frame.AttributeName == "style")
+                            .AttributeValue as string);
+                }).ToArray();
+        });
         public async Task WaitForTextAsync(string expected)
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));

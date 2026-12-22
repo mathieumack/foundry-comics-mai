@@ -200,12 +200,14 @@ public sealed class ComicEditorialTests
         var id = proposal.Scope.ProjectId;
         Assert.IsType<UnauthorizedResult>((await controller.Propose(id, proposal.Scope, null!, default)).Result);
         Assert.IsType<UnauthorizedResult>((await controller.Preview(id, proposal, default)).Result);
+        Assert.IsType<UnauthorizedResult>((await controller.Pacing(id, 7, 0, default)).Result);
         Assert.Equal(0, transport.DocumentReads);
         accessor.HttpContext.Request.Headers["X-MS-CLIENT-PRINCIPAL-ID"] = "other-owner";
         Assert.IsType<NotFoundResult>((await controller.Apply(id, new(proposal, "preview"), default)).Result);
         Assert.IsType<NotFoundResult>((await controller.Undo(id, new(7), default)).Result);
         Assert.IsType<NotFoundResult>((await controller.Continuity(id, 7, proposal.Scope.SceneId, default)).Result);
-        Assert.Equal(3, transport.DocumentReads);
+        Assert.IsType<NotFoundResult>((await controller.Pacing(id, 7, 0, default)).Result);
+        Assert.Equal(4, transport.DocumentReads);
     }
 
     [Fact]

@@ -7,6 +7,7 @@ using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Generation;
 using MDev.Dotnet.Azure.ContainerApps.Authentication.Extensions;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.EntityFrameworkCore;
 
 namespace MaiImageGenerator.Api.Controllers;
@@ -45,6 +46,11 @@ public sealed class ComicEditorialController(IHttpContextAccessor httpContext, P
     public Task<ActionResult<ComicContinuityWorkspace>> Continuity(Guid projectId, [FromQuery] int scriptRevision,
         [FromQuery] Guid sceneId, CancellationToken token) =>
         ExecuteAsync(projectId, project => Task.FromResult(ComicEditorialService.CheckContinuity(project, scriptRevision, sceneId)), token);
+
+    [HttpGet("pacing")]
+    public Task<ActionResult<ComicPacingOptions>> Pacing(Guid projectId, [FromQuery, BindRequired] int scriptRevision,
+        [FromQuery, BindRequired] int storyboardRevision, CancellationToken token) =>
+        ExecuteAsync(projectId, project => Task.FromResult(ComicPacingService.Derive(project, scriptRevision, storyboardRevision)), token);
 
     private async Task<ActionResult<T>> ExecuteAsync<T>(Guid projectId, Func<ProjectDocument, Task<T>> action,
         CancellationToken token)
