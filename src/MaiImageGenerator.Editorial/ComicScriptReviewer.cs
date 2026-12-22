@@ -6,7 +6,7 @@ using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Generation;
 using OpenAI.Chat;
 
-namespace MaiImageGenerator.Api.Services;
+namespace MaiImageGenerator.Editorial;
 
 public sealed class ComicScriptReviewer(ChatClient client, string model)
 {
@@ -40,13 +40,17 @@ public sealed class ComicScriptReviewer(ChatClient client, string model)
     };
 
     public async Task<ComicScriptReview> ReviewAsync(
-        ComicScriptDraft script, string? intentionalExceptions, CancellationToken cancellationToken)
+        ComicScriptDraft script, string? intentionalExceptions, CancellationToken cancellationToken,
+        Func<AiGenerationTrace, CancellationToken, Task>? reserveCall = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var input = JsonSerializer.Serialize(new { script, intentionalExceptions }, InputJson);
+        var trace = new AiGenerationTrace();
+        if (reserveCall is not null)
+            await reserveCall(trace, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(90));
-        var trace = new AiGenerationTrace();
         using var capture = AiTraceCapture.Begin(trace, "comic-script-review", model);
         try
         {

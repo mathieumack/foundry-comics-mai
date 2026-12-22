@@ -12,9 +12,10 @@ This page describes the implemented educational application, not a production re
 | .NET API | Authenticated HTTP boundary, ownership checks, validation, persistence, reference/artifact streaming, queue submission, comic scaffolding, and foreground chapter prose/images. |
 | Board generation job | Consumes the board queue, optionally rewrites prompts, generates panels, composes boards, persists status, and emits progress notifications. |
 | Book plan generation job | Consumes the book-plan queue, generates and validates structured plans, and persists editable chapters and status. |
+| Comic preparation job | Consumes a dedicated queue and checkpoints text-only creator proposals and explicitly requested advisory reviews. |
 | Shared library | Cross-process data/configuration types, Cosmos context, versioned messages, comic execution policy, and bounded panel context. |
 
-The deployment packages four services: `web`, `api`, `generationjob`, and `bookplanjob`. Only board generation and book planning are queued. Azure AI Search and Foundry project/capability-host resources are provisioned, but current generation services do not perform search-grounded retrieval or use hosted-agent orchestration.
+The deployment packages five services: `web`, `api`, `generationjob`, `bookplanjob`, and `comicpreparationjob`. The last two use the same text-worker code with independent queues and scaling. Azure AI Search and Foundry project/capability-host resources are provisioned, but current generation services do not perform search-grounded retrieval or use hosted-agent orchestration.
 
 The [creative harness](creative-harness.md) builds on these components instead of replacing their stack: deterministic execution controls surround creative adapters and human selection. Its [construction narrative](harness-design-rationale.md) and [control-flow diagram](diagrams/creative-harness.md) explain the reusable foundation and its intentionally limited first integration in comics.
 
@@ -58,6 +59,23 @@ Both project workspaces offer owner-authenticated EPUB downloads through `GET /a
 
 The shell uses CSS theme tokens and Radzen components. Light/dark mode defaults to browser preference; only the theme choice is stored locally. Library artwork identifies the format, not a generated cover. The [UX design](ux-design.md) and prototype record design rationale, not an additional deployment surface.
 
+## Background comic preparation
+
+The authenticated base path is `/api/projects/{projectId}/comic-preparation`. Only the owning user can submit, read, or redispatch. Foreign, missing, non-comic and deleting projects are not exposed. The existing editor and free-form routes are unchanged; there is no preparation UI yet.
+
+| Method and suffix | Contract |
+| --- | --- |
+| `GET` | Returns `{ schemaVersion: 1, creator, review }` with nullable independent stages. It does not write or enqueue. Use this same read to resume after closing the page or losing a response; polling is sufficient without notifications. |
+| `POST /creator` | Accepts `{ schemaVersion: 1, revision, brief, characterIds }`. Use revision `0` only when there is no saved script; otherwise send the exact saved revision. One proposal, no alternatives. The brief, project context, and up to 32 selected character IDs/names are bounded and checkpointed. |
+| `POST /review` | Accepts `{ schemaVersion: 1, scriptRevision, intentionalExceptions? }` for a positive saved revision. Notes are limited to 800 characters. It runs only on explicit request, regardless of creator status, and never reviews an unsaved proposal. |
+| `POST /{stageId}/dispatch` | Explicitly redispatches that same stage once `retryDispatchAt` is reached. A `409` means it is stale, too early, or no longer retryable; a stage ID the caller cannot access returns `404`. |
+
+Commands return the stage (`202` in progress, `200` for an existing terminal result, `503` with the stage if the send was unconfirmed). Identical submissions for the same revision return the existing stage without resending; different inputs conflict with `409`. Status includes `id`, `scriptRevision`, `state`, `reason`, `deadline`, `dispatchAttempts`, nullable `retryDispatchAt`, `reservedCalls`, and call outcomes with nullable token counts. `proposal` or `review` is populated only for a committed, current result. The latest creator and latest review are stored separately on the project; accepting a newer revision replaces only the corresponding slot. Edits make obsolete results `Stale` and suppress their outputs. Project deletion removes both slots. Applying a proposal still requires an explicit revision-checked script save; preparing or reviewing never edits a saved script, changes an approval, submits a board, or calls an image model. Advisory results and failures do not gate approval or depend on the review evaluation.
+
+The API conditionally checkpoints a dispatch attempt before sending a versioned identity-only message to `comic-preparation-jobs`. `Dispatching`, `DispatchUnconfirmed`, and `Queued` can be redispatched explicitly within five minutes and at most three sends. The worker's first conditional call reservation also acquires a lease bounded by that original deadline; an optional creator format repair reserves a second call. The review permits one call. SDK retries are disabled on this worker. Redelivery before a reservation can pick up the stage; duplicate delivery during a lease or after an output cannot call again. The project ETag, stage ID, lease and input revision fence every reservation and output commit.
+
+At the deadline, unstarted work is `Expired`; an abandoned reservation without confirmed output is `Unknown`. Known failures are `Failed`; provider usage is included only when observed and checkpointed. A lost response or output checkpoint may mean the provider ran even though no usable result exists. Redispatch never replays a reserved call, and these limits are not an exactly-once billing guarantee.
+
 ## Azure topology
 
 ```mermaid
@@ -72,6 +90,7 @@ flowchart TB
             Dapr[API Dapr sidecar]
             BoardJob[Board generation job]
             PlanJob[Book plan generation job]
+            PrepJob[Comic preparation job]
         end
         PE[Private endpoints and private DNS]
     end
@@ -79,15 +98,17 @@ flowchart TB
     API --> PE
     BoardJob --> PE
     PlanJob --> PE
+    PrepJob --> PE
     PE --> Storage[Storage - blobs]
     PE --> ServiceBus[Service Bus Premium - queues]
     PE --> Cosmos[Cosmos DB]
     PE --> Foundry[Microsoft Foundry and MAI deployments]
     PE --> Search[AI Search - provisioned dependency]
     Dapr -->|Managed identity output binding| SignalR
-    API -->|Submit board and book-plan messages| ServiceBus
+    API -->|Submit board, book-plan and preparation messages| ServiceBus
     ServiceBus -->|generation-jobs - KEDA and PeekLock| BoardJob
     ServiceBus -->|book-plan-jobs - KEDA and PeekLock| PlanJob
+    ServiceBus -->|comic-preparation-jobs - KEDA and PeekLock| PrepJob
     BoardJob -->|panel-generation-started and completed| ServiceBus
     ServiceBus -->|Managed identity input bindings| Dapr
     Dapr -->|Internal notification callbacks| API
@@ -95,6 +116,7 @@ flowchart TB
     ACR[Container Registry] --> API
     ACR --> BoardJob
     ACR --> PlanJob
+    ACR --> PrepJob
     API -. telemetry .-> Monitor[Application Insights and Log Analytics]
     BoardJob -. telemetry .-> Monitor
     PlanJob -. telemetry .-> Monitor
@@ -421,10 +443,11 @@ After storage succeeds, the API deletes generation documents, exclusive referenc
 | --- | --- | --- |
 | `generation-jobs` | API | Board job. |
 | `book-plan-jobs` | API | Book-plan job. |
+| `comic-preparation-jobs` | API | Text-only comic preparation job. |
 | `panel-generation-started` | Board job | API Dapr input binding. |
 | `panel-generation-completed` | Board job | API Dapr input binding. |
 
-Each job receives one Service Bus message using PeekLock. The five-minute lock is renewed every two minutes while generation runs. Success completes the message, cancellation abandons it, and isolated failures are abandoned for immediate redelivery; the fifth failed delivery is moved to the queue's built-in dead-letter subqueue. Bicep configures a six-hour replica timeout, no replica-level retries, 30-second polling, and a configurable maximum of concurrent executions per job. The two jobs scale independently.
+Each job receives one Service Bus message using PeekLock. The five-minute lock is renewed every two minutes while generation runs. Success completes the message; unhandled or interrupted deliveries are abandoned for immediate redelivery, with the fifth failed delivery moved to the queue's built-in dead-letter subqueue. Comic preparation can also complete a delivery after saving a terminal failure or unknown outcome. Bicep configures a six-hour replica timeout, no replica-level retries, 30-second polling, and a configurable maximum of concurrent executions per job. Each job scales independently.
 
 All four queues require duplicate detection. API job messages and panel notifications use stable business-derived message IDs, reducing duplicate delivery during a ten-minute detection window. Settlement and existing persistence checks still provide at-least-once rather than exactly-once processing.
 
@@ -473,6 +496,7 @@ Paths are relative to the API origin; IDs are server-issued. User-facing stored-
 | `/api/projects/{projectId}` | `GET` reads; `PUT` updates metadata; `DELETE` permanently removes owner-scoped data and artifacts. |
 | `/api/projects/{projectId}/comic-script` | `GET` reads (`204` when absent); revision-checked `PUT` saves the script without queueing work. |
 | `/api/projects/{projectId}/comic-script/proposals` | `POST` returns foreground structured proposals without saving a script or generating images. |
+| `/api/projects/{projectId}/comic-preparation` | [Background preparation contract](#background-comic-preparation): `GET` reads status; explicit subroutes queue or redispatch stages. |
 | `/api/projects/{projectId}/comic-script/review` | `GET` reads current advice (`204` when absent); explicit `POST` creates/reuses saved-revision advice. |
 | `/api/projects/{projectId}/comic-script/review/{reviewId}/findings/{findingId}/decision` | `PUT` records an explicit accept/reject decision, not a script edit. |
 | `/api/projects/{projectId}/characters` | `GET` lists; `POST` creates; `/{characterId}` supports `GET`, `PUT`, `DELETE`. |
@@ -510,6 +534,8 @@ Bicep injects backend environment variables; double underscores map to .NET conf
 | `ServiceBus__FullyQualifiedNamespace` | Required Service Bus namespace hostname used with managed identity; no checked-in namespace fallback. |
 | `ServiceBus__JobsQueueName` | Board queue in API; job-specific trigger queue in workers. |
 | `ServiceBus__BookPlanJobsQueueName` | Dedicated plan queue in API. |
+| `ServiceBus__ComicPreparationQueueName` | Dedicated comic preparation queue in the API. |
+| `ServiceBus__ComicPreparationWorker` | Selects comic preparation mode for the dedicated text job. |
 | `SignalR__ConnectionString` | Identity-based endpoint configuration (`AuthType=azure.msi`), not an access-key secret. The API parses the endpoint and supplies its Azure Identity credential explicitly to the SDK. |
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | Environment-specific telemetry. |
 | Web `ApiBaseUrl`, `AzureAd` | Generated API origin, Entra authority/client, and token scope. |

@@ -1,6 +1,6 @@
 using MaiImageGenerator.Shared.Services;
 
-namespace MaiImageGenerator.Api.Services;
+namespace MaiImageGenerator.Shared.Generation;
 
 public sealed class FoundryGenerationException : Exception, IImageGenerationRetryAfter
 {

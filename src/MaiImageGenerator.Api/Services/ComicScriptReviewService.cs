@@ -1,5 +1,6 @@
 using System.Text.Json;
 using MaiImageGenerator.Api.Contracts;
+using MaiImageGenerator.Editorial;
 using MaiImageGenerator.Shared.Comics;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Data.Entities;

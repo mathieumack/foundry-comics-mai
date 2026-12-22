@@ -20,6 +20,10 @@ param bookPlanGenerationJobContainerImage = readEnvironmentVariable(
 	'SERVICE_BOOKPLANJOB_IMAGE_NAME',
 	'mcr.microsoft.com/dotnet/samples:dotnetapp'
 )
+param comicPreparationJobContainerImage = readEnvironmentVariable(
+	'SERVICE_COMICPREPARATIONJOB_IMAGE_NAME',
+	'mcr.microsoft.com/dotnet/samples:dotnetapp'
+)
 
 // Deploy the Foundry BYO connections and Agents capability host.
 // This value is auto-managed by the 'set-caphost-idempotency-flag' preprovision hook

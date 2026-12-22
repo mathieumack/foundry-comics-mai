@@ -1,7 +1,6 @@
 using System.Text.Json.Serialization;
-using MaiImageGenerator.Shared.Comics;
 
-namespace MaiImageGenerator.Api.Contracts;
+namespace MaiImageGenerator.Shared.Comics;
 
 public sealed record ComicScriptProposalRequest(
     [property: JsonRequired] int SchemaVersion,

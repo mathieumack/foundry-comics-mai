@@ -33,6 +33,7 @@
     <Compile Include="..\MaiImageGenerator.Shared\Imaging\SkiaImageComposer.cs" Link="Imaging\SkiaImageComposer.cs" />
     <Content Include="..\MaiImageGenerator.Shared\Imaging\Fonts\*" Link="Fonts\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <ProjectReference Include="..\MaiImageGenerator.Shared\MaiImageGenerator.Shared.csproj" />
+    <ProjectReference Include="..\MaiImageGenerator.Editorial\MaiImageGenerator.Editorial.csproj" />
   </ItemGroup>
 
 </Project>

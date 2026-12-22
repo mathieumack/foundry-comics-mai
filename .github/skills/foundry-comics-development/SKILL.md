@@ -12,10 +12,10 @@ description: "Develop or review MAI Comic Studio features across Blazor, the .NE
    - `MaiImageGenerator.Web`: browser UI, MSAL, API client, and display state.
    - `MaiImageGenerator.Api`: authenticated HTTP boundary, validation, persistence, uploads, and queue submission.
    - `MaiImageGenerator.Jobs.BoardGeneration`: prompt rewriting, image generation, composition, retries, and durable status.
-   - `MaiImageGenerator.Jobs.BookPlanGeneration`: queued book planning, response normalization, and durable chapter/status persistence.
+   - `MaiImageGenerator.Jobs.BookPlanGeneration`: queued book planning and, in a separate worker mode and queue, durable comic preparation.
    - `MaiImageGenerator.Shared`: Cosmos entities, configuration, and versioned queue contracts.
 3. Follow an existing neighboring service, controller, page, or contract pattern.
-4. Only boards and book plans run in workers. Chapter prose and illustrations are foreground API operations.
+4. Boards, book plans, and background comic preparation run in workers. Chapter prose and illustrations are foreground API operations.
 
 ## Invariants
 

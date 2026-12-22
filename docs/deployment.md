@@ -34,7 +34,7 @@ Choose a short environment name because it contributes to Azure resource names. 
 
 `IMAGE_GENERATION_MAX_PARALLELISM` bounds image-provider requests within each board or book batch (1 to 16, default 3). Lower it when provider quota is constrained.
 
-`GENERATION_JOB_MAX_EXECUTIONS` bounds concurrent board and book-plan worker executions independently (1 to 10, default 3). The maximum concurrent board image requests is the product of this value and `IMAGE_GENERATION_MAX_PARALLELISM`; tune both values to provider quota.
+`GENERATION_JOB_MAX_EXECUTIONS` bounds concurrent board, book-plan, and comic-preparation worker executions independently (1 to 10, default 3). The maximum concurrent board image requests is the product of this value and `IMAGE_GENERATION_MAX_PARALLELISM`; tune both values to provider quota.
 
 ## 3. Validate prerequisites
 
@@ -78,7 +78,7 @@ The command performs these operations:
 
 1. The `preprovision` hook checks for an existing Foundry capability host and sets `DEPLOY_FOUNDRY_CAPABILITY_HOST`.
 2. Bicep creates the resources, private networking, identities, and RBAC assignments, including Azure SignalR Service in Default mode. It manages the authentication application and redirects only when no existing client ID is supplied.
-3. `azd` remotely builds and deploys the API, board-generation job, and book-plan-generation job containers.
+3. `azd` remotely builds and deploys the API, board-generation, book-plan-generation, and comic-preparation containers.
 4. The web `prepackage` hook writes `appsettings.Production.json` from Bicep outputs and publishes the Blazor application.
 5. `azd` deploys the frontend to Static Web Apps.
 
@@ -86,7 +86,9 @@ The checked-in production appsettings is only a neutral template. Never replace 
 
 ## 5. Verify
 
-Use `azd env get-values` locally to inspect deployment outputs. Open `SERVICE_WEB_URI` and sign in. Submit a small board and confirm that the Service Bus `generation-jobs` queue triggers only the board-generation job, panel notifications arrive, the job completes, and artifacts are downloadable. Then generate a book plan and confirm that `book-plan-jobs` triggers only the book-plan-generation job and that the page progresses from pending to completed. Verify that the browser acquires the API scope, the API accepts the token, both jobs use the managed identity, and telemetry reaches Application Insights.
+Use `azd env get-values` locally to inspect deployment outputs. Open `SERVICE_WEB_URI` and sign in. Submit a small board and confirm that the Service Bus `generation-jobs` queue triggers only the board-generation job, panel notifications arrive, the job completes, and artifacts are downloadable. Then generate a book plan and confirm that `book-plan-jobs` triggers only the book-plan-generation job and that the page progresses from pending to completed. Verify that the browser acquires the API scope, the API accepts the token, jobs use the managed identity, and telemetry reaches Application Insights.
+
+For comic preparation, confirm that `comic-preparation-jobs` has its own Container Apps job and that `ServiceBus__ComicPreparationWorker` is `true` there, not on the book-plan job. An authenticated preparation status read should not enqueue anything. An approved live smoke test can then use a synthetic brief with the [preparation API](architecture.md#background-comic-preparation) and verify that the persisted proposal arrives without creating a board or calling the image model.
 
 Avoid sharing the complete environment output in issues because it contains deployment-specific identifiers and endpoints.
 
@@ -204,7 +206,7 @@ In azd 1.31.1, `--principal-id` triggers an application lookup even when the sup
 
 An error such as `parameter environmentName got its value from a local prompt ...` means that pipeline configuration cannot associate a resolved Bicep parameter with one environment variable. Setting `AZURE_ENV_NAME` alone is insufficient when the mapping file is missing.
 
-Ensure `infra/main.parameters.json` exists and maps `environmentName` to `${AZURE_ENV_NAME}`, then rerun the configuration command for the selected environment. It also maps location, all three container images, and the capability-host flag, preventing the next required parameter from failing in the same way. Defaults match `main.bicepparam`, so old blank image prompt answers are not reused for pipeline configuration.
+Ensure `infra/main.parameters.json` exists and maps `environmentName` to `${AZURE_ENV_NAME}`, then rerun the configuration command for the selected environment. It also maps location, the four container images, and the capability-host flag, preventing the next required parameter from failing in the same way. Defaults match `main.bicepparam`, so old blank image prompt answers are not reused for pipeline configuration.
 
 The command is not transactional: role assignments, federated credentials, and repository variables may already exist when the parameter merge fails. Inspect and reuse the configured identity instead of creating another one. There is no need to delete the local environment, recreate Azure resources, or switch to client secrets.
 

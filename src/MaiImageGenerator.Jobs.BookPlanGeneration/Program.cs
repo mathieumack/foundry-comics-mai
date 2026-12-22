@@ -1,14 +1,17 @@
 using Azure.Core;
 using Azure.Messaging.ServiceBus;
 using MaiImageGenerator.Api.Configuration;
+using MaiImageGenerator.Editorial;
 using MaiImageGenerator.Jobs.BoardGeneration.Hosting;
 using MaiImageGenerator.Jobs.BookPlanGeneration.Services;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Messages;
+using MaiImageGenerator.Shared.Services;
 using MaiImageGenerator.Shared.Telemetry;
 using MDev.Dotnet.AspNetCore.Apis.Extensions;
 using MDev.Dotnet.Azure.CosmosDb.Startup;
 using MDev.Dotnet.Azure.StorageAccount.Startup;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -20,19 +23,21 @@ const int maximumDeliveryCount = 5;
 
 var builder = Host.CreateApplicationBuilder(args);
 var credential = builder.Services.GetManagedIdentity(builder.Configuration);
+var preparationMode = builder.Configuration.GetValue<bool>("ServiceBus:ComicPreparationWorker");
+var workerName = preparationMode ? "ComicPreparationJob" : "BookPlanGenerationJob";
 
 builder.RegisterConfiguration()
     .RegisterCosmosDb<MaiImageGeneratorDbContext>(credential)
     .RegisterAzureStorage(credential)
     .BindConfiguration<FoundryOptions>(FoundryOptions.SectionName);
 
-builder.Services.AddLogging(builder.Configuration, "BookPlanGenerationJob");
+builder.Services.AddLogging(builder.Configuration, workerName);
 builder.Services.AddSingleton<TokenCredential>(credential);
 var serviceBusNamespace = builder.Configuration["ServiceBus:FullyQualifiedNamespace"]
     ?? throw new InvalidOperationException("Configuration 'ServiceBus:FullyQualifiedNamespace' is required.");
 var serviceBusClient = new ServiceBusClient(serviceBusNamespace, credential);
 builder.Services.AddSingleton(serviceBusClient);
-builder.Services.AddSingleton(serviceProvider =>
+OpenAIClient CreateFoundryClient(IServiceProvider serviceProvider, bool disableRetries)
 {
     var options = serviceProvider.GetRequiredService<IOptions<FoundryOptions>>().Value;
     var endpoint = new Uri($"{options.Endpoint.TrimEnd('/')}/openai/v1/");
@@ -40,26 +45,45 @@ builder.Services.AddSingleton(serviceProvider =>
         serviceProvider.GetRequiredService<TokenCredential>(),
         "https://ai.azure.com/.default");
 #pragma warning disable OPENAI001 // Required for Entra ID token authentication with the OpenAI v1 endpoint.
-    return new OpenAIClient(authenticationPolicy, new OpenAIClientOptions { Endpoint = endpoint });
+    var clientOptions = new OpenAIClientOptions { Endpoint = endpoint };
+    if (disableRetries)
+        clientOptions.RetryPolicy = new ClientRetryPolicy(maxRetries: 0);
+    return new OpenAIClient(authenticationPolicy, clientOptions);
 #pragma warning restore OPENAI001
-});
+}
+builder.Services.AddSingleton(serviceProvider => CreateFoundryClient(serviceProvider, preparationMode));
 builder.Services.AddScoped<BookPlanGenerationService>();
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddScoped<IComicPreparationStore, ComicPreparationStore>();
+builder.Services.AddScoped<ComicPreparationWorker>();
+builder.Services.AddSingleton(serviceProvider =>
+{
+    var model = serviceProvider.GetRequiredService<IOptions<FoundryOptions>>().Value.PromptModel;
+    return new ComicScriptCreator(serviceProvider.GetRequiredService<OpenAIClient>().GetChatClient(model), model);
+});
+builder.Services.AddSingleton(serviceProvider =>
+{
+    var model = serviceProvider.GetRequiredService<IOptions<FoundryOptions>>().Value.PromptModel;
+    return new ComicScriptReviewer(serviceProvider.GetRequiredService<OpenAIClient>().GetChatClient(model), model);
+});
 
 using var host = builder.Build();
 
 await host.StartAsync();
-var logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("MaiImageGenerator.BookPlanGenerationJob");
-var jobsQueueName = builder.Configuration["ServiceBus:JobsQueueName"] ?? "book-plan-jobs";
+var logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger($"MaiImageGenerator.{workerName}");
+var jobsQueueName = builder.Configuration["ServiceBus:JobsQueueName"] ??
+    (preparationMode ? ComicPreparationMessage.QueueName : "book-plan-jobs");
+var operation = preparationMode ? "ComicPreparation" : "BookPlan";
 await using var jobsQueue = serviceBusClient.CreateReceiver(
     jobsQueueName,
     new ServiceBusReceiverOptions { ReceiveMode = ServiceBusReceiveMode.PeekLock });
 
 var stopping = host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
-var queueMessage = await OperationTelemetry.TrackAsync(logger, "ReceiveBookPlan", "Receive", "Queue",
+var queueMessage = await OperationTelemetry.TrackAsync(logger, $"Receive{operation}", "Receive", "Queue",
     () => jobsQueue.ReceiveMessageAsync(TimeSpan.FromSeconds(30), stopping), stopping);
 if (queueMessage is null)
 {
-    logger.LogInformation("No book plan generation message is available.");
+    logger.LogInformation("No {Operation} message is available.", operation);
     await host.StopAsync();
     return 0;
 }
@@ -74,19 +98,31 @@ IDisposable? operationScope = null;
 OperationTelemetry? processing = null;
 try
 {
-    var request = queueMessage.Body.ToObjectFromJson<BookPlanGenerationRequestMessage>()
-        ?? throw new InvalidDataException("The queue message body is empty.");
-    activity = OperationTelemetry.StartConsumerActivity("Process book plan generation message", request.TraceParent);
-    operationScope = logger.BeginScope("OperationId:{OperationId} ProjectId:{ProjectId}",
-        OperationTelemetry.Id(request.RequestId), OperationTelemetry.Id(request.ProjectId));
-    processing = new OperationTelemetry(logger, "ProcessBookPlanMessage", "Dispatch", "Queue");
-    renewalTask = RenewMessageLockAsync(jobsQueue, queueMessage, processingCancellation, renewalCancellation.Token, logger);
     using var scope = host.Services.CreateScope();
-    await scope.ServiceProvider.GetRequiredService<BookPlanGenerationService>()
-        .ProcessAsync(request, processingCancellation.Token);
+    if (preparationMode)
+    {
+        var request = queueMessage.Body.ToObjectFromJson<ComicPreparationMessage>()
+            ?? throw new InvalidDataException("The queue message body is empty.");
+        activity = OperationTelemetry.StartConsumerActivity("Process comic preparation message", request.TraceParent);
+        operationScope = logger.BeginScope("OperationId:{OperationId} ProjectId:{ProjectId}", request.StageId, request.ProjectId);
+        processing = new OperationTelemetry(logger, $"Process{operation}Message", "Dispatch", "Queue");
+        renewalTask = RenewMessageLockAsync(jobsQueue, queueMessage, processingCancellation, renewalCancellation.Token, logger);
+        await scope.ServiceProvider.GetRequiredService<ComicPreparationWorker>().ProcessAsync(request, processingCancellation.Token);
+    }
+    else
+    {
+        var request = queueMessage.Body.ToObjectFromJson<BookPlanGenerationRequestMessage>()
+            ?? throw new InvalidDataException("The queue message body is empty.");
+        activity = OperationTelemetry.StartConsumerActivity("Process book plan generation message", request.TraceParent);
+        operationScope = logger.BeginScope("OperationId:{OperationId} ProjectId:{ProjectId}",
+            OperationTelemetry.Id(request.RequestId), OperationTelemetry.Id(request.ProjectId));
+        processing = new OperationTelemetry(logger, $"Process{operation}Message", "Dispatch", "Queue");
+        renewalTask = RenewMessageLockAsync(jobsQueue, queueMessage, processingCancellation, renewalCancellation.Token, logger);
+        await scope.ServiceProvider.GetRequiredService<BookPlanGenerationService>().ProcessAsync(request, processingCancellation.Token);
+    }
     renewalCancellation.Cancel();
     await ObserveRenewalAsync(renewalTask);
-    await OperationTelemetry.TrackAsync(logger, "SettleBookPlanDelivery", "Complete", "Queue",
+    await OperationTelemetry.TrackAsync(logger, $"Settle{operation}Delivery", "Complete", "Queue",
         () => jobsQueue.CompleteMessageAsync(queueMessage, CancellationToken.None), CancellationToken.None);
     processing.Complete("Acknowledged");
 }
@@ -95,7 +131,7 @@ catch (OperationCanceledException exception) when (stopping.IsCancellationReques
     renewalCancellation.Cancel();
     await ObserveRenewalAsync(renewalTask);
     processing?.Fail(exception, stopping);
-    await OperationTelemetry.TrackAsync(logger, "SettleBookPlanDelivery", "Abandon", "Queue",
+    await OperationTelemetry.TrackAsync(logger, $"Settle{operation}Delivery", "Abandon", "Queue",
         () => jobsQueue.AbandonMessageAsync(queueMessage, cancellationToken: CancellationToken.None), CancellationToken.None);
     return 0;
 }
@@ -104,19 +140,19 @@ catch (Exception exception)
     renewalCancellation.Cancel();
     await ObserveRenewalAsync(renewalTask);
     var deadLetter = queueMessage.DeliveryCount >= maximumDeliveryCount;
-    processing ??= new OperationTelemetry(logger, "ProcessBookPlanMessage", "Decode", "Queue");
+    processing ??= new OperationTelemetry(logger, $"Process{operation}Message", "Decode", "Queue");
     processing.Fail(exception, processingCancellation.Token, deadLetter ? "TerminalFailure" : "RetryScheduled",
         errorCode: exception is OperationCanceledException
             ? OperationTelemetry.FailureOutcome(exception, processingCancellation.Token) : null);
     if (deadLetter)
     {
-        await OperationTelemetry.TrackAsync(logger, "SettleBookPlanDelivery", "DeadLetter", "Queue",
+        await OperationTelemetry.TrackAsync(logger, $"Settle{operation}Delivery", "DeadLetter", "Queue",
             () => jobsQueue.DeadLetterMessageAsync(queueMessage, "MaximumDeliveryCountExceeded",
                 exception.GetType().Name, CancellationToken.None), CancellationToken.None);
     }
     else
     {
-        await OperationTelemetry.TrackAsync(logger, "SettleBookPlanDelivery", "Abandon", "Queue",
+        await OperationTelemetry.TrackAsync(logger, $"Settle{operation}Delivery", "Abandon", "Queue",
             () => jobsQueue.AbandonMessageAsync(queueMessage, cancellationToken: CancellationToken.None), CancellationToken.None);
     }
 

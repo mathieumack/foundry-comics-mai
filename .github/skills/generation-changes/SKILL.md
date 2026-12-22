@@ -7,7 +7,7 @@ description: "Implement or review Microsoft Agent Framework, MAI prompts, struct
 
 ## Procedure
 
-1. Read the [generation architecture](../../../docs/architecture.md) and identify the owning API/worker path. Board generation and book planning are queued; chapter prose/images are foreground API work.
+1. Read the [generation architecture](../../../docs/architecture.md) and identify the owning API/worker path. Board generation, book planning, and background comic preparation are queued; chapter prose/images are foreground API work.
 2. Locate the existing provider adapter, prompt, normalizer, trace capture, status transitions, and regression tests before adding logic.
 3. Check installed package references before using Agent Framework/OpenAI examples. Reuse existing adapters and linked trace-capture sources.
 4. Define observable acceptance criteria: structured output, ordering/limits, invalid response behavior, cancellation, provider retry guidance, trace counters, and persisted progress as applicable.

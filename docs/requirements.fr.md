@@ -58,7 +58,7 @@ Pour l’automatisation, utilisez l’ID d’objet du principal de service de d�
 
 ## Coût et aptitude à la production
 
-L’environnement crée des déploiements de modèles d’IA facturables, AI Search Standard, SignalR Service Standard, Service Bus Premium, Container Registry Premium, des ressources réseau, du stockage, Cosmos DB, de la supervision et deux Container Apps Jobs événementiels : l’un pour la génération de planches, l’autre pour la génération de plans de livres. Consultez les tarifs et quotas Azure en vigueur avant le déploiement.
+L’environnement crée des déploiements de modèles d’IA facturables, AI Search Standard, SignalR Service Standard, Service Bus Premium, Container Registry Premium, des ressources réseau, du stockage, Cosmos DB, de la supervision et trois Container Apps Jobs événementiels : génération de planches, génération de plans de livres et préparation textuelle de BD. Consultez les tarifs et quotas Azure en vigueur avant le déploiement.
 
 Créez un budget et des alertes de coût, utilisez des données de formation non sensibles et prévoyez la suppression de l’environnement. Les jobs événementiels peuvent descendre à zéro instance, mais cela ne rend pas l’ensemble de l’environnement gratuit lorsqu’il est inactif. AI Search et l’hôte de capacités Foundry sont provisionnés, même si les flux de génération actuels n’utilisent ni recherche documentaire ni orchestration par des agents hébergés.
 

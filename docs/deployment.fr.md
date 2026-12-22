@@ -34,7 +34,7 @@ Choisissez un nom d’environnement court, car il entre dans la composition des 
 
 `IMAGE_GENERATION_MAX_PARALLELISM` limite les requêtes au fournisseur d’images au sein de chaque lot de planche ou de livre (de 1 à 16, valeur par défaut : 3). Réduisez cette valeur lorsque le quota du fournisseur est limité.
 
-`GENERATION_JOB_MAX_EXECUTIONS` limite indépendamment les exécutions simultanées des workers de planches et de plans de livres (de 1 à 10, valeur par défaut : 3). Le nombre maximal de requêtes d’images de planches simultanées est le produit de cette valeur et de `IMAGE_GENERATION_MAX_PARALLELISM` ; ajustez les deux valeurs au quota du fournisseur.
+`GENERATION_JOB_MAX_EXECUTIONS` limite indépendamment les exécutions simultanées des workers de planches, de plans de livres et de préparation de BD (de 1 à 10, valeur par défaut : 3). Le nombre maximal de requêtes d’images de planches simultanées est le produit de cette valeur et de `IMAGE_GENERATION_MAX_PARALLELISM` ; ajustez les deux valeurs au quota du fournisseur.
 
 ## 3. Valider les prérequis
 
@@ -78,7 +78,7 @@ La commande effectue les opérations suivantes :
 
 1. Le hook `preprovision` recherche un hôte de capacités Foundry existant et définit `DEPLOY_FOUNDRY_CAPABILITY_HOST`.
 2. Bicep crée les ressources, le réseau privé, les identités et les attributions RBAC, y compris Azure SignalR Service en mode Default. Il gère l’application d’authentification et les redirections uniquement lorsqu’aucun ID client existant n’est fourni.
-3. `azd` construit à distance et déploie les conteneurs de l’API, du job de génération de planches et du job de génération de plans de livres.
+3. `azd` construit à distance et déploie les conteneurs de l’API, de la génération de planches, de la génération de plans de livres et de la préparation de BD.
 4. Le hook web `prepackage` écrit `appsettings.Production.json` à partir des sorties Bicep et publie l’application Blazor.
 5. `azd` déploie le frontend dans Static Web Apps.
 
@@ -86,7 +86,9 @@ Le fichier appsettings de production versionné n’est qu’un modèle neutre. 
 
 ## 5. Vérifier
 
-Utilisez `azd env get-values` localement pour examiner les sorties de déploiement. Ouvrez `SERVICE_WEB_URI` et connectez-vous. Soumettez une petite planche et confirmez que la file Service Bus `generation-jobs` déclenche uniquement le job de génération de planches, que les notifications des cases arrivent, que le job se termine et que les artefacts sont téléchargeables. Générez ensuite un plan de livre et confirmez que `book-plan-jobs` déclenche uniquement le job de génération de plans de livres et que la page passe de l’état en attente à l’état terminé. Vérifiez que le navigateur obtient l’étendue d’API, que l’API accepte le jeton, que les deux jobs utilisent l’identité managée et que la télémétrie parvient à Application Insights.
+Utilisez `azd env get-values` localement pour examiner les sorties de déploiement. Ouvrez `SERVICE_WEB_URI` et connectez-vous. Soumettez une petite planche et confirmez que la file Service Bus `generation-jobs` déclenche uniquement le job de génération de planches, que les notifications des cases arrivent, que le job se termine et que les artefacts sont téléchargeables. Générez ensuite un plan de livre et confirmez que `book-plan-jobs` déclenche uniquement le job de génération de plans de livres et que la page passe de l’état en attente à l’état terminé. Vérifiez que le navigateur obtient l’étendue d’API, que l’API accepte le jeton, que les jobs utilisent l’identité managée et que la télémétrie parvient à Application Insights.
+
+Pour la préparation de BD, confirmez que `comic-preparation-jobs` possède son propre job Container Apps et que `ServiceBus__ComicPreparationWorker` est à `true` sur ce job, et non sur celui de planification de livres. Une lecture authentifiée du statut ne doit rien mettre en file. Un test réel approuvé peut ensuite soumettre un brief synthétique par l’[API de préparation](architecture.fr.md#préparation-de-bd-en-arrière-plan) et vérifier que la proposition persiste sans création de planche ni appel au modèle d’image.
 
 Évitez de partager la sortie complète de l’environnement dans les issues, car elle contient des identifiants et points de terminaison propres au déploiement.
 
@@ -204,7 +206,7 @@ Dans azd 1.31.1, `--principal-id` déclenche une recherche d’application même
 
 Une erreur telle que `parameter environmentName got its value from a local prompt ...` signifie que la configuration du pipeline ne peut pas associer un paramètre Bicep résolu à une variable d’environnement. Définir uniquement `AZURE_ENV_NAME` ne suffit pas lorsque le fichier de correspondance est absent.
 
-Assurez-vous que `infra/main.parameters.json` existe et associe `environmentName` à `${AZURE_ENV_NAME}`, puis relancez la commande de configuration pour l’environnement sélectionné. Il associe également la région, les trois images de conteneurs et l’indicateur de l’hôte de capacités, afin d’éviter que le paramètre obligatoire suivant n’échoue de la même façon. Les valeurs par défaut correspondent à celles de `main.bicepparam`, de sorte que les anciennes réponses vides aux invites d’images ne sont pas réutilisées pour la configuration du pipeline.
+Assurez-vous que `infra/main.parameters.json` existe et associe `environmentName` à `${AZURE_ENV_NAME}`, puis relancez la commande de configuration pour l’environnement sélectionné. Il associe également la région, les quatre images de conteneurs et l’indicateur de l’hôte de capacités, afin d’éviter que le paramètre obligatoire suivant n’échoue de la même façon. Les valeurs par défaut correspondent à celles de `main.bicepparam`, de sorte que les anciennes réponses vides aux invites d’images ne sont pas réutilisées pour la configuration du pipeline.
 
 La commande n’est pas transactionnelle : des attributions de rôles, des informations d’identification fédérées et des variables de dépôt peuvent déjà exister lorsque la fusion des paramètres échoue. Examinez et réutilisez l’identité configurée plutôt que d’en créer une autre. Il n’est pas nécessaire de supprimer l’environnement local, de recréer les ressources Azure ni de passer à des secrets clients.
 

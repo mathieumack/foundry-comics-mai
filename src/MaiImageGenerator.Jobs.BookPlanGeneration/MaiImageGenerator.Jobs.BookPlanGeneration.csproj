@@ -35,6 +35,7 @@
   <ItemGroup>
     <Compile Include="..\MaiImageGenerator.Shared\Generation\FoundryChatTraceClient.cs" Link="Generation\FoundryChatTraceClient.cs" />
     <ProjectReference Include="..\MaiImageGenerator.Shared\MaiImageGenerator.Shared.csproj" />
+    <ProjectReference Include="..\MaiImageGenerator.Editorial\MaiImageGenerator.Editorial.csproj" />
   </ItemGroup>
 
 </Project>

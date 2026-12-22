@@ -4,10 +4,12 @@ using Azure.Messaging.ServiceBus;
 using MaiImageGenerator.Api.Configuration;
 using MaiImageGenerator.Api.Hubs;
 using MaiImageGenerator.Api.Services;
+using MaiImageGenerator.Editorial;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Services;
 using MaiImageGenerator.Shared.Generation;
 using MaiImageGenerator.Shared.Telemetry;
+using MaiImageGenerator.Shared.Messages;
 using MDev.Dotnet.AspNetCore.Apis.Extensions;
 using MDev.Dotnet.AspNetCore.OpenTelemetry.Apis.Extensions;
 using MDev.Dotnet.Azure.CosmosDb.Startup;
@@ -63,6 +65,12 @@ builder.Services.AddSingleton(serviceProvider =>
     serviceProvider.GetRequiredService<ServiceBusClient>().CreateSender(jobsQueueName));
 builder.Services.AddSingleton(serviceProvider => new BookPlanGenerationQueue(
     serviceProvider.GetRequiredService<ServiceBusClient>().CreateSender(bookPlanJobsQueueName)));
+builder.Services.AddSingleton<IComicPreparationQueue>(serviceProvider => new ComicPreparationQueue(
+    serviceProvider.GetRequiredService<ServiceBusClient>().CreateSender(
+        builder.Configuration["ServiceBus:ComicPreparationQueueName"] ?? ComicPreparationMessage.QueueName)));
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddScoped<IComicPreparationStore, ComicPreparationStore>();
+builder.Services.AddScoped<ComicPreparationService>();
 builder.Services.AddSingleton(serviceProvider => CreateFoundryClient(serviceProvider));
 builder.Services.AddSingleton<AIAgent>(serviceProvider =>
 {
