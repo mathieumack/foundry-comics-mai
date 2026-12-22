@@ -41,7 +41,7 @@ public sealed class GenerationSnapshotStore(BlobServiceClient blobs, IOptions<Fo
         IReadOnlyDictionary<string, ReferenceDocument> references,
         CancellationToken cancellationToken,
         ApprovedComicStoryboard? approval = null) =>
-        CaptureAsync(document, project, references, cancellationToken, approval, null);
+        CaptureAsync(document, project, references, cancellationToken, approval, null, null);
 
     internal async Task<GenerationInputSnapshot> CaptureAsync(
         GenerationDocument document,
@@ -49,7 +49,8 @@ public sealed class GenerationSnapshotStore(BlobServiceClient blobs, IOptions<Fo
         IReadOnlyDictionary<string, ReferenceDocument> references,
         CancellationToken cancellationToken,
         ApprovedComicStoryboard? approval,
-        ResolvedVisualBible? bible)
+        ResolvedVisualBible? bible,
+        GenerationInputContinuity? continuity)
     {
         if (document.OwnerId != project.OwnerId || document.ProjectId != project.Id)
         {
@@ -132,7 +133,7 @@ public sealed class GenerationSnapshotStore(BlobServiceClient blobs, IOptions<Fo
 
         var snapshot = new GenerationInputSnapshot
         {
-            Version = bible is not null ? 3 : approval is null ? 1 : 2,
+            Version = continuity is not null ? 4 : bible is not null ? 3 : approval is null ? 1 : 2,
             RunId = document.Id,
             AcceptedAt = document.CreatedAt,
             Title = document.Title,
@@ -140,9 +141,11 @@ public sealed class GenerationSnapshotStore(BlobServiceClient blobs, IOptions<Fo
             Context = document.Context,
             RewritePrompt = document.RewritePrompt,
             Template = document.Template,
-            PromptTemplateVersion = bible is null ? BoardInputVersions.PromptTemplate : BoardInputVersions.VisualBiblePromptTemplate,
+            PromptTemplateVersion = continuity is not null ? BoardInputVersions.ContinuityPromptTemplate :
+                bible is not null ? BoardInputVersions.VisualBiblePromptTemplate : BoardInputVersions.PromptTemplate,
             LayoutVersion = approval is null ? BoardInputVersions.Layout : BoardInputVersions.GuidedLayout,
             StoryboardApproval = approval,
+            Continuity = continuity,
             Settings = new GenerationModelSettings
             {
                 PromptDeployment = settings.PromptModel,
@@ -186,7 +189,7 @@ public sealed class GenerationSnapshotStore(BlobServiceClient blobs, IOptions<Fo
                 }).ToList()
             }
         };
-        if (bible is not null)
+        if (bible is not null || continuity is not null)
             foreach (var panel in snapshot.Panels)
                 _ = BoardContextBuilder.Build(snapshot, panel.Number);
         return snapshot;

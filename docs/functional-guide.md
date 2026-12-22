@@ -94,7 +94,9 @@ Open **Storyboard → Continuity** (`Continuité`) after saving the script. Pick
 
 Save to compare the saved **after** facts with the **before** facts of the immediately following panel in the same scene. Warnings name both panels and show explicit prop loss, outfit changes or movement reversals; missing facts do not count as contradictions. For a deliberate crossing, time jump or other intended transition, explain that warning and save the exception. The warning remains visible with your explanation, which you can edit or remove.
 
-Reopening shows the saved facts and current explanations. Changing saved facts invalidates previous exceptions. If the script or bible advances, prior warnings and explanations no longer apply: review the retained facts for surviving IDs and save again. If another save wins, reload the saved version before retrying. Continuity does not edit the script, change approval, alter accepted board inputs or start or block illustration.
+Reopening shows the saved facts and current explanations. Changing saved facts invalidates previous exceptions. If the script or bible advances, prior warnings and explanations no longer apply: review the retained facts for surviving IDs and save again. If another save wins, reload the saved version before retrying.
+
+A new guided submission freezes applicable saved facts for each placed panel. If those facts are out of date, review and save them against the current script and bible before submitting again. Facts for omitted panels, warnings and explanations are not sent to the image model. Saving continuity does not edit the script, change approval, queue illustration or change any earlier run; retries continue to use the accepted facts. You can still submit without continuity, and free-form boards do not use it.
 
 ### Save and use a visual bible
 

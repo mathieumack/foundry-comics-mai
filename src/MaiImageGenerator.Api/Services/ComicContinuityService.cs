@@ -20,12 +20,7 @@ public sealed class ComicContinuityService(MaiImageGeneratorDbContext dbContext)
             throw new InvalidDataException("This comic script uses an unsupported schema.");
 
         var bible = VisualBibleStorage.Read(project);
-        var saved = project.ComicContinuityJson is { } json
-            ? JsonSerializer.Deserialize<ComicContinuity>(json, JsonSerializerOptions.Web)
-            : null;
-        if (project.ComicContinuityJson is not null &&
-            saved is not { SchemaVersion: ComicContinuity.CurrentSchemaVersion, Revision: > 0 })
-            throw new InvalidDataException("This panel continuity record uses an unsupported schema.");
+        var saved = ReadSaved(project);
 
         var panels = script.Scenes.SelectMany(scene => scene.Panels.Select(panel =>
             new ContinuityPanelSource(scene.Id, panel.Id, scene.Order, panel.Order))).ToArray();
@@ -52,6 +47,81 @@ public sealed class ComicContinuityService(MaiImageGeneratorDbContext dbContext)
             return workspace with { RequiresReview = true, States = retained };
 
         return WithWarnings(workspace, script, saved.States, saved.Exceptions);
+    }
+
+    internal static GenerationInputContinuity? ResolveSubmission(
+        ProjectDocument project, ApprovedComicStoryboard approval)
+    {
+        ComicContinuity? saved;
+        try
+        {
+            saved = ReadSaved(project);
+        }
+        catch (Exception exception) when (exception is InvalidDataException or JsonException)
+        {
+            throw new DbUpdateConcurrencyException("The saved panel continuity could not be validated.", exception);
+        }
+        if (saved is null)
+            return null;
+
+        var approved = approval.Placements.OrderBy(panel => panel.Slot)
+            .Select((panel, index) => (Placement: panel, Number: index + 1))
+            .ToDictionary(item => item.Placement.PanelId);
+        var applicable = saved.States.Where(state => approved.ContainsKey(state.PanelId)).ToArray();
+        if (applicable.Length == 0)
+            return null;
+
+        var bible = VisualBibleStorage.Read(project);
+        if (saved.ScriptRevision != approval.ScriptRevision || saved.BibleRevision != bible.Revision ||
+            applicable.Select(state => state.PanelId).Distinct().Count() != applicable.Length)
+            throw StaleContinuity();
+
+        var characters = project.Characters.ToDictionary(character => character.Id, StringComparer.Ordinal);
+        var entries = bible.Entries.ToDictionary(entry => entry.Id);
+        var panels = applicable.Select(state =>
+        {
+            var (placement, number) = approved[state.PanelId];
+            if (state.SceneId != placement.SceneId)
+                throw StaleContinuity();
+
+            var panel = new GenerationInputPanelContinuity(number, state.SceneId, state.PanelId,
+                FreezeMoment(state.Before), FreezeMoment(state.After));
+            try
+            {
+                _ = BoardContextBuilder.BuildContinuityGuidance(panel);
+            }
+            catch (InvalidDataException exception)
+            {
+                throw new ArgumentException(exception.Message, exception);
+            }
+            return panel;
+        }).OrderBy(panel => panel.Number).ToArray();
+        return new(saved.Revision, saved.ScriptRevision, saved.BibleRevision, panels);
+
+        GenerationInputContinuityMoment? FreezeMoment(ContinuityMoment? moment) => moment is null ? null : new(
+            moment.LocationId is { } location ? FreezeEntry(location, VisualBibleKind.Location) : null,
+            moment.Time,
+            moment.VisibleCharacters?.Select(character => new GenerationInputContinuityCharacter(
+                character.CharacterId,
+                characters.TryGetValue(character.CharacterId, out var identity) ? identity.Name : throw StaleContinuity(),
+                character.Position, character.Gaze, character.Movement, character.Outfit,
+                character.HeldPropIds?.Select(id => FreezeEntry(id, VisualBibleKind.Prop)).ToArray())).ToArray());
+
+        GenerationInputContinuityEntry FreezeEntry(Guid id, VisualBibleKind kind) =>
+            entries.TryGetValue(id, out var entry) && entry.Kind == kind && entry.Name is { } name
+                ? new(id, name) : throw StaleContinuity();
+    }
+
+    private static DbUpdateConcurrencyException StaleContinuity() =>
+        new("The saved continuity for an approved panel no longer matches the script or visual bible.");
+
+    private static ComicContinuity? ReadSaved(ProjectDocument project)
+    {
+        if (project.ComicContinuityJson is not { } json)
+            return null;
+        var saved = JsonSerializer.Deserialize<ComicContinuity>(json, JsonSerializerOptions.Web);
+        return saved is { SchemaVersion: ComicContinuity.CurrentSchemaVersion, Revision: > 0 }
+            ? saved : throw new InvalidDataException("This panel continuity record uses an unsupported schema.");
     }
 
     public async Task<ComicContinuityWorkspace> SaveAsync(ProjectDocument project, SaveComicContinuityRequest request,

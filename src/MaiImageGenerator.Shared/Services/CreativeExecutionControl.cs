@@ -12,7 +12,7 @@ public static class CreativeExecutionControl
         var existing = document.Executions.SingleOrDefault(item => item.Id == id);
         if (existing is not null)
         {
-            if (existing.Version != 1 || (contextVersion == BoardContextBuilder.VisualBibleVersion
+            if (existing.Version != 1 || (contextVersion is BoardContextBuilder.VisualBibleVersion or BoardContextBuilder.ContinuityVersion
                     ? existing.ContextVersion != contextVersion
                     : existing.ContextVersion is not (BoardContextBuilder.Version or "legacy-live/1")) ||
                 existing.Operation != operation || existing.MaxAttempts is < 1 or > 5 ||

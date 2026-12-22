@@ -594,10 +594,13 @@ public sealed partial class GenerationService(
         }
     }
 
-    private static string BuildImagePrompt(BoardPanelContext? context, string[] characters, string prompt) =>
-        context is { VisualEntries.Count: > 0 } ? context.BuildVisualPrompt() :
-        characters.Length == 0 ? prompt :
-        $"Use the reference sheet only as identity guidance for {string.Join(", ", characters)}. Preserve their identity and create this new scene: {prompt}";
+    private static string BuildImagePrompt(BoardPanelContext? context, string[] characters, string prompt)
+    {
+        var visualPrompt = context is { VisualEntries.Count: > 0 } ? context.BuildVisualPrompt() :
+            characters.Length == 0 ? prompt :
+            $"Use the reference sheet only as identity guidance for {string.Join(", ", characters)}. Preserve their identity and create this new scene: {prompt}";
+        return context?.ContinuityGuidance is { } guidance ? $"{visualPrompt}\n\n{guidance}" : visualPrompt;
+    }
 
     private async Task NotifyStartedAsync(
         BoardGenerationRequestMessage request,

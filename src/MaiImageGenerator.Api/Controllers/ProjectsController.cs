@@ -652,7 +652,7 @@ public sealed class ProjectsController(
             return Conflict(new ProblemDetails
             {
                 Title = "Storyboard submission conflict",
-                Detail = "The approval or visual bible changed, the approval was already used, or a submission is in progress. Reload before submitting."
+                Detail = "The approval, visual bible or panel continuity changed, the approval was already used, or a submission is in progress. Reload and review before submitting."
             });
         }
         catch (InvalidDataException) when (request.VisualBible is not null)

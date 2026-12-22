@@ -1,3 +1,4 @@
+using System.Text.Json;
 using MaiImageGenerator.Shared.Data.Entities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -80,6 +81,9 @@ public sealed class MaiImageGeneratorDbContext(
             snapshot.OwnsOne(item => item.Settings);
             snapshot.OwnsOne(item => item.StoryboardApproval, approval => approval.OwnsMany(item => item.Placements));
             snapshot.OwnsMany(item => item.Panels);
+            snapshot.Property(item => item.Continuity).ToJsonProperty("continuityJson").HasConversion(
+                value => JsonSerializer.Serialize(value, JsonSerializerOptions.Web),
+                json => JsonSerializer.Deserialize<GenerationInputContinuity>(json, JsonSerializerOptions.Web));
             snapshot.OwnsMany(item => item.Characters, character =>
             {
                 character.Property(item => item.Id).ValueGeneratedNever();

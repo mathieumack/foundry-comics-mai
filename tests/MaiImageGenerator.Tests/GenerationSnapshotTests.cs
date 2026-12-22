@@ -209,6 +209,7 @@ public sealed partial class GenerationSnapshotTests
     [InlineData("script")]
     [InlineData("storyboard")]
     [InlineData("bible")]
+    [InlineData("continuity")]
     [InlineData("submission")]
     public async Task GuidedSubmission_ProjectWriteThatWinsTheLeaseFencePreventsStaleEnqueue(string winner)
     {
@@ -226,6 +227,11 @@ public sealed partial class GenerationSnapshotTests
             var bible = await bibleService.SaveAsync(Owner, project, new(1, 0, [guide]), default);
             request = request with { VisualBible = new(bible.Revision, [new(draft.Placements[0].PanelId, [bible.Entries[0].Id])]) };
         }
+        var first = draft.Placements[0];
+        var continuity = new ComicContinuityService(writer);
+        var facts = new PanelContinuity(first.SceneId, first.PanelId, new(null, "Dawn", null), null);
+        if (winner == "continuity")
+            await continuity.SaveAsync(project, new(ComicContinuityService.Read(project)!.Version, [facts]), default);
         var staleProject = Clone(committed.Saved!);
         var acquireReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -266,6 +272,11 @@ public sealed partial class GenerationSnapshotTests
                 await bibleService.SaveAsync(Owner, project, new(1, previous.Revision,
                     [guide with { Id = previous.Entries[0].Id, Guidance = "New inking style" }]), default);
             }
+            else if (winner == "continuity")
+            {
+                var latest = ComicContinuityService.Read(project)!;
+                await continuity.SaveAsync(project, new(latest.Version, [facts with { Before = new(null, "Midnight", null) }]), default);
+            }
             else
             {
                 await CreateApi(writer, blobs, queue).CreateGuidedBoardAsync(Owner, project, request, default);
@@ -277,6 +288,16 @@ public sealed partial class GenerationSnapshotTests
         Assert.Empty(readerChecks.Saved);
         Assert.Empty(blobs.Content);
         Assert.Equal(winner == "submission" ? 1 : 0, queue.Messages.Count);
+        if (winner == "continuity")
+        {
+            Assert.Null(ComicStoryboardService.Read(project)!.Draft!.SubmittedApprovalId);
+            await CreateApi(writer, blobs, queue).CreateGuidedBoardAsync(Owner, project, request, default);
+            var accepted = writerChecks.Saved.Last().InputSnapshot!.Continuity!;
+            Assert.Equal(2, accepted.Revision);
+            Assert.Equal("Midnight", Assert.Single(accepted.Panels).Before!.Time);
+            Assert.Single(queue.Messages);
+            return;
+        }
         await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() =>
             CreateApi(writer, blobs, queue).CreateGuidedBoardAsync(Owner, project, request, default));
         Assert.Equal(winner == "submission" ? 1 : 0, queue.Messages.Count);
@@ -753,12 +774,13 @@ public sealed partial class GenerationSnapshotTests
         Characters = [new ProjectCharacter { Id = "hero", Name = "Accepted identity" }]
     };
 
-    private static async Task<ComicStoryboardDraft> SaveStoryboardAsync(MaiImageGeneratorDbContext db, ProjectDocument project)
+    private static async Task<ComicStoryboardDraft> SaveStoryboardAsync(MaiImageGeneratorDbContext db, ProjectDocument project,
+        bool includeOmitted = false)
     {
         var script = new ComicScriptDraft
         {
             Revision = 1,
-            Brief = new() { Format = ComicScriptFormat.Custom, TargetPanelCount = 2, ReadingDirection = ComicReadingDirection.RightToLeft },
+            Brief = new() { Format = ComicScriptFormat.Custom, TargetPanelCount = includeOmitted ? 3 : 2, ReadingDirection = ComicReadingDirection.RightToLeft },
             Scenes = [new()
             {
                 Id = Guid.NewGuid(), Order = 1,
@@ -771,12 +793,14 @@ public sealed partial class GenerationSnapshotTests
                 ]
             }]
         };
+        var scene = script.Scenes[0];
+        if (includeOmitted)
+            scene.Panels.Add(new() { Id = Guid.NewGuid(), Order = 3, ImagePrompt = "An omitted panel" });
         project.ComicScriptJson = JsonSerializer.Serialize(script, Json);
         db.Attach(project);
-        var scene = script.Scenes[0];
         var saved = await new ComicStoryboardService(db).SaveAsync(project, new(1, 0, 1, BoardTemplate.Dynamic2,
             [new(scene.Id, scene.Panels[0].Id, 1, "Room overhead", null),
-                new(scene.Id, scene.Panels[1].Id, 3, null, null)], []), default);
+                new(scene.Id, scene.Panels[1].Id, 3, null, null)], includeOmitted ? [scene.Panels[2].Id] : []), default);
         return saved.Draft!;
     }
 
@@ -929,6 +953,7 @@ public sealed partial class GenerationSnapshotTests
         public int FailuresRemaining { get; set; }
         public Func<string, byte[]>? ReplyImage { get; init; }
         public Func<string, bool>? Reject { get; init; }
+        public Func<string, CancellationToken, Task>? BeforeReply { get; init; }
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             var body = await request.Content!.ReadAsStringAsync(token);
@@ -938,6 +963,8 @@ public sealed partial class GenerationSnapshotTests
                 Requests.Add(body);
                 fail = FailuresRemaining-- > 0;
             }
+            if (BeforeReply is not null)
+                await BeforeReply(body, token);
             var rejected = Reject?.Invoke(body) == true;
             return new HttpResponseMessage(fail ? HttpStatusCode.ServiceUnavailable : rejected ? HttpStatusCode.BadRequest : HttpStatusCode.OK)
             {

@@ -34,7 +34,7 @@ public sealed class VisualBibleImpactService(
             throw new InvalidDataException("The board exceeds the supported panel limit.");
 
         var panels = board.Panels.OrderBy(panel => panel.Number).ToArray();
-        if (board.InputSnapshot is not { Version: 3, VisualBible: { Revision: > 0 } frozen } snapshot ||
+        if (board.InputSnapshot is not { Version: 3 or 4, VisualBible: { Revision: > 0 } frozen } snapshot ||
             snapshot.RunId != board.Id || snapshot.Panels.Count is < 1 or > MaxBoardPanels ||
             frozen.Entries.Count is < 1 or > VisualBible.MaxEntries)
             return new(panels.Select(panel => new VisualBiblePanelImpact(panel.Number, true, [])).ToArray());
