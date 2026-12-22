@@ -1,0 +1,289 @@
+@using System.Net
+@using System.Text.Json
+@implements IDisposable
+@inject GenerationApiClient GenerationClient
+@inject IJSRuntime JS
+
+<section class="surface" aria-label="Continuité des cases">
+    <h2>Continuité des cases</h2>
+    <p class="hint">Renseignez seulement les faits connus. Les alertes sont indicatives et ne bloquent pas l’illustration.</p>
+    @if (error is not null)
+    {
+        <p class="error" role="alert">@error</p>
+        @if (needsReload && editingWarning is not null && !string.IsNullOrWhiteSpace(exceptionNote))
+        {
+            <p class="hint">Explication non confirmée (vous pouvez copier le texte avant de recharger) : @exceptionNote</p>
+        }
+    }
+    @if (busy)
+    {
+        <p role="status">Continuité en cours de chargement ou d’enregistrement…</p>
+    }
+    @if (loaded && workspace is null)
+    {
+        <p>Enregistrez d’abord votre scénario pour renseigner la continuité.</p>
+        <button type="button" class="btn" @onclick="OpenScript">Ouvrir le scénario</button>
+    }
+    @if (workspace is { } source && states.GetValueOrDefault(selectedPanel) is { } state)
+    {
+        <p>@($"Scénario v{source.Version.ScriptRevision} · Bible visuelle v{source.Version.BibleRevision}")</p>
+        @if (source.RequiresReview && !needsReload)
+        {
+            <p role="status">Les sources ont changé. Vérifiez les faits conservés, puis enregistrez-les pour recalculer les alertes. Les anciennes exceptions ne s’appliquent plus.</p>
+        }
+        <label class="field">
+            Case du scénario
+            <select class="text" @bind="selectedPanel" disabled="@(busy || editingWarning is not null)">
+                @foreach (var panel in source.Panels)
+                {
+                    var count = CanShowWarnings ? source.Warnings.Count(warning => Concerns(warning, panel.PanelId)) : 0;
+                    <option value="@panel.PanelId">@panel.Label@(count > 0 ? $" · {count} alerte(s)" : "")</option>
+                }
+            </select>
+        </label>
+        <div class="continuity-moments" @key="selectedPanel">
+            <ContinuityMomentEditor Label="Avant la case" Moment="state.Before!" Source="source"
+                                    Changed="MarkDirtyAsync" Disabled="EditingLocked" />
+            <ContinuityMomentEditor Label="Après la case" Moment="state.After!" Source="source"
+                                    Changed="MarkDirtyAsync" Disabled="EditingLocked" />
+        </div>
+        <button type="button" class="btn primary" @onclick="SaveAsync"
+                disabled="@(EditingLocked || (!dirty && !source.RequiresReview))">Enregistrer la continuité</button>
+        @if (dirty)
+        {
+            <p class="hint">Enregistrez les faits modifiés pour recalculer les alertes. Un changement de faits annule les exceptions précédentes.</p>
+        }
+        @if (CanShowWarnings)
+        {
+            <h3>Alertes indicatives</h3>
+            var warnings = source.Warnings.Where(warning => Concerns(warning, selectedPanel)).ToArray();
+            @if (warnings.Length == 0)
+            {
+                <p>Aucune alerte détectée pour les faits enregistrés de cette case.</p>
+            }
+            else
+            {
+                <ul class="continuity-warnings">
+                    @foreach (var warning in warnings)
+                    {
+                        var location = $"{PanelLabel(warning.Key.FromPanelId)} → {PanelLabel(warning.Key.ToPanelId)}";
+                        var facts = WarningText(warning);
+                        <li @key="warning.Key" data-from-panel="@warning.Key.FromPanelId" data-to-panel="@warning.Key.ToPanelId">
+                            <strong>@location</strong>
+                            <p>@facts</p>
+                            @if (warning.Explanation is { } explanation)
+                            {
+                                <p>@($"Exception indiquée : {ExceptionLabel(explanation.Kind)}.") @explanation.Note</p>
+                            }
+                            @if (editingWarning == warning.Key)
+                            {
+                                <fieldset>
+                                    <legend>Expliquer cette transition</legend>
+                                    <label class="field">Type d’exception
+                                        <select class="text" @bind="exceptionKind">
+                                            <option value="@ContinuityExceptionKind.Crossing">Croisement volontaire</option>
+                                            <option value="@ContinuityExceptionKind.TimeJump">Ellipse temporelle</option>
+                                            <option value="@ContinuityExceptionKind.Other">Autre transition volontaire</option>
+                                        </select>
+                                    </label>
+                                    <label class="field">Explication
+                                        <textarea class="text" rows="2" maxlength="480" @bind="exceptionNote" @bind:event="oninput"></textarea>
+                                    </label>
+                                    <div class="row-actions">
+                                        <button type="button" class="btn primary" disabled="@string.IsNullOrWhiteSpace(exceptionNote)"
+                                                @onclick="() => DecideAsync(warning.Key, new(exceptionKind, exceptionNote))">Enregistrer l’exception</button>
+                                        <button type="button" class="btn quiet" @onclick="CancelExplanationAsync">Annuler</button>
+                                    </div>
+                                </fieldset>
+                            }
+                            else
+                            {
+                                <div class="row-actions">
+                                    <button type="button" class="btn quiet" disabled="@(editingWarning is not null)"
+                                            aria-label="@($"{(warning.Explanation is null ? "Expliquer" : "Modifier l’exception")} : {location}. {facts}")"
+                                            @onclick="() => ExplainAsync(warning)">@(warning.Explanation is null ? "Expliquer cette alerte" : "Modifier l’exception")</button>
+                                    @if (warning.Explanation is not null)
+                                    {
+                                        <button type="button" class="btn quiet" disabled="@(editingWarning is not null)"
+                                                aria-label="@($"Retirer l’exception : {location}. {facts}")"
+                                                @onclick="() => DecideAsync(warning.Key, null)">Retirer l’exception</button>
+                                    }
+                                </div>
+                            }
+                        </li>
+                    }
+                </ul>
+            }
+        }
+    }
+    @if (loaded || error is not null)
+    {
+        <button type="button" class="btn quiet" @onclick="ReloadAsync" disabled="@busy">Recharger la continuité</button>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public Guid ProjectId { get; set; }
+    [Parameter] public bool Active { get; set; }
+    [Parameter] public EventCallback<bool> DirtyChanged { get; set; }
+    [Parameter] public EventCallback OpenScript { get; set; }
+
+    private readonly CancellationTokenSource lifetime = new();
+    private ComicContinuityWorkspace? workspace;
+    private Dictionary<Guid, PanelContinuity> states = [];
+    private Guid selectedPanel;
+    private ContinuityWarningKey? editingWarning;
+    private ContinuityExceptionKind exceptionKind;
+    private string exceptionNote = "";
+    private string? error;
+    private bool wasActive, busy, loaded, dirty, needsReload;
+    private bool HasEdits => dirty || editingWarning is not null;
+    private bool EditingLocked => busy || needsReload || editingWarning is not null;
+    private bool CanShowWarnings => !busy && !needsReload && !dirty && workspace?.RequiresReview == false;
+
+    protected override Task OnParametersSetAsync()
+    {
+        var activating = Active && !wasActive;
+        wasActive = Active;
+        return activating ? LoadAsync(preserveEdits: HasEdits) : Task.CompletedTask;
+    }
+
+    private Task LoadAsync(bool preserveEdits) =>
+        RunAsync(token => GenerationClient.GetComicContinuityAsync(ProjectId, token), isLoad: true, preserveEdits);
+
+    private async Task ReloadAsync()
+    {
+        if (!HasEdits || await JS.InvokeAsync<bool>("confirm", "Abandonner les modifications non enregistrées de la continuité ?"))
+            await LoadAsync(preserveEdits: false);
+    }
+
+    private Task SaveAsync() => workspace is { } source && !EditingLocked && (dirty || source.RequiresReview)
+        ? RunAsync(async token => await GenerationClient.SaveComicContinuityAsync(ProjectId, source.Version, states.Values, token))
+        : Task.CompletedTask;
+
+    private Task DecideAsync(ContinuityWarningKey warning, ContinuityExplanation? explanation) =>
+        workspace is { } source && CanShowWarnings
+            ? RunAsync(async token => await GenerationClient.DecideComicContinuityAsync(ProjectId, source.Version, warning, explanation, token))
+            : Task.CompletedTask;
+
+    private async Task RunAsync(Func<CancellationToken, Task<ComicContinuityWorkspace?>> request, bool isLoad = false, bool preserveEdits = false)
+    {
+        if (busy) return;
+        busy = true;
+        error = null;
+        var token = lifetime.Token;
+        try
+        {
+            var result = await request(token);
+            token.ThrowIfCancellationRequested();
+            if (preserveEdits)
+            {
+                if (needsReload || result?.Version != workspace?.Version || result?.RequiresReview != workspace?.RequiresReview ||
+                    !SameChoices(result, workspace))
+                    RequireReload();
+                return;
+            }
+
+            var saved = result?.States.ToDictionary(item => item.PanelId) ?? [];
+            states = result?.Panels.ToDictionary(panel => panel.PanelId, panel =>
+            {
+                var existing = saved.GetValueOrDefault(panel.PanelId);
+                return new PanelContinuity
+                {
+                    PanelId = panel.PanelId, SceneId = panel.SceneId,
+                    Before = existing?.Before ?? new(), After = existing?.After ?? new()
+                };
+            }) ?? [];
+            if (!states.ContainsKey(selectedPanel))
+                selectedPanel = result?.Panels.FirstOrDefault()?.PanelId ?? Guid.Empty;
+            workspace = result;
+            loaded = true;
+            needsReload = dirty = false;
+            editingWarning = null;
+            await DirtyChanged.InvokeAsync(false);
+        }
+        catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
+        catch (GenerationApiException exception) when (exception.StatusCode == HttpStatusCode.BadRequest)
+        { error = exception.Message; }
+        catch (GenerationApiException exception) when (exception.StatusCode == HttpStatusCode.Conflict)
+        { RequireReload(); }
+        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or JsonException)
+        {
+            needsReload = true;
+            error = exception.Message;
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        { RequireReload(); }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        finally { busy = false; }
+    }
+
+    private void RequireReload()
+    {
+        needsReload = true;
+        error = "La continuité n’a pas pu être confirmée. Rechargez la version enregistrée avant de continuer.";
+    }
+
+    private static bool SameChoices(ComicContinuityWorkspace? current, ComicContinuityWorkspace? previous) =>
+        current is not null && previous is not null && current.Characters.SequenceEqual(previous.Characters);
+
+    private Task MarkDirtyAsync()
+    {
+        dirty = true;
+        return DirtyChanged.InvokeAsync(true);
+    }
+
+    private Task ExplainAsync(ContinuityWarning warning)
+    {
+        editingWarning = warning.Key;
+        exceptionKind = warning.Explanation?.Kind ?? ContinuityExceptionKind.Crossing;
+        exceptionNote = warning.Explanation?.Note ?? "";
+        return DirtyChanged.InvokeAsync(true);
+    }
+
+    private Task CancelExplanationAsync()
+    {
+        editingWarning = null;
+        return DirtyChanged.InvokeAsync(dirty);
+    }
+
+    private static bool Concerns(ContinuityWarning warning, Guid panelId) =>
+        warning.Key.FromPanelId == panelId || warning.Key.ToPanelId == panelId;
+
+    private string PanelLabel(Guid id) => workspace!.Panels.Single(panel => panel.PanelId == id).Label;
+
+    private string WarningText(ContinuityWarning warning)
+    {
+        var character = workspace!.Characters.Single(choice => choice.Id == warning.Key.CharacterId).Name;
+        return warning.Key.Kind switch
+        {
+            ContinuityWarningKind.DisappearingProp =>
+                $"{character} tient « {workspace.Props.Single(choice => choice.Id == warning.Key.PropId).Name} » après la première case, mais l’accessoire ne figure pas parmi ses accessoires tenus avant la suivante.",
+            ContinuityWarningKind.OutfitChange =>
+                $"La tenue de {character} passe de « {warning.FromOutfit} » à « {warning.ToOutfit} ».",
+            ContinuityWarningKind.DirectionReversal =>
+                $"Le déplacement de {character} passe de {SideLabel(warning.FromMovement)} à {SideLabel(warning.ToMovement)}.",
+            _ => "Type d’alerte inconnu."
+        };
+    }
+
+    private static string SideLabel(ContinuitySide? side) => side switch
+    {
+        ContinuitySide.Left => "la gauche",
+        ContinuitySide.Right => "la droite",
+        _ => "une direction non renseignée"
+    };
+
+    private static string ExceptionLabel(ContinuityExceptionKind kind) => kind switch
+    {
+        ContinuityExceptionKind.Crossing => "croisement volontaire",
+        ContinuityExceptionKind.TimeJump => "ellipse temporelle",
+        _ => "autre transition volontaire"
+    };
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
+}

@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Runtime.ExceptionServices;
+using System.Text.Json;
+using MaiImageGenerator.Api.Services;
 using MaiImageGenerator.Web.Models;
 using MaiImageGenerator.Web.Pages;
 using MaiImageGenerator.Web.Services;
@@ -13,6 +15,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
 using Radzen;
+using ContinuityApi = MaiImageGenerator.Api.Contracts;
 
 namespace MaiImageGenerator.Tests;
 
@@ -225,12 +228,67 @@ public sealed class ComicPreparationWorkshopTests
         Assert.Empty(api.Commands);
     }
 
+    [Fact]
+    public async Task PanelContinuity_SavesFactsAndExplanation_ReopensAndRejectsAnObsoleteDecision()
+    {
+        var fixture = new ComicContinuityTests.Fixture();
+        await using (var db = fixture.Open())
+        {
+            var initial = ComicContinuityService.Read(fixture.Project)!;
+            await new ComicContinuityService(db).SaveAsync(fixture.Project, new(initial.Version, fixture.Facts), default);
+        }
+        using var api = new WorkshopApi
+        {
+            Continuity = fixture,
+            Script = JsonSerializer.Deserialize<ComicScriptDraft>(fixture.Project.ComicScriptJson!, JsonSerializerOptions.Web)
+        };
+        const string movement = "Le déplacement de Eli passe de la droite à la gauche.";
+        const string warningLocation = "Scène 1, case 1 → Scène 1, case 2.";
+        const string explanation = "Eli se retourne volontairement vers le guide.";
+        await using (var workshop = await WorkshopRenderer.OpenAsync(api))
+        {
+            Assert.Equal(0, api.ContinuityReads);
+            await workshop.ClickAsync("2. Storyboard");
+            await workshop.ClickAsync("Continuité");
+            var text = await workshop.TextAsync();
+            Assert.Contains("Avant la case", text);
+            Assert.Contains("Après la case", text);
+            Assert.Contains("Brouillon du storyboard", text);
+            Assert.Contains("« Compass »", text);
+            Assert.Contains("« Coat » à « Vest »", text);
+            Assert.Contains(movement, text);
+
+            await workshop.EditAsync("Dusk", "Nightfall", tag: "input");
+            Assert.DoesNotContain(movement, await workshop.TextAsync());
+            await workshop.ClickAsync("Enregistrer la continuité");
+            await workshop.ClickAsync($"Expliquer : {warningLocation} {movement}", byAccessibleName: true);
+            await workshop.EditAsync("", explanation);
+            await workshop.ClickAsync("Enregistrer l’exception");
+            Assert.Contains(explanation, await workshop.TextAsync());
+        }
+
+        await using var reopened = await WorkshopRenderer.OpenAsync(api);
+        await reopened.ClickAsync("2. Storyboard");
+        await reopened.ClickAsync("Continuité");
+        Assert.True(await reopened.HasInputAsync("Nightfall", tag: "input"));
+        Assert.Contains(explanation, await reopened.TextAsync());
+        await reopened.ClickAsync($"Modifier l’exception : {warningLocation} {movement}", byAccessibleName: true);
+        fixture.Project.VisualBibleJson = JsonSerializer.Serialize(fixture.Bible with { Revision = 4 }, JsonSerializerOptions.Web);
+        await reopened.ClickAsync("Enregistrer l’exception");
+        Assert.Contains("La continuité n’a pas pu être confirmée.", await reopened.TextAsync());
+        Assert.DoesNotContain(movement, await reopened.TextAsync());
+        Assert.Equal(3, fixture.Store.Writes);
+        Assert.Equal(["PUT /comic-continuity", "PUT /comic-continuity/decision", "PUT /comic-continuity/decision"], api.Commands);
+    }
+
     private sealed class WorkshopApi : HttpMessageHandler
     {
         public readonly Guid ProjectId = Guid.NewGuid(), OtherProjectId = Guid.NewGuid(), StageId = Guid.NewGuid();
         public readonly Guid BoardId = Guid.NewGuid();
         public readonly List<string> Commands = [];
         public ComicScriptDraft? Script;
+        public ComicContinuityTests.Fixture? Continuity;
+        public int ContinuityReads;
         public VisualBible Bible = new(1, 0, []);
         public VisualBibleImpact? Impact;
         public HttpStatusCode ImpactStatus = HttpStatusCode.OK;
@@ -284,6 +342,8 @@ public sealed class ComicPreparationWorkshopTests
                         : new(ImpactStatus);
                 case ("GET", "/comic-script"):
                     return Script is null || isOtherProject ? new(HttpStatusCode.NoContent) : Json(Script);
+                case (_, "/comic-continuity" or "/comic-continuity/decision"):
+                    return await ContinuityAsync(request, suffix, token);
                 case ("GET", "/visual-bible"):
                     return Json(Bible);
                 case ("PUT", "/visual-bible"):
@@ -330,6 +390,35 @@ public sealed class ComicPreparationWorkshopTests
             }
         }
 
+        private async Task<HttpResponseMessage> ContinuityAsync(HttpRequestMessage request, string suffix, CancellationToken token)
+        {
+            var fixture = Assert.IsType<ComicContinuityTests.Fixture>(Continuity);
+            if (request.Method == HttpMethod.Get)
+            {
+                ContinuityReads++;
+                return Json(ComicContinuityService.Read(fixture.Reopen()));
+            }
+
+            Assert.Equal(HttpMethod.Put, request.Method);
+            await using var db = fixture.Open();
+            var service = new ComicContinuityService(db);
+            try
+            {
+                if (suffix.EndsWith("/decision", StringComparison.Ordinal))
+                {
+                    var decision = await request.Content!.ReadFromJsonAsync<ContinuityApi.DecideComicContinuityRequest>(token);
+                    return Json(await service.DecideAsync(fixture.Project, Assert.IsType<ContinuityApi.DecideComicContinuityRequest>(decision), token));
+                }
+
+                var save = await request.Content!.ReadFromJsonAsync<ContinuityApi.SaveComicContinuityRequest>(token);
+                return Json(await service.SaveAsync(fixture.Project, Assert.IsType<ContinuityApi.SaveComicContinuityRequest>(save), token));
+            }
+            catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException)
+            {
+                return new(HttpStatusCode.Conflict);
+            }
+        }
+
         public void SetSavedPreparationRevision(int revision) => stageRevision = revision;
         private static HttpResponseMessage Json<T>(T value, HttpStatusCode status = HttpStatusCode.OK) =>
             new(status) { Content = JsonContent.Create(value) };
@@ -365,19 +454,21 @@ public sealed class ComicPreparationWorkshopTests
             ParameterView.FromDictionary(new Dictionary<string, object?>
             { [nameof(Home.ProjectId)] = projectId, [nameof(Home.BoardId)] = boardId })));
 
-        public Task ClickAsync(string label, bool allowDisabled = false) => Dispatcher.InvokeAsync(() =>
+        public Task ClickAsync(string label, bool allowDisabled = false, bool byAccessibleName = false) => Dispatcher.InvokeAsync(() =>
         {
-            var attributes = Assert.Single(Controls("button", label));
+            var attributes = Assert.Single(byAccessibleName
+                ? Controls("button").Where(fields => fields.Any(field => field.AttributeName == "aria-label" && Equals(field.AttributeValue, label)))
+                : Controls("button", label));
             if (!allowDisabled) Assert.DoesNotContain(attributes, field => field.AttributeName == "disabled");
             return DispatchEventAsync(attributes.Single(field => field.AttributeName == "onclick").AttributeEventHandlerId,
                 null, new MouseEventArgs());
         });
 
-        public Task EditAsync(string currentValue, string newValue) => Dispatcher.InvokeAsync(() =>
-            DispatchEventAsync(Assert.Single(Input(currentValue)).Single(field => field.AttributeName == "oninput").AttributeEventHandlerId,
+        public Task EditAsync(string currentValue, string newValue, string tag = "textarea") => Dispatcher.InvokeAsync(() =>
+            DispatchEventAsync(Assert.Single(Input(currentValue, tag)).Single(field => field.AttributeName == "oninput").AttributeEventHandlerId,
                 null, new ChangeEventArgs { Value = newValue }));
 
-        public Task<bool> HasInputAsync(string value) => Dispatcher.InvokeAsync(() => Input(value).Any());
+        public Task<bool> HasInputAsync(string value, string tag = "textarea") => Dispatcher.InvokeAsync(() => Input(value, tag).Any());
         public Task<bool> HasButtonAsync(string label) => Dispatcher.InvokeAsync(() => Controls("button", label).Any());
         public Task<string> TextAsync() => Dispatcher.InvokeAsync(Text);
         public async Task WaitForTextAsync(string expected)
@@ -388,8 +479,9 @@ public sealed class ComicPreparationWorkshopTests
         }
 
         private string Text() => string.Join(" ", Frames(root).Select(FrameText));
-        private IEnumerable<RenderTreeFrame[]> Input(string value) => Controls("textarea")
-            .Where(attributes => attributes.Any(field => field.AttributeName == "value" && Equals(field.AttributeValue, value)));
+        private IEnumerable<RenderTreeFrame[]> Input(string value, string tag) => Controls(tag)
+            .Where(attributes => attributes.Any(field => field.AttributeName == "value" && Equals(field.AttributeValue, value) &&
+                attributes.Any(item => item.AttributeName == "oninput")));
 
         private IEnumerable<RenderTreeFrame[]> Controls(string tag, string? label = null)
         {

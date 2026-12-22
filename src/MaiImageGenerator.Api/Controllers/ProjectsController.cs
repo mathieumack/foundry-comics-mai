@@ -225,6 +225,68 @@ public sealed class ProjectsController(
         }
     }
 
+    [HttpGet("{projectId:guid}/comic-continuity")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<ComicContinuityWorkspace>> GetComicContinuity(Guid projectId, CancellationToken cancellationToken)
+    {
+        var result = await GetProjectAsync(projectId, cancellationToken);
+        if (result.Result is not null)
+            return result.Result;
+        if (result.Project!.Type != ProjectType.Comic)
+            return NotFound();
+        try
+        {
+            return ComicContinuityService.Read(result.Project) is { } workspace ? Ok(workspace) : NoContent();
+        }
+        catch (InvalidDataException exception)
+        {
+            return Conflict(new ProblemDetails { Detail = exception.Message });
+        }
+    }
+
+    [HttpPut("{projectId:guid}/comic-continuity")]
+    [RequestSizeLimit(ComicContinuity.MaxDocumentBytes)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public Task<ActionResult<ComicContinuityWorkspace>> SaveComicContinuity(Guid projectId, SaveComicContinuityRequest request,
+        [FromServices] ComicContinuityService continuity, CancellationToken cancellationToken) =>
+        WriteComicContinuityAsync(projectId, project => continuity.SaveAsync(project, request, cancellationToken), cancellationToken);
+
+    [HttpPut("{projectId:guid}/comic-continuity/decision")]
+    [RequestSizeLimit(8 * 1024)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public Task<ActionResult<ComicContinuityWorkspace>> DecideComicContinuity(Guid projectId, DecideComicContinuityRequest request,
+        [FromServices] ComicContinuityService continuity, CancellationToken cancellationToken) =>
+        WriteComicContinuityAsync(projectId, project => continuity.DecideAsync(project, request, cancellationToken), cancellationToken);
+
+    private async Task<ActionResult<ComicContinuityWorkspace>> WriteComicContinuityAsync(Guid projectId,
+        Func<ProjectDocument, Task<ComicContinuityWorkspace>> write, CancellationToken cancellationToken)
+    {
+        var result = await GetProjectAsync(projectId, cancellationToken);
+        if (result.Result is not null)
+            return result.Result;
+        if (result.Project!.Type != ProjectType.Comic)
+            return NotFound();
+        try
+        {
+            return Ok(await write(result.Project));
+        }
+        catch (ArgumentException exception)
+        {
+            return BadRequest(new ProblemDetails { Title = "Invalid panel continuity", Detail = exception.Message });
+        }
+        catch (InvalidDataException exception)
+        {
+            return Conflict(new ProblemDetails { Detail = exception.Message });
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict(new ProblemDetails
+            {
+                Detail = "Continuity, the script or the visual bible changed, or a board submission is in progress. Reload before saving."
+            });
+        }
+    }
+
     [HttpPut("{projectId:guid}/comic-storyboard")]
     [RequestSizeLimit(64 * 1024)]
     [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]

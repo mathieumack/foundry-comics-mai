@@ -1,0 +1,18 @@
+.continuity-moments {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+    gap: .75rem;
+    margin-block: .75rem;
+}
+
+.continuity-moments ::deep fieldset,
+.continuity-warnings fieldset {
+    min-width: 0;
+    margin-block: .5rem;
+    padding: .75rem;
+}
+
+.continuity-warnings li {
+    margin-block: .75rem;
+    overflow-wrap: anywhere;
+}
