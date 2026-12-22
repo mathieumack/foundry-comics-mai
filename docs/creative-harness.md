@@ -38,7 +38,7 @@ This separation is intentionally smaller than a new workflow framework. Agent Fr
 
 `GenerationDocument.Executions` is an additive owned Cosmos JSON collection. Historical documents load with an empty collection; new accepted work gets a record, and older queued work acquires one when executed. Existing document schemas 4/5 and queue schemas 2/3/4 retain their meanings. `CreativeExecution.Version=1` versions the new control contract independently.
 
-Each record contains its operation (`board`, `panel`, `compose`), context-builder version, current state, fixed ceilings, cumulative reserved invocations/started attempts, creation/update timestamps, and a sanitized stop reason. Historical legacy execution is labeled `legacy-live/1`, not attributed a frozen context it never had. Snapshot-backed execution uses `board-context/1`. Unsupported policy versions, invalid counters, and unsupported context versions fail closed.
+Each record contains its operation (`board`, `panel`, `compose`), context-builder version, current state, fixed ceilings, cumulative reserved invocations/started attempts, creation/update timestamps, and a sanitized stop reason. Historical legacy execution is labeled `legacy-live/1`, not attributed a frozen context it never had. Snapshot-backed execution uses `board-context/1` or `board-context/2` for explicit visual-bible selections. Unsupported policy versions, invalid counters, and unsupported context versions fail closed.
 
 | From | To | Authority and meaning |
 | --- | --- | --- |
@@ -87,7 +87,7 @@ Cancellation propagates from worker shutdown, lock-renewal loss, or the executio
 
 Snapshot-backed board context permits at most 16,000 story-context characters, 4,000 prompt/effective-prompt characters, 16 selected characters with identities up to 2,000 characters each, and 16 distinct selected reference images per panel. The existing upload rules still apply. The API rejects oversized new requests; the worker independently validates retained inputs and rewrite results. Duplicate panel/character identities, unknown character membership and unsupported snapshot shapes are errors, not opportunities for the agent to invent replacements. Reference ownership/content hashes are checked separately before use.
 
-The context builder preserves existing prompt/reference order and does not add new creative instructions. `board-context/1` versions context validation/selection, while `board-prompts/1` and `board-layouts/1` still identify the existing prompt/composition implementations.
+`board-context/1` preserves existing prompt/reference order and does not add creative instructions. `board-context/2` and `board-prompts/2` add only the selected, frozen visual-bible entries for the current panel and their reference tile positions. This applies to initial images and later panel attempts; it does not read the current bible or change the selected artwork. Layout versions remain independent.
 
 A future character bible should explicitly store visual identity, locked appearance attributes, allowed variations, style constraints and reference-version IDs. It must not be simulated by relabeling today's `Name` field. Changing those accepted facts should create a new bible/context version and mark specific dependent artifacts stale, not rewrite previous snapshots.
 

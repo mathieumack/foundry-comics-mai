@@ -159,7 +159,7 @@ public sealed partial class GenerationService(
             {
                 if (snapshot.RunId != document.Id ||
                     (request.SchemaVersion == 3 && request.RunId != snapshot.RunId) ||
-                    snapshot.PromptTemplateVersion != BoardInputVersions.PromptTemplate ||
+                    !BoardInputVersions.HasSupportedPrompt(snapshot) ||
                     snapshot.Settings.Provider != "Microsoft Foundry" ||
                     string.IsNullOrWhiteSpace(snapshot.Settings.PromptDeployment) ||
                     string.IsNullOrWhiteSpace(snapshot.Settings.ImageDeployment) ||
@@ -175,7 +175,7 @@ public sealed partial class GenerationService(
                 composer = new ImageComposer(Options.Create(snapshot.Settings.ToOptions(string.Empty)));
                 retainedReferences = await guard.StageAsync(
                     "references", "prepare-references", attempt.Id,
-                    token => LoadSnapshotReferencesAsync(document, snapshot, token), cancellationToken);
+                    token => LoadSnapshotReferencesAsync(document, snapshot.GetReferences(), token), cancellationToken);
             }
             else if (document.SchemaVersion >= 4 || request.SchemaVersion == 3)
             {
@@ -239,18 +239,16 @@ public sealed partial class GenerationService(
                         panel.EffectivePrompt = taskContext?.Prompt ?? panel.Prompt;
                     }
                     if (snapshot is not null)
-                        _ = BoardContextBuilder.Build(snapshot, panel.Number, panel.EffectivePrompt);
+                        taskContext = BoardContextBuilder.Build(snapshot, panel.Number, panel.EffectivePrompt);
                     var (selectedCharacters, referenceSheet) = await PrepareReferencesAsync(
                         request.OwnerId,
-                        snapshot,
+                        taskContext,
                         retainedReferences,
                         composer,
                         project,
                         panel,
                         cancellationToken);
-                    var prompt = selectedCharacters.Length == 0
-                        ? panel.EffectivePrompt
-                        : $"Use the reference sheet only as identity guidance for {string.Join(", ", selectedCharacters)}. Preserve their identity and create this new scene: {panel.EffectivePrompt}";
+                    var prompt = BuildImagePrompt(taskContext, selectedCharacters, panel.EffectivePrompt);
                     var slot = layout.Slots[panelIndex];
                     workItems.Add(new PanelWorkItem(
                         panelIndex,
@@ -501,11 +499,11 @@ public sealed partial class GenerationService(
 
     private async Task<IReadOnlyDictionary<string, byte[]>> LoadSnapshotReferencesAsync(
         GenerationDocument document,
-        GenerationInputSnapshot snapshot,
+        IEnumerable<GenerationInputReference> inputs,
         CancellationToken cancellationToken)
     {
         var references = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-        foreach (var reference in snapshot.Characters.SelectMany(character => character.References))
+        foreach (var reference in inputs)
         {
             var expectedPath = ArtifactPathBuilder.GetGenerationBlobName(
                 document.OwnerId, Guid.Parse(document.Id), $"input-{reference.Id}-{reference.ContentSha256}");
@@ -531,25 +529,24 @@ public sealed partial class GenerationService(
 
     private async Task<(string[] Characters, byte[]? ReferenceSheet)> PrepareReferencesAsync(
         string ownerId,
-        GenerationInputSnapshot? snapshot,
+        BoardPanelContext? context,
         IReadOnlyDictionary<string, byte[]> retainedReferences,
         ImageComposer composer,
         ProjectDocument project,
         GenerationPanel panel,
         CancellationToken cancellationToken)
     {
-        if (snapshot is not null)
+        if (context is not null)
         {
-            var characters = BoardContextBuilder.Build(snapshot, panel.Number).Characters;
-            var streams = characters.SelectMany(character => character.References)
-                .DistinctBy(reference => reference.Id)
+            var streams = context.GetReferences()
                 .Select(reference => (Stream)new MemoryStream(retainedReferences[reference.BlobName], writable: false))
                 .ToArray();
             try
             {
-                return (characters.Select(character => character.Name).ToArray(),
+                return (context.Characters.Select(character => character.Name).ToArray(),
                     streams.Length == 0 ? null : await composer.BuildReferenceSheetAsync(streams, cancellationToken));
             }
+
             finally
             {
                 foreach (var stream in streams)
@@ -596,6 +593,11 @@ public sealed partial class GenerationService(
             }
         }
     }
+
+    private static string BuildImagePrompt(BoardPanelContext? context, string[] characters, string prompt) =>
+        context is { VisualEntries.Count: > 0 } ? context.BuildVisualPrompt() :
+        characters.Length == 0 ? prompt :
+        $"Use the reference sheet only as identity guidance for {string.Join(", ", characters)}. Preserve their identity and create this new scene: {prompt}";
 
     private async Task NotifyStartedAsync(
         BoardGenerationRequestMessage request,

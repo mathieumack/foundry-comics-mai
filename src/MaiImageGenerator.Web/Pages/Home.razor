@@ -60,7 +60,7 @@
                 <div class="segments studio-tabs" role="group" aria-label="Étapes de la planche">
                     @if (project is not null)
                     {
-                        <button class="segment" aria-pressed="@(activeTab is StudioTab.Story or StudioTab.Characters ? "true" : "false")" @onclick="() => activeTab = StudioTab.Story">1. Histoire</button>
+                        <button class="segment" aria-pressed="@(activeTab is StudioTab.Story or StudioTab.Characters or StudioTab.VisualBible ? "true" : "false")" @onclick="() => activeTab = StudioTab.Story">1. Histoire</button>
                         <button class="segment" aria-pressed="@(activeTab is StudioTab.StoryboardDraft or StudioTab.Scenes ? "true" : "false")" @onclick="() => activeTab = StudioTab.StoryboardDraft">2. Storyboard</button>
                         <button class="segment" aria-pressed="@(activeTab == StudioTab.Preview ? "true" : "false")" @onclick="() => activeTab = StudioTab.Preview">3. Résultat</button>
                     }
@@ -73,11 +73,16 @@
                 </div>
                 @if (project is not null)
                 {
-                    @if (activeTab is StudioTab.Story or StudioTab.Characters)
+                    @if (activeTab is StudioTab.Story or StudioTab.Characters or StudioTab.VisualBible)
                     {
                         <div class="row-actions" role="group" aria-label="Édition de l’histoire">
                             <button class="btn quiet" aria-pressed="@(activeTab == StudioTab.Story ? "true" : "false")" @onclick="() => activeTab = StudioTab.Story">Scénario</button>
                             <button class="btn quiet" aria-pressed="@(activeTab == StudioTab.Characters ? "true" : "false")" @onclick="() => activeTab = StudioTab.Characters">Personnages</button>
+                            <button class="btn quiet" aria-pressed="@(activeTab == StudioTab.VisualBible ? "true" : "false")" @onclick="() => activeTab = StudioTab.VisualBible">Bible visuelle</button>
+                        </div>
+                        <div hidden="@(activeTab != StudioTab.VisualBible)">
+                            <VisualBibleEditor @key="project.ProjectId" ProjectId="project.ProjectId" Characters="characters"
+                                               Active="@(activeTab == StudioTab.VisualBible)" DirtyChanged="dirty => isVisualBibleDirty = dirty" />
                         </div>
                     }
                     <div hidden="@(activeTab != StudioTab.Story)">
@@ -96,6 +101,7 @@
                     <div hidden="@(activeTab != StudioTab.StoryboardDraft)">
                         <ComicStoryboardEditor @key="project.ProjectId" ProjectId="project.ProjectId" Active="@(activeTab == StudioTab.StoryboardDraft)"
                                                Characters="characters" ScriptDirty="isScriptDirty" DirtyChanged="dirty => isStoryboardDirty = dirty"
+                                               VisualBibleDirty="isVisualBibleDirty"
                                                BoardSubmitted="AddGuidedBoard"
                                                OpenScript="() => activeTab = StudioTab.Story" />
                     </div>
@@ -108,7 +114,23 @@
                         <p>@StatusLabel(result.Status) · @result.CompletedPanelCount illustrées · @ResultFailedPanelCount en échec · @result.PanelCount au total</p>
                         @if (AcceptedStoryboard is { } approved)
                         {
-                            <p>Planche guidée · storyboard v@approved.StoryboardRevision · scénario v@approved.ScriptRevision</p>
+                            <p>@($"Planche guidée · storyboard v{approved.StoryboardRevision} · scénario v{approved.ScriptRevision}")</p>
+                        }
+                        @if (result.Run?.VisualBible is { } bible)
+                        {
+                            <details>
+                                <summary>@($"Bible visuelle v{bible.Revision} · repères retenus")</summary>
+                                @foreach (var panel in bible.Panels)
+                                {
+                                    <p><strong>Case @panel.Number</strong></p>
+                                    <ul>
+                                        @foreach (var entry in bible.Entries.Where(entry => panel.EntryIds.Contains(entry.Id)))
+                                        {
+                                            <li>@entry.Name · @($"v{entry.Version}") : @entry.Guidance @entry.Outfit @entry.Expression (@entry.ReferenceIds.Count réf.)</li>
+                                        }
+                                    </ul>
+                                }
+                            </details>
                         }
                         @if (result.Budget is { } budget)
                         {

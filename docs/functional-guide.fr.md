@@ -88,6 +88,14 @@ Choisissez **Approuver cette révision** pour approuver le scénario sauvegardé
 
 Une approbation autorise un seul envoi. Si la demande est obsolète ou déjà utilisée, rechargez le storyboard. Si une copie ou une mise en file a échoué ou que la réponse s’est perdue, vérifiez les planches du projet avant d’approuver explicitement un autre envoi. Ouvrez la planche enregistrée pour suivre les images et voir les révisions d’origine ; les modifications ultérieures ne changent ni sa mise en page ni ses entrées acceptées.
 
+### Enregistrer et utiliser une bible visuelle
+
+Ouvrez **Histoire → Bible visuelle**. Ajoutez les personnages du projet avec leur apparence de référence, leurs signes distinctifs, leur tenue et leurs expressions. Ajoutez des lieux, accessoires, palettes ou styles nommés, avec leurs propres contraintes visuelles. Vous pouvez lier jusqu’à quatre images déjà associées aux personnages de ce projet par entrée ; le téléversement se fait dans **Personnages**. Une bible contient jusqu’à 32 entrées. L’enregistrement et la réouverture n’appellent aucun modèle. Chaque entrée garde son identifiant et change de version si ses notes ou ses liens d’images changent. En cas de conflit, rechargez la bible enregistrée avant d’appliquer de nouveau vos modifications.
+
+Après l’approbation du storyboard, cliquez sur **Choisir des repères de la bible**. Dépliez chaque case concernée, cochez jusqu’à quatre entrées, puis choisissez **Illustrer avec les repères sélectionnés**. Les entrées de personnages ne sont proposées que dans les cases où le personnage apparaît dans le scénario enregistré. Chaque case peut utiliser au plus 16 images distinctes, références de personnages existantes comprises. La planche acceptée affiche les versions d’entrées retenues et réutilise leurs textes et octets d’image exacts pour les tentatives ultérieures, y compris les révisions de consigne. Les entrées non cochées n’ajoutent aucun repère ; ne rien cocher ou illustrer en mode libre conserve le comportement existant.
+
+Si la bible a changé, rechargez le storyboard et actualisez les repères avant de vérifier et refaire la sélection. Une image manquante, dissociée ou remplacée doit être corrigée avant la mise en file ; revenez à la bible pour retirer ou mettre à jour son lien. Modifier la bible ne régénère aucune illustration et ne change pas la version de case sélectionnée. Les repères ne garantissent pas la cohérence du modèle.
+
 ### Mises en page et limites
 
 | Mise en page | Cases | Disposition |

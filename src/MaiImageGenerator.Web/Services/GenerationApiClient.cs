@@ -61,6 +61,26 @@ public sealed class GenerationApiClient(HttpClient httpClient)
             : await ReadComicStoryboardAsync(response, cancellationToken);
     }
 
+    public async Task<VisualBible> GetVisualBibleAsync(Guid projectId, CancellationToken token)
+    {
+        using var response = await httpClient.GetAsync($"api/projects/{projectId:D}/visual-bible", token);
+        return await ReadVisualBibleAsync(response, token);
+    }
+
+    public async Task<VisualBible> SaveVisualBibleAsync(Guid projectId, SaveVisualBibleRequest request, CancellationToken token)
+    {
+        using var response = await httpClient.PutAsJsonAsync($"api/projects/{projectId:D}/visual-bible", request, token);
+        return await ReadVisualBibleAsync(response, token);
+    }
+
+    private static async Task<VisualBible> ReadVisualBibleAsync(HttpResponseMessage response, CancellationToken token)
+    {
+        await EnsureSuccessAsync(response, token);
+        var bible = await response.Content.ReadFromJsonAsync<VisualBible>(token);
+        return bible is { SchemaVersion: 1, Revision: >= 0, Entries: not null } ? bible :
+            throw new GenerationApiException("Le serveur n’a pas renvoyé une bible visuelle valide.");
+    }
+
     public async Task<ComicStoryboardWorkspace> SaveComicStoryboardAsync(
         Guid projectId, ComicStoryboardWorkspace workspace, ComicStoryboardDraft draft, CancellationToken cancellationToken)
     {

@@ -13,7 +13,7 @@ namespace MaiImageGenerator.Api.Services;
 
 public sealed partial class GenerationService(
     MaiImageGeneratorDbContext dbContext,
-    ReferenceService referenceService,
+    IReferenceLookup referenceService,
     BlobServiceClient blobServiceClient,
     ServiceBusSender jobsQueue,
     ScaffoldTraceStore scaffoldTraceStore,
@@ -28,7 +28,7 @@ public sealed partial class GenerationService(
         ProjectDocument project,
         CreateBoardRequest request,
         CancellationToken cancellationToken) =>
-        CreateBoardAsync(ownerId, project, request, null, cancellationToken);
+        CreateBoardAsync(ownerId, project, request, null, null, cancellationToken);
 
     public Task<GenerationResponse> CreateGuidedBoardAsync(
         string ownerId,
@@ -39,8 +39,9 @@ public sealed partial class GenerationService(
         if (project.OwnerId != ownerId || BoardSubmissionLease.IsActive(project, DateTimeOffset.UtcNow))
             throw new DbUpdateConcurrencyException();
         var (draft, panels) = ComicStoryboardService.ResolveSubmission(project, request);
+        var bible = VisualBibleService.Resolve(ownerId, project, request.VisualBible, draft.Approval!, panels);
         return CreateBoardAsync(ownerId, project, new CreateBoardRequest(
-            project.Title, null, false, draft.Template, panels), draft, cancellationToken);
+            project.Title, null, false, draft.Template, panels), draft, bible, cancellationToken);
     }
 
     private async Task<GenerationResponse> CreateBoardAsync(
@@ -48,6 +49,7 @@ public sealed partial class GenerationService(
         ProjectDocument project,
         CreateBoardRequest request,
         ComicStoryboardDraft? approvedDraft,
+        ResolvedVisualBible? bible,
         CancellationToken cancellationToken)
     {
         var validationErrors = GenerationRequestValidator.Validate(
@@ -97,7 +99,7 @@ public sealed partial class GenerationService(
             }).ToList()
         };
 
-        await SubmitAsync(document, project, cancellationToken, approvedDraft);
+        await SubmitAsync(document, project, cancellationToken, approvedDraft, bible);
         return ToResponse(document, project);
     }
 
@@ -248,7 +250,7 @@ public sealed partial class GenerationService(
         var document = await dbContext.Generations
             .WithPartitionKey(ownerId)
             .SingleOrDefaultAsync(item => item.Id == id && item.OwnerId == ownerId, cancellationToken);
-        var reference = document?.InputSnapshot?.Characters.SelectMany(character => character.References)
+        var reference = document?.InputSnapshot?.GetReferences()
             .FirstOrDefault(item => item.Id == referenceId);
         return reference is null ? null :
             (await snapshotStore.OpenReferenceAsync(ownerId, generationId, reference, cancellationToken), reference.ContentType);
@@ -274,7 +276,8 @@ public sealed partial class GenerationService(
         GenerationDocument document,
         ProjectDocument project,
         CancellationToken cancellationToken,
-        ComicStoryboardDraft? approvedDraft = null)
+        ComicStoryboardDraft? approvedDraft = null,
+        ResolvedVisualBible? bible = null)
     {
         if (project.OwnerId != document.OwnerId)
         {
@@ -283,7 +286,7 @@ public sealed partial class GenerationService(
         using var operationScope = logger.BeginScope("OperationId:{OperationId} GenerationId:{GenerationId} ProjectId:{ProjectId}",
             OperationTelemetry.Id(document.Id), OperationTelemetry.Id(document.Id), OperationTelemetry.Id(project.Id));
         var submissionId = BoardSubmissionLease.Acquire(project, DateTimeOffset.UtcNow);
-        // The project ETag fences both the revision read and consumption of this approval.
+        // The project ETag fences the script, storyboard and bible reads and consumption of the approval.
         if (approvedDraft is not null)
             ComicStoryboardService.ConsumeApproval(project, approvedDraft);
         await OperationTelemetry.TrackAsync(logger, "SubmitBoard", "AcquireSubmissionLease", "Database",
@@ -299,13 +302,15 @@ public sealed partial class GenerationService(
             var selectedIds = document.Panels.SelectMany(panel => panel.CharacterIds).ToHashSet(StringComparer.Ordinal);
             var references = new Dictionary<string, ReferenceDocument>(StringComparer.Ordinal);
             foreach (var referenceId in project.Characters.Where(character => selectedIds.Contains(character.Id))
-                         .SelectMany(character => character.References).Select(reference => reference.Id).Distinct())
+                         .SelectMany(character => character.References).Select(reference => reference.Id)
+                         .Union(bible?.Entries.SelectMany(entry => entry.References).Select(reference => reference.Id) ?? [],
+                             StringComparer.Ordinal))
             {
                 references[referenceId] = await referenceService.GetAsync(document.OwnerId, referenceId, timeout.Token)
-                    ?? throw new ArgumentException("A selected reference was not found.");
+                    ?? throw ReferenceService.MissingVisualReference();
             }
             document.InputSnapshot = await OperationTelemetry.TrackAsync(logger, "SubmitBoard", "RetainInputs", "Storage",
-                () => snapshotStore.CaptureAsync(document, project, references, timeout.Token, approvedDraft?.Approval), cancellationToken);
+                () => snapshotStore.CaptureAsync(document, project, references, timeout.Token, approvedDraft?.Approval, bible), cancellationToken);
             CreativeExecutionControl.GetOrCreate(document, document.Id, "board", DateTimeOffset.UtcNow);
             await OperationTelemetry.TrackAsync(logger, "SubmitBoard", "PersistRetainedInputs", "Database",
                 () => dbContext.SaveChangesAsync(timeout.Token), cancellationToken);
@@ -407,10 +412,16 @@ public sealed partial class GenerationService(
             snapshot.RunId, snapshot.Version, snapshot.AcceptedAt,
             snapshot.PromptTemplateVersion, snapshot.LayoutVersion, snapshot.Settings,
             document.Attempts.ToArray(),
-            snapshot.Characters.SelectMany(character => character.References)
+            snapshot.GetReferences()
                 .DistinctBy(reference => reference.Id)
                 .Select(reference => new GenerationReferenceVersionResponse(reference.Id, reference.ContentSha256))
-                .ToArray(), snapshot.StoryboardApproval),
+                .ToArray(), snapshot.StoryboardApproval, snapshot.VisualBible is { } bible
+                ? new GenerationVisualBibleResponse(bible.Revision, snapshot.Panels.Where(panel => panel.VisualEntryIds.Count > 0)
+                    .Select(panel => new GenerationPanelVisualEntriesResponse(panel.Number, panel.VisualEntryIds.Select(Guid.Parse).ToArray())).ToArray(),
+                    bible.Entries.Select(entry => new GenerationVisualEntryResponse(Guid.Parse(entry.Id), entry.Version, entry.Kind,
+                        entry.CharacterId, entry.Name, entry.Guidance, entry.Outfit, entry.Expression,
+                        entry.References.Select(reference => reference.Id).ToArray())).ToArray())
+                : null),
         document.Revision,
         snapshot is not null,
         document.PendingCommandId,

@@ -1,5 +1,6 @@
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
+using MaiImageGenerator.Shared.Comics;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Services;
@@ -149,9 +150,8 @@ public sealed class CosmosProjectDeletionRepository(MaiImageGeneratorDbContext d
         var linkedReferenceIds = project.Characters
             .SelectMany(character => character.References)
             .Select(reference => reference.Id)
-            .Concat(generations.Where(generation => generation.InputSnapshot is not null)
-                .SelectMany(generation => generation.InputSnapshot!.Characters)
-                .SelectMany(character => character.References)
+            .Concat(VisualBibleStorage.ReferenceIds(project))
+            .Concat(generations.SelectMany(generation => generation.InputSnapshot?.GetReferences() ?? [])
                 .Select(reference => reference.Id))
             .ToHashSet(StringComparer.Ordinal);
         var otherProjects = await dbContext.Projects
@@ -162,9 +162,8 @@ public sealed class CosmosProjectDeletionRepository(MaiImageGeneratorDbContext d
                 item.DeletionRequestedAt == null)
             .ToListAsync(cancellationToken);
         linkedReferenceIds.ExceptWith(otherProjects
-            .SelectMany(item => item.Characters)
-            .SelectMany(character => character.References)
-            .Select(reference => reference.Id));
+            .SelectMany(item => item.Characters.SelectMany(character => character.References)
+                .Select(reference => reference.Id).Concat(VisualBibleStorage.ReferenceIds(item))));
 
         var references = new List<ReferenceDocument>(linkedReferenceIds.Count);
         foreach (var referenceId in linkedReferenceIds)

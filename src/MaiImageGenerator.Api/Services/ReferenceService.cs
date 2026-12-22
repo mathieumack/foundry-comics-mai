@@ -1,3 +1,4 @@
+using Azure;
 using Azure.Storage.Blobs;
 using Azure.Storage.Blobs.Models;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
@@ -8,10 +9,15 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace MaiImageGenerator.Api.Services;
 
+public interface IReferenceLookup
+{
+    Task<ReferenceDocument?> GetAsync(string ownerId, string referenceId, CancellationToken cancellationToken);
+}
+
 public sealed class ReferenceService(
     MaiImageGeneratorDbContext dbContext,
     BlobServiceClient blobServiceClient,
-    ILogger<ReferenceService>? logger = null)
+    ILogger<ReferenceService>? logger = null) : IReferenceLookup
 {
     public const long MaximumFileLength = 10 * 1024 * 1024;
 
@@ -83,6 +89,37 @@ public sealed class ReferenceService(
         dbContext.References
             .WithPartitionKey(ownerId)
             .SingleOrDefaultAsync(item => item.Id == referenceId && item.OwnerId == ownerId, cancellationToken);
+
+    internal static async Task<string> ReadVisualVersionAsync(
+        BlobServiceClient blobs, ReferenceDocument? document, string ownerId, string referenceId, CancellationToken token)
+    {
+        if (document is null || !IsEligibleVisualReference(document, ownerId, referenceId))
+            throw MissingVisualReference();
+        try
+        {
+            var properties = (await blobs.GetBlobContainerClient("references").GetBlobClient(document.BlobName)
+                .GetPropertiesAsync(cancellationToken: token)).Value;
+            if (properties.ContentLength != document.Length || properties.ETag == default)
+                throw MissingVisualReference();
+            return properties.ETag.ToString();
+        }
+        catch (RequestFailedException exception) when (IsUnavailableVersion(exception))
+        {
+            throw MissingVisualReference(exception);
+        }
+    }
+
+    internal static bool IsEligibleVisualReference(ReferenceDocument reference, string ownerId, string id) =>
+        reference.Id == id && reference.OwnerId == ownerId && reference.Length is > 0 and <= MaximumFileLength &&
+        SupportedContentTypes.TryGetValue(reference.ContentType, out var extension) &&
+        reference.BlobName == ArtifactPathBuilder.GetReferenceBlobName(ownerId, id, extension);
+
+    internal static bool IsUnavailableVersion(RequestFailedException exception) =>
+        exception.Status is 404 or 410 or 412 ||
+        exception.ErrorCode is "BlobArchived" or "BlobBeingRehydrated";
+
+    internal static ArgumentException MissingVisualReference(Exception? inner = null) =>
+        new("A selected visual reference is missing, unavailable or changed. Check the project's uploaded references.", inner);
 
     public async Task<Stream?> OpenReadAsync(
         string ownerId,

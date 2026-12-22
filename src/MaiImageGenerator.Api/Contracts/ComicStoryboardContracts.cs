@@ -16,7 +16,8 @@ public sealed record ComicStoryboardSaveRequest(
 public sealed record ApproveComicStoryboardRequest(int ScriptRevision, int StoryboardRevision, Guid? PreviousApprovalId);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed record CreateGuidedBoardRequest(int ScriptRevision, int StoryboardRevision, Guid ApprovalId);
+public sealed record CreateGuidedBoardRequest(int ScriptRevision, int StoryboardRevision, Guid ApprovalId,
+    VisualBibleSelection? VisualBible = null);
 
 public sealed record ComicStoryboardWorkspace(
     int ScriptRevision,
@@ -29,4 +30,4 @@ public sealed record ComicStoryboardWorkspace(
 
 public sealed record ComicStoryboardSourcePanel(
     Guid SceneId, Guid PanelId, int SceneOrder, int PanelOrder, string? Framing, IReadOnlyList<ComicScriptLine>? Dialogue,
-    string? VisualDescription = null);
+    string? VisualDescription = null, IReadOnlyList<string>? CharacterIds = null);

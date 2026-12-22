@@ -8,11 +8,13 @@ public static class CreativeExecutionControl
     public static CreativeExecution GetOrCreate(GenerationDocument document, string id, string operation,
         DateTimeOffset now)
     {
-        var contextVersion = document.InputSnapshot is null ? "legacy-live/1" : BoardContextBuilder.Version;
+        var contextVersion = document.InputSnapshot is { } snapshot ? BoardContextBuilder.GetVersion(snapshot) : "legacy-live/1";
         var existing = document.Executions.SingleOrDefault(item => item.Id == id);
         if (existing is not null)
         {
-            if (existing.Version != 1 || existing.ContextVersion is not (BoardContextBuilder.Version or "legacy-live/1") ||
+            if (existing.Version != 1 || (contextVersion == BoardContextBuilder.VisualBibleVersion
+                    ? existing.ContextVersion != contextVersion
+                    : existing.ContextVersion is not (BoardContextBuilder.Version or "legacy-live/1")) ||
                 existing.Operation != operation || existing.MaxAttempts is < 1 or > 5 ||
                 existing.MaxInvocations < 0 || existing.MaxInvocations > InvocationLimit(operation) ||
                 existing.ReservedInvocations < 0 || existing.ReservedInvocations > existing.MaxInvocations ||

@@ -209,9 +209,59 @@
                 }
                 @if (CurrentApproval is { } approval)
                 {
-                    <p role="status">Storyboard v@approval.StoryboardRevision · scénario v@approval.ScriptRevision approuvés.</p>
-                    <button type="button" class="btn primary" disabled="@(busy || needsReload || ScriptDirty)"
-                            @onclick="SubmitAsync">Illustrer le storyboard approuvé</button>
+                    <p role="status">@($"Storyboard v{approval.StoryboardRevision} · scénario v{approval.ScriptRevision} approuvés.")</p>
+                    <fieldset disabled="@(!CanUseApproval || visualLoading || VisualBibleDirty)">
+                        <legend>Repères visuels facultatifs</legend>
+                        <p class="hint">Sélectionnez jusqu’à quatre entrées par case. Seules les entrées cochées seront figées pour cette planche et ses nouvelles tentatives.</p>
+                        <button class="btn quiet" type="button" @onclick="LoadVisualBibleAsync">
+                            @(visualBible is null ? "Choisir des repères de la bible" : "Actualiser les repères de la bible")
+                        </button>
+                        @if (visualBible is { } bible)
+                        {
+                            @if (bible.Entries.Count == 0)
+                            {
+                                <p>Aucun repère enregistré. Ajoutez-en dans Histoire → Bible visuelle.</p>
+                            }
+                            else
+                            {
+                                <p>@($"Bible visuelle v{bible.Revision}")</p>
+                                @foreach (var placement in approval.Placements.OrderBy(panel => panel.Slot))
+                                {
+                                    var panelId = placement.PanelId;
+                                    var currentEntries = visualSelections.GetValueOrDefault(panelId);
+                                    var count = currentEntries?.Count ?? 0;
+                                    var visibleCharacters = workspace.SourcePanels.FirstOrDefault(panel => panel.PanelId == panelId)?.CharacterIds ?? [];
+                                    <details @key="panelId">
+                                        <summary>@PanelLabel(panelId) · @count repère(s)</summary>
+                                        @foreach (var entry in bible.Entries.Where(entry => entry.CharacterId is null || visibleCharacters.Contains(entry.CharacterId)))
+                                        {
+                                            var checkedEntry = currentEntries?.Contains(entry.Id) == true;
+                                            <label class="checkline">
+                                                <input type="checkbox" checked="@checkedEntry"
+                                                       disabled="@(!checkedEntry && count >= VisualBible.MaxEntriesPerPanel)"
+                                                       @onchange="args => SelectVisualEntry(panelId, entry.Id, args.Value is true)" />
+                                                <span>@VisualBible.KindLabel(entry.Kind) · @(entry.CharacterId is { } id ? SpeakerName(id) : entry.Name) · @($"v{entry.Version}") : @entry.Guidance @entry.Outfit @entry.Expression (@entry.References.Count réf.)</span>
+                                            </label>
+                                        }
+                                    </details>
+                                }
+                            }
+                        }
+                    </fieldset>
+                    @if (visualLoading)
+                    {
+                        <p role="status">Chargement des repères…</p>
+                    }
+                    @if (visualError is not null)
+                    {
+                        <p class="error" role="alert">@visualError</p>
+                    }
+                    @if (VisualBibleDirty)
+                    {
+                        <p class="hint">Enregistrez ou rechargez la bible avant de choisir de nouveaux repères.</p>
+                    }
+                    <button type="button" class="btn primary" disabled="@(!CanSubmit)"
+                            @onclick="SubmitAsync">@(HasVisualSelections ? "Illustrer avec les repères sélectionnés" : "Illustrer le storyboard approuvé")</button>
                 }
                 else
                 {
@@ -232,6 +282,7 @@
     [Parameter] public bool Active { get; set; }
     [Parameter] public IReadOnlyList<CharacterDraft> Characters { get; set; } = [];
     [Parameter] public bool ScriptDirty { get; set; }
+    [Parameter] public bool VisualBibleDirty { get; set; }
     [Parameter] public EventCallback<bool> DirtyChanged { get; set; }
     [Parameter] public EventCallback OpenScript { get; set; }
     [Parameter] public EventCallback<GenerationResponse> BoardSubmitted { get; set; }
@@ -246,6 +297,11 @@
     private string? error;
     private string? busyMessage;
     private bool wasActive, busy, loaded, needsReload, moveFocus;
+    private VisualBible? visualBible;
+    private readonly Dictionary<Guid, HashSet<Guid>> visualSelections = [];
+    private string? visualError;
+    private bool visualLoading;
+    private bool HasVisualSelections => visualSelections.Values.Any(ids => ids.Count > 0);
     private bool Dirty => proposal is not null || draft != workspace?.Draft;
     private bool IsStale => draft is not null && draft.ScriptRevision != workspace?.ScriptRevision;
     private ComicStoryboardApproval? CurrentApproval => draft?.Approval is { } approval && draft.SubmittedApprovalId != approval.ApprovalId
@@ -286,11 +342,15 @@
         ? RequestAsync(async token => await GenerationClient.ApproveComicStoryboardAsync(ProjectId, current, token), "Approbation du storyboard…")
         : Task.CompletedTask;
 
-    private Task SubmitAsync() => workspace is { } source && draft is { } current && CanUseApproval && CurrentApproval is { } approval
+    private Task SubmitAsync() => workspace is { } source && draft is { } current && CanSubmit && CurrentApproval is { } approval
         ? RequestAsync(async token =>
         {
+            var selection = visualBible is { } bible && HasVisualSelections
+                ? new VisualBibleSelection(bible.Revision, visualSelections.Where(item => item.Value.Count > 0)
+                    .Select(item => new VisualBiblePanelSelection(item.Key, item.Value.Order().ToArray())).ToArray())
+                : null;
             var board = await GenerationClient.CreateGuidedBoardAsync(ProjectId,
-                new(current.ScriptRevision, current.Revision, approval.ApprovalId), token);
+                new(current.ScriptRevision, current.Revision, approval.ApprovalId, selection), token);
             submittedBoard = board.GenerationId;
             await BoardSubmitted.InvokeAsync(board);
             return source with { Draft = current with { SubmittedApprovalId = approval.ApprovalId } };
@@ -298,6 +358,45 @@
         : Task.CompletedTask;
 
     private bool CanUseApproval => !busy && !needsReload && !Dirty && !IsStale && !ScriptDirty;
+    private bool CanSubmit => CanUseApproval && !visualLoading && !(HasVisualSelections && VisualBibleDirty);
+
+    private async Task LoadVisualBibleAsync()
+    {
+        if (visualLoading || !CanUseApproval || CurrentApproval is not { } approval || VisualBibleDirty)
+            return;
+        if (HasVisualSelections && !await JS.InvokeAsync<bool>("confirm", "Actualiser la bible et effacer la sélection actuelle ?"))
+            return;
+        visualLoading = true;
+        visualError = null;
+        var token = lifetime.Token;
+        try
+        {
+            var result = await GenerationClient.GetVisualBibleAsync(ProjectId, token);
+            token.ThrowIfCancellationRequested();
+            if (CurrentApproval?.ApprovalId == approval.ApprovalId)
+            {
+                visualBible = result;
+                visualSelections.Clear();
+            }
+        }
+        catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
+        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or JsonException)
+        { visualError = exception.Message; }
+        catch (OperationCanceledException)
+        {
+            if (!token.IsCancellationRequested)
+                visualError = "Le chargement des repères n’a pas été confirmé.";
+        }
+        finally { visualLoading = false; }
+    }
+
+    private void SelectVisualEntry(Guid panelId, Guid entryId, bool included)
+    {
+        if (!visualSelections.TryGetValue(panelId, out var ids))
+            visualSelections.Add(panelId, ids = []);
+        if (!included) ids.Remove(entryId);
+        else if (ids.Count < VisualBible.MaxEntriesPerPanel) ids.Add(entryId);
+    }
 
     private async Task RequestAsync(Func<CancellationToken, Task<ComicStoryboardWorkspace?>> request, string message)
     {
@@ -308,10 +407,17 @@
         var token = lifetime.Token;
         try
         {
+            var previousApproval = CurrentApproval?.ApprovalId;
             var result = await request(token);
             token.ThrowIfCancellationRequested();
             workspace = result;
             draft = result?.Draft;
+            if (CurrentApproval?.ApprovalId != previousApproval)
+            {
+                visualBible = null;
+                visualSelections.Clear();
+                visualError = null;
+            }
             proposal = null;
             SelectFirstIfMissing();
             loaded = true;

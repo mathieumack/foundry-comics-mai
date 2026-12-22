@@ -26,7 +26,7 @@ public sealed class ComicStoryboardService(MaiImageGeneratorDbContext dbContext)
         var panels = script.Scenes.OrderBy(scene => scene.Order)
             .SelectMany(scene => scene.Panels.OrderBy(panel => panel.Order)
                 .Select(panel => new ComicStoryboardSourcePanel(scene.Id, panel.Id, scene.Order, panel.Order, panel.Framing, panel.Dialogue,
-                    VisualDescription(panel))))
+                    VisualDescription(panel), panel.Characters.Select(character => character.CharacterId).ToArray())))
             .ToArray();
         var layouts = Enum.GetValues<BoardTemplate>().ToDictionary(template => template,
             template => ComicStoryboardLayouts.Resolve(template, panels.Length, script.Brief.ReadingDirection));

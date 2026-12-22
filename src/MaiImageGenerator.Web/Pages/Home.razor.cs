@@ -47,9 +47,9 @@ public partial class Home : IAsyncDisposable
     private StudioTab activeTab;
     private bool initialized, rewritePrompt = true, isGenerating, isSubmitting, isRefreshing, isScaffolding, isProjectLoading, isBoardLoading = true, isCharacterSaving;
     private bool refreshRequested, allowNavigation, viewerOpening;
-    private bool isScriptDirty, isStoryboardDirty;
+    private bool isScriptDirty, isStoryboardDirty, isVisualBibleDirty;
     private bool EditingLocked => isGenerating || isSubmitting || isScaffolding || isCharacterSaving || isBoardLoading || isPanelCommandSubmitting;
-    private bool HasUnsavedChanges => !allowNavigation && initialized && (isScriptDirty || isStoryboardDirty || isScaffolding || isCharacterSaving || !string.IsNullOrWhiteSpace(newCharacterName) || revisedPanelPrompts.Values.Any(value => !string.IsNullOrWhiteSpace(value)) || CaptureDraft() != baseline || CaptureCharacters() != characterBaseline);
+    private bool HasUnsavedChanges => !allowNavigation && initialized && (isScriptDirty || isStoryboardDirty || isVisualBibleDirty || isScaffolding || isCharacterSaving || !string.IsNullOrWhiteSpace(newCharacterName) || revisedPanelPrompts.Values.Any(value => !string.IsNullOrWhiteSpace(value)) || CaptureDraft() != baseline || CaptureCharacters() != characterBaseline);
     private ComicStoryboardApproval? AcceptedStoryboard => generationResult?.Run?.StoryboardApproval;
     private BoardTemplateDefinition DisplayTemplateDefinition => AcceptedStoryboard is { } approval
         ? new(approval.Rows, approval.Columns, approval.Placements.Select(panel =>
@@ -214,7 +214,7 @@ public partial class Home : IAsyncDisposable
         selectedTemplate = BoardTemplate.Standard;
         rewritePrompt = true;
         isGenerating = isSubmitting = isRefreshing = false;
-        isScriptDirty = isStoryboardDirty = false;
+        isScriptDirty = isStoryboardDirty = isVisualBibleDirty = false;
         activeTab = StudioTab.Scenes;
         characters.Clear();
         panels.Clear();
@@ -678,7 +678,7 @@ public partial class Home : IAsyncDisposable
         _ when panel.Status == PanelGenerationStatus.Failed => "Échec technique de cette image. Vous pouvez générer une nouvelle version.",
         _ => null
     };
-    private enum StudioTab { Scenes, Characters, Preview, Story, StoryboardDraft }
+    private enum StudioTab { Scenes, Characters, Preview, Story, StoryboardDraft, VisualBible }
     private sealed record PanelNotification(string BoardId, int PanelNumber);
     public async ValueTask DisposeAsync()
     {
