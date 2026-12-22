@@ -68,7 +68,8 @@ public sealed record GenerationResponse(
     bool CanEditPanels = false,
     string? PendingCommandId = null,
     IReadOnlyList<CreativeExecution>? Executions = null,
-    GenerationRunBudget? Budget = null);
+    GenerationRunBudget? Budget = null,
+    int LetteringRevision = 0);
 
 public sealed record GenerationRunResponse(
     string RunId,

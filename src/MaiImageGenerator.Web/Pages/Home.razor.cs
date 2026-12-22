@@ -406,8 +406,13 @@ public partial class Home : IAsyncDisposable
     private async Task ApplyGenerationAsync(GenerationResponse generation, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (generationResult is { } current && current.GenerationId == generation.GenerationId && current.Revision > generation.Revision) return;
+        if (generation.LetteringRevision < minimumLetteringRevision ||
+            generationResult is { } current && current.GenerationId == generation.GenerationId &&
+            (current.Revision > generation.Revision || current.LetteringRevision > generation.LetteringRevision)) return;
         workspaceError = null;
+        if (loadedBoardUri != generation.BoardUri &&
+            (generation.LetteringRevision > 0 || generationResult is { LetteringRevision: > 0 }))
+            InvalidateBoardPreview();
         generationResult = generation;
         scaffoldTraces = generation.ScaffoldTraces is { Count: > 0 } boardTraces
             ? boardTraces
@@ -426,6 +431,8 @@ public partial class Home : IAsyncDisposable
         };
         foreach (var status in generation.Panels)
         {
+            if (!IsArtworkFlagged(status))
+                artworkReviewFlags.Remove(status.Number);
             var panel = PanelForGenerationNumber(status.Number);
             panel.GenerationPanelNumber = status.Number;
             panel.Status = status.Status switch { PanelGenerationStatus.Processing => PanelUiStatus.Generating, PanelGenerationStatus.Completed => PanelUiStatus.Ready, PanelGenerationStatus.Failed => PanelUiStatus.Error, _ => PanelUiStatus.Pending };
@@ -448,13 +455,8 @@ public partial class Home : IAsyncDisposable
             }
         }
         if (generation.BoardUri is not null && (boardDataUrl is null || loadedBoardUri != generation.BoardUri))
-        {
-            var data = await DownloadArtifactAsync(generation.BoardUri, token);
-            token.ThrowIfCancellationRequested();
-            if (!ReferenceEquals(generationResult, generation)) return;
-            if (data is not null) { boardDataUrl = data; loadedBoardUri = generation.BoardUri; }
-        }
-        if (generation.Status is GenerationStatus.Failed or GenerationStatus.Canceled)
+            await LoadBoardPreviewAsync(generation, generation.BoardUri, token);
+        if (ReferenceEquals(generationResult, generation) && generation.Status is (GenerationStatus.Failed or GenerationStatus.Canceled))
             workspaceError = generation.Error ?? (generation.Status == GenerationStatus.Failed ? "La planche n'a pas pu être générée. Vous pouvez créer une nouvelle version." : "La génération a été annulée.");
     }
 
@@ -463,10 +465,13 @@ public partial class Home : IAsyncDisposable
         try { return await GenerationClient.DownloadDataUrlAsync(uri, token); }
         catch (Exception exception) when (exception is GenerationApiException or HttpRequestException)
         {
-            workspaceError = "Une image n'a pas pu être téléchargée. L'actualisation réessaiera sans modifier le diagnostic sauvegardé.";
+            workspaceError = ImageDownloadError;
             return null;
         }
-    }
+        }
+
+        private const string ImageDownloadError =
+            "Une image n'a pas pu être téléchargée. L'actualisation réessaiera sans modifier le diagnostic sauvegardé.";
 
     private Task HandlePanelStartedAsync(PanelNotification notification) =>
         TryGetNotifiedPanel(notification, out _) ? RefreshGenerationAsync() : Task.CompletedTask;
@@ -522,7 +527,7 @@ public partial class Home : IAsyncDisposable
     }
     private void OpenBoardImageViewer()
     {
-        if (boardDataUrl is not null) OpenImageViewer(boardDataUrl, "Planche de bande dessinée générée");
+        if (CurrentBoardImage is { } image) OpenImageViewer(image, "Planche de bande dessinée générée");
     }
     private void OpenPanelImageViewer(int index)
     {

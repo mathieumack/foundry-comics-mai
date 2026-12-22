@@ -369,6 +369,12 @@ public sealed partial class GenerationService(
     {
         var result = GenerationResult.From(document);
         var snapshot = document.InputSnapshot;
+        var layer = BoardLetteringService.ReadLayer(document);
+        var boardUri = document.BoardBlobName is null ||
+            layer is { Blocks.Count: > 0 } && document.SelectedRevision > document.ComposedRevision
+            ? null
+            : new Uri($"api/generations/{document.Id}/board?revision={document.ComposedRevision}" +
+                (layer is null ? string.Empty : $"&letteringRevision={layer.Revision}"), UriKind.Relative);
         var characters = snapshot is null
             ? project.Characters.Select(character => new CharacterGenerationResponse(
                 character.Id, character.Name, character.References.Select(reference =>
@@ -408,7 +414,7 @@ public sealed partial class GenerationService(
                 version.Id, version.Prompt, version.EffectivePrompt, version.Status,
                 version.ImageBlobName is null ? null : VersionImageUri(document, panel.Number, version.Id),
                 version.Issue, version.Traces.ToArray(), version.CreatedAt)).ToArray())).ToArray(),
-        document.BoardBlobName is null ? null : new Uri($"api/generations/{document.Id}/board?revision={document.ComposedRevision}", UriKind.Relative),
+        boardUri,
         document.Error,
         document.ScaffoldTraces.ToArray(),
         result.FailedPanelCount,
@@ -431,7 +437,8 @@ public sealed partial class GenerationService(
         snapshot is not null,
         document.PendingCommandId,
         document.Executions.ToArray(),
-        document.Budget);
+        document.Budget,
+        layer?.Revision ?? 0);
     }
 
     private static Uri PanelImageUri(GenerationDocument document, GenerationPanel panel) =>

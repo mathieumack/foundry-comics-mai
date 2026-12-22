@@ -10,9 +10,9 @@
         <div><a class="link-btn" href="/projects">← Mes histoires</a><h1>@(project?.Title ?? "Votre prochaine aventure")</h1><p>Votre idée, vos choix. Une planche à la fois.</p></div>
         <div class="header-actions">
             <span class="status @(isGenerating ? "working" : "")">@(isGenerating ? "Génération en cours" : HasUnsavedChanges ? "Brouillon non sauvegardé" : activeGenerationId is not null ? "Version sauvegardée" : "Nouvelle planche")</span>
-            @if (boardDataUrl is not null)
+            @if (CurrentBoardImage is { } png)
             {
-                <a class="btn" href="@boardDataUrl" download="mai-comic-board.png"><RadzenIcon Icon="download" />Télécharger le PNG</a>
+                <a class="btn" href="@png" download="mai-comic-board.png"><RadzenIcon Icon="download" />Télécharger le PNG</a>
             }
             @if (project is not null)
             {
@@ -267,6 +267,13 @@
                                 }
                                 @if (generationResult?.Panels.SingleOrDefault(p => p.Number == panel.GenerationPanelNumber) is { } savedPanel)
                                 {
+                                    @if (savedPanel.ImageUri is not null && panel.LoadedImageUri == savedPanel.ImageUri)
+                                    {
+                                        <label class="field">
+                                            <input type="checkbox" checked="@IsArtworkFlagged(savedPanel)" @onchange="change => FlagArtwork(savedPanel, change)" />
+                                            Signaler du texte suspect dans l’illustration (pour cette visite)
+                                        </label>
+                                    }
                                     <PanelVersionEditor @key="(activeGenerationId, panel.Id)" Panel="savedPanel"
                                                         CanEdit="generationResult.CanEditPanels" Disabled="PanelCommandsLocked"
                                                         RetryComposition="@(generationResult.Status == GenerationStatus.Failed)"
@@ -335,11 +342,18 @@
                 else if (activeTab == StudioTab.Preview)
                 {
                     <section class="board-images" aria-label="Planche assemblée">
-                        @if (boardDataUrl is not null)
+                        @if (CurrentBoardImage is { } preview)
                         {
                             <button type="button" class="board-image board-image-composite" @onclick="OpenBoardImageViewer" aria-label="Agrandir la planche générée">
-                                <img src="@boardDataUrl" alt="Planche de bande dessinée générée" />
+                                <img src="@preview" alt="Planche de bande dessinée générée" />
                             </button>
+                            @if (letteringWarnings.Count != 0)
+                            {
+                                <div class="surface" role="status">
+                                    <strong>Lettrage à vérifier avant de télécharger</strong>
+                                    <ul>@foreach (var warning in letteringWarnings) { <li>@LetteringWarningLabel(warning)</li> }</ul>
+                                </div>
+                            }
                         }
                         else
                         {
@@ -347,7 +361,12 @@
                                 <h2>@(isGenerating ? "Votre planche prend vie…" : "La planche assemblée n'est pas encore disponible.")</h2>
                                 <p class="hint">@(isGenerating ? progressMessage : "Retrouvez vos scènes et les images déjà créées dans le storyboard.")</p>
                                 <button class="btn" @onclick="() => activeTab = StudioTab.Scenes">Voir les scènes</button>
+                                <button class="btn quiet" @onclick="RefreshGenerationAsync" disabled="@isRefreshing">Actualiser la planche</button>
                             </div>
+                        }
+                        @if (artworkReviewFlags.Count > 0)
+                        {
+                            <p class="hint" role="status">Texte suspect signalé manuellement dans l’illustration : case(s) @string.Join(", ", artworkReviewFlags.Keys.Order()). Vérifiez les images d’origine ; aucun texte n’a été détecté ni retiré automatiquement.</p>
                         }
                     </section>
                 }
@@ -357,7 +376,8 @@
                         <BoardLetteringEditor @key="(letteringProject.ProjectId, letteringBoard.GenerationId)"
                                               ProjectId="letteringProject.ProjectId" BoardId="letteringBoard.GenerationId"
                                               IsArtworkBusy="@(isGenerating || isPanelCommandSubmitting || letteringBoard.PendingCommandId is not null)"
-                                              PanelImage="LetteringPanelImage" DirtyChanged="dirty => isLetteringDirty = dirty" />
+                                              PanelImage="LetteringPanelImage" DirtyChanged="dirty => isLetteringDirty = dirty"
+                                              RevisionObserved="ObserveLetteringRevisionAsync" />
                     </div>
                 }
             </div>

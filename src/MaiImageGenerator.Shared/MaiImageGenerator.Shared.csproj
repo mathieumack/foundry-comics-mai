@@ -12,6 +12,7 @@
     <!-- Link the SDK adapter into model-calling projects without adding AI SDK dependencies to Shared. -->
     <Compile Remove="Generation/FoundryChatTraceClient.cs" />
     <Compile Remove="Imaging/SkiaImageComposer.cs" />
+    <Compile Remove="Imaging/SkiaBoardLettering.cs" />
 </ItemGroup>
 
 <ItemGroup>

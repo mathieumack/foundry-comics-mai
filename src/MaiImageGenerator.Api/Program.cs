@@ -103,6 +103,7 @@ builder.Services.AddScoped<IReferenceLookup>(services => services.GetRequiredSer
 builder.Services.AddScoped<VisualBibleService>();
 builder.Services.AddScoped<VisualBibleImpactService>();
 builder.Services.AddScoped<BoardLetteringService>();
+builder.Services.AddScoped<BoardArtifactService>();
 builder.Services.AddScoped<ImageComposer>();
 builder.Services.AddScoped<GenerationService>();
 builder.Services.AddScoped<ProjectService>();
@@ -159,7 +160,7 @@ builder.Services.AddHttpContextAccessor()
                         policy.AllowAnyOrigin()   // Permet n'importe quel domaine d'origine
                                 .AllowAnyMethod()   // Permet toutes les méthodes HTTP (GET, POST, PUT, DELETE, etc.)
                                 .AllowAnyHeader()   // Permet tous les headers
-                                .WithExposedHeaders("Content-Disposition");
+                                .WithExposedHeaders("Content-Disposition", MaiImageGenerator.Api.Controllers.GenerationsController.LetteringWarningsHeader);
                     });
                 });
 

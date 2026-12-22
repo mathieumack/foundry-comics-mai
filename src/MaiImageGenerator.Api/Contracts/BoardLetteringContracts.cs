@@ -16,7 +16,8 @@ public sealed record BoardLetteringWorkspace(
     IReadOnlyList<BoardLetteringBlock> ImportBlocks);
 
 public sealed record BoardLetteringPanel(
-    int Number, Guid? PanelId, BoardTemplateSlot Slot, IReadOnlyList<BoardLetteringSpeaker> Speakers);
+    int Number, Guid? PanelId, BoardTemplateSlot Slot, IReadOnlyList<BoardLetteringSpeaker> Speakers,
+    ComicStoryboardTextArea? TextSafeArea = null);
 
 public sealed record BoardLetteringSpeaker(string Id, string Name);
 

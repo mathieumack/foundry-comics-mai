@@ -3,7 +3,7 @@ using SkiaSharp;
 
 namespace MaiImageGenerator.Imaging;
 
-internal sealed class SkiaImageComposer(int imageSize)
+internal sealed partial class SkiaImageComposer(int imageSize)
 {
     private const int Gutter = 24;
     private const int Margin = 24;
@@ -52,8 +52,7 @@ internal sealed class SkiaImageComposer(int imageSize)
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var width = definition.Columns * imageSize + (definition.Columns - 1) * Gutter + 2 * Margin;
-        var height = TitleHeight + definition.Rows * imageSize + (definition.Rows - 1) * Gutter + 2 * Margin;
+        var (width, height) = BoardSize(definition);
         using var board = CreateSurface(width, height);
         using var titleFace = LoadTypeface("DejaVuSans-Bold.ttf");
         using var titleFont = new SKFont(titleFace, 52);
@@ -68,18 +67,13 @@ internal sealed class SkiaImageComposer(int imageSize)
         for (var index = 0; index < panels.Count; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var slot = definition.Slots[index];
-            var x = Margin + slot.Column * (imageSize + Gutter);
-            var y = TitleHeight + Margin + slot.Row * (imageSize + Gutter);
-            var panelWidth = slot.ColumnSpan * imageSize + (slot.ColumnSpan - 1) * Gutter;
-            var panelHeight = slot.RowSpan * imageSize + (slot.RowSpan - 1) * Gutter;
-            var destination = SKRect.Create(x, y, panelWidth, panelHeight);
+            var destination = PanelBounds(definition.Slots[index]);
             if (panels[index] is { } bytes)
             {
                 using var image = Decode(bytes, cancellationToken);
-                var scale = Math.Max((double)panelWidth / image.Width, (double)panelHeight / image.Height);
-                var cropWidth = (float)(panelWidth / scale);
-                var cropHeight = (float)(panelHeight / scale);
+                var scale = Math.Max((double)destination.Width / image.Width, (double)destination.Height / image.Height);
+                var cropWidth = (float)(destination.Width / scale);
+                var cropHeight = (float)(destination.Height / scale);
                 var source = SKRect.Create(
                     (image.Width - cropWidth) / 2, (image.Height - cropHeight) / 2, cropWidth, cropHeight);
                 board.Canvas.DrawImage(image, source, destination, Sampling);
@@ -87,13 +81,22 @@ internal sealed class SkiaImageComposer(int imageSize)
             else
             {
                 board.Canvas.DrawRect(destination, fill);
-                DrawText(board.Canvas, $"Panel {index + 1} was not generated", x + Margin, y + Margin,
+                DrawText(board.Canvas, $"Panel {index + 1} was not generated", destination.Left + Margin, destination.Top + Margin,
                     placeholderFont!, placeholderPaint);
             }
         }
 
         return await EncodePngAsync(board, cancellationToken);
     }
+
+    private (int Width, int Height) BoardSize(BoardTemplateDefinition definition) =>
+        (definition.Columns * imageSize + (definition.Columns - 1) * Gutter + 2 * Margin,
+            TitleHeight + definition.Rows * imageSize + (definition.Rows - 1) * Gutter + 2 * Margin);
+
+    private SKRect PanelBounds(BoardTemplateSlot slot) => SKRect.Create(
+        Margin + slot.Column * (imageSize + Gutter), TitleHeight + Margin + slot.Row * (imageSize + Gutter),
+        slot.ColumnSpan * imageSize + (slot.ColumnSpan - 1) * Gutter,
+        slot.RowSpan * imageSize + (slot.RowSpan - 1) * Gutter);
 
     internal static SKImage Decode(ReadOnlySpan<byte> bytes, CancellationToken cancellationToken)
     {

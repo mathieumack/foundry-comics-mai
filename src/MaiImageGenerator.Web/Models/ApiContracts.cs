@@ -130,7 +130,8 @@ public sealed record GenerationResponse(
     string? PendingCommandId = null,
     IReadOnlyList<CreativeExecutionResponse>? Executions = null,
     GenerationRunBudget? Budget = null,
-    GenerationRunProvenance? Run = null);
+    GenerationRunProvenance? Run = null,
+    int LetteringRevision = 0);
 
 public sealed record GenerationRunProvenance(ComicStoryboardApproval? StoryboardApproval, AcceptedVisualBible? VisualBible = null);
 

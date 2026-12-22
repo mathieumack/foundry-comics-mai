@@ -10,6 +10,8 @@ public sealed record BoardLetteringPanel(
 public sealed record BoardLetteringSpeaker(string Id, string Name);
 public enum BoardLetteringImportStatus { Unavailable, Empty, Ready, ExceedsLimits }
 
+public sealed record BoardPreview(string DataUrl, IReadOnlyList<string> LetteringWarnings);
+
 public sealed record BoardLetteringLayer(int SchemaVersion, int Revision, IReadOnlyList<BoardLetteringBlock> Blocks)
 {
     public const int CurrentSchemaVersion = 1;

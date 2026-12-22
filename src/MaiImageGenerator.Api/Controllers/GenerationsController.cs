@@ -16,6 +16,8 @@ public sealed class GenerationsController(
     ProjectScaffolder projectScaffolder,
     ScaffoldTraceStore scaffoldTraceStore) : ControllerBase
 {
+    internal const string LetteringWarningsHeader = "X-Lettering-Warnings";
+
     [HttpPost("scaffold")]
     public async Task<ActionResult<ProjectScaffoldResponse>> CreateScaffold(
         CreateProjectScaffoldRequest request,
@@ -88,12 +90,37 @@ public sealed class GenerationsController(
         }
 
         var result = await generationService.GetAsync(ownerId, generationId, cancellationToken);
+        Response.Headers.CacheControl = "no-store";
         return result is null ? NotFound() : Ok(result);
     }
 
     [HttpGet("{generationId:guid}/board")]
-    public Task<IActionResult> DownloadBoard(Guid generationId, CancellationToken cancellationToken) =>
-        DownloadArtifact(generationId, null, cancellationToken);
+    public async Task<IActionResult> DownloadBoard(Guid generationId, [FromServices] BoardArtifactService artifacts,
+        CancellationToken cancellationToken,
+        [FromQuery] long? revision = null, [FromQuery] int? letteringRevision = null)
+    {
+        var ownerId = httpContextAccessor.GetUserId();
+        if (string.IsNullOrWhiteSpace(ownerId))
+            return Unauthorized();
+        Response.Headers.CacheControl = "no-store";
+        if (revision is null && letteringRevision is not null)
+            return BadRequest(new ProblemDetails { Title = "A composition revision is required with a lettering revision" });
+
+        try
+        {
+            var artifact = await artifacts.OpenAsync(ownerId, generationId, revision, letteringRevision, cancellationToken);
+            if (artifact is null)
+                return NotFound();
+            if (artifact.Warnings.Count > 0)
+                Response.Headers[LetteringWarningsHeader] = string.Join(",", artifact.Warnings);
+            return File(artifact.Content, "image/png");
+        }
+        catch (BoardArtifactConflictException)
+        {
+            return Conflict(new ProblemDetails { Title = "The board preview changed",
+                Detail = "Refresh the board to display the current composition and saved lettering." });
+        }
+    }
 
     [HttpPost("{generationId:guid}/panels/{panelNumber:int}/attempts")]
     public Task<ActionResult<GenerationResponse>> CreatePanelAttempt(Guid generationId, int panelNumber,

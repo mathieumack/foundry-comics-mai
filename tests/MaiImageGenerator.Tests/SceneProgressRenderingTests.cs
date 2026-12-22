@@ -290,6 +290,104 @@ public sealed class SceneProgressRenderingTests
         Assert.Equal(6 - completed, component.SavedFailedPanelCount);
     }
 
+    [Fact]
+    public async Task Result_ReusesThePreviewPngForDownload_AndHidesItAfterNewLetteringOrSelection()
+    {
+        var id = Guid.NewGuid();
+        var result = Progress(id, 1) with
+        {
+            Status = GenerationStatus.Completed,
+            BoardUri = new($"api/generations/{id}/board?revision=4&letteringRevision=2", UriKind.Relative),
+            Revision = 4,
+            LetteringRevision = 2
+        };
+        var requests = new List<string>();
+        var pendingPreview = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releasePreview = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rejectPreview = true;
+        using var client = Client(async (request, token) =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            var uri = request.RequestUri!;
+            if (uri.AbsolutePath.Contains("/panels/", StringComparison.Ordinal))
+                return ImageResponse(1);
+            if (!uri.AbsolutePath.EndsWith("/board", StringComparison.Ordinal))
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(result) };
+            requests.Add(uri.Query);
+            if (uri.Query.Contains("letteringRevision=3", StringComparison.Ordinal))
+            {
+                if (rejectPreview)
+                {
+                    pendingPreview.TrySetResult();
+                    await releasePreview.Task.WaitAsync(token);
+                    return new(HttpStatusCode.Conflict) { Content = new StringContent("The board changed.") };
+                }
+                return ImageResponse(3);
+            }
+            var preview = ImageResponse(2);
+            preview.Headers.Add("X-Lettering-Warnings", "2:text-overflow,2:outside-safe-area");
+            return preview;
+        });
+        using var services = Services(client);
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        TestHome? component = null;
+        var root = await renderer.Dispatcher.InvokeAsync(() => renderer.RenderComponentAsync<TestHome>(
+            ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                [nameof(TestHome.Prepare)] = (Action<TestHome>)(home =>
+                {
+                    component = home;
+                    home.PrepareBoard(id);
+                    home.ShowResult();
+                })
+            })));
+        await renderer.Dispatcher.InvokeAsync(() => component!.RefreshAsync());
+        var html = await renderer.Dispatcher.InvokeAsync(root.ToHtmlString);
+        Assert.Contains("src=\"data:image/png;base64,Ag==\"", html);
+        Assert.Contains("href=\"data:image/png;base64,Ag==\" download=\"mai-comic-board.png\"", html);
+        Assert.Contains("Bloc 2 : du texte ne tient pas.", html);
+        Assert.Contains("Bloc 2 : le bloc", html);
+        Assert.Single(requests);
+
+        await renderer.Dispatcher.InvokeAsync(() => component!.FlagPanel(result.Panels[0]));
+        Assert.Contains("Texte suspect signal", await renderer.Dispatcher.InvokeAsync(root.ToHtmlString));
+
+        result = result with { LetteringRevision = 3,
+            BoardUri = new($"api/generations/{id}/board?revision=4&letteringRevision=3", UriKind.Relative) };
+        var refresh = renderer.Dispatcher.InvokeAsync(() => component!.ObserveLetteringAsync(3));
+        try
+        {
+            await pendingPreview.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            html = await renderer.Dispatcher.InvokeAsync(root.ToHtmlString);
+            Assert.DoesNotContain("data:image/png;base64,Ag==", html);
+            Assert.DoesNotContain("mai-comic-board.png", html);
+        }
+        finally
+        {
+            releasePreview.TrySetResult();
+            await refresh;
+        }
+        html = await renderer.Dispatcher.InvokeAsync(root.ToHtmlString);
+        Assert.DoesNotContain("mai-comic-board.png", html);
+        Assert.Contains("Le PNG actuel", html);
+
+        rejectPreview = false;
+        await renderer.Dispatcher.InvokeAsync(() => component!.RefreshAsync());
+        html = await renderer.Dispatcher.InvokeAsync(root.ToHtmlString);
+        Assert.Contains("src=\"data:image/png;base64,Aw==\"", html);
+        Assert.Contains("href=\"data:image/png;base64,Aw==\" download=\"mai-comic-board.png\"", html);
+        Assert.DoesNotContain("Bloc 2 :", html);
+
+        result = result with { BoardUri = null, Revision = 5, Status = GenerationStatus.Processing,
+            Panels = [result.Panels[0] with { ImageUri = new($"api/generations/{id}/panels/1/versions/new/image", UriKind.Relative) },
+                .. result.Panels.Skip(1)] };
+        await renderer.Dispatcher.InvokeAsync(() => component!.RefreshAsync());
+        html = await renderer.Dispatcher.InvokeAsync(root.ToHtmlString);
+        Assert.DoesNotContain("mai-comic-board.png", html);
+        Assert.DoesNotContain("Texte suspect signal", html);
+        Assert.Equal(3, requests.Count);
+    }
+
     private static GenerationResponse Partial(Guid id) => Progress(id, 4) with
     {
         Status = GenerationStatus.Completed,
@@ -347,6 +445,18 @@ public sealed class SceneProgressRenderingTests
                 .Add(new(result.GenerationId, result.Title, result.CreatedAt, result.Status, null));
         public async Task OpenAsync(Guid id) { GenerationId = id; await base.OnParametersSetAsync(); StateHasChanged(); }
         public void SelectAsync(int index) { Method("SelectPanel").Invoke(this, [index]); StateHasChanged(); }
+        public void ShowResult() => Field("activeTab").SetValue(this, Enum.Parse(Field("activeTab").FieldType, "Preview"));
+        public Task ObserveLetteringAsync(int revision)
+        {
+            var refresh = (Task)Method("ObserveLetteringRevisionAsync").Invoke(this, [revision])!;
+            StateHasChanged();
+            return refresh;
+        }
+        public void FlagPanel(PanelGenerationResponse panel)
+        {
+            Method("FlagArtwork").Invoke(this, [panel, new ChangeEventArgs { Value = true }]);
+            StateHasChanged();
+        }
         public void BeginPolling() =>
             Field("statusRefreshTask").SetValue(this, Method("RefreshActiveGenerationPeriodicallyAsync").Invoke(this, null));
         public Task StartPanelAsync(Guid id, int number)

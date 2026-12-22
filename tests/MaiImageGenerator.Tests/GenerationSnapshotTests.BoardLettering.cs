@@ -1,4 +1,5 @@
 using System.Text.Json;
+using MaiImageGenerator.Api.Configuration;
 using MaiImageGenerator.Api.Contracts;
 using MaiImageGenerator.Api.Controllers;
 using MaiImageGenerator.Api.Services;
@@ -8,6 +9,7 @@ using MaiImageGenerator.Shared.Messages;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using SkiaSharp;
 using WebModels = MaiImageGenerator.Web.Models;
 
 namespace MaiImageGenerator.Tests;
@@ -46,10 +48,14 @@ public sealed partial class GenerationSnapshotTests
             Assert.NotNull(checkpoints.Saved.Last().LetteringSourceJson);
             Assert.Null(checkpoints.Saved.Last().LetteringLayerJson);
         };
-        var response = await CreateApi(db, blobs, queue).CreateGuidedBoardAsync(Owner, project,
+        var response = await CreateApi(db, blobs, queue, settings: new FoundryOptions { MaxParallelImages = 1 })
+            .CreateGuidedBoardAsync(Owner, project,
             new(1, draft.Revision, approved.Draft!.Approval!.ApprovalId), default);
         var board = checkpoints.Saved.Last();
-        var provider = new Provider();
+        var provider = new Provider
+        {
+            ReplyImage = body => Png(body.Contains("Blue kite", StringComparison.Ordinal) ? SKColors.Blue : SKColors.Red)
+        };
         await using (var workerDb = CreateContext(new Checkpoints()))
         {
             workerDb.Attach(board);
@@ -57,6 +63,7 @@ public sealed partial class GenerationSnapshotTests
                 Assert.Single(queue.Messages).Body.ToObjectFromJson<BoardGenerationRequestMessage>()!, board, project);
         }
         Assert.Equal(GenerationStatus.Completed, board.Status);
+        Assert.All(board.Panels, panel => Assert.Equal(PanelGenerationStatus.Completed, panel.Status));
         Assert.NotEmpty(provider.Requests);
         Assert.All(provider.Requests, request =>
         {
@@ -81,6 +88,8 @@ public sealed partial class GenerationSnapshotTests
         Assert.Equal(draft.Placements[1].PanelId, workspace.Panels[1].PanelId);
         Assert.Equal(2, workspace.Panels[1].Number);
         Assert.Equal(new BoardTemplateSlot(1, 0), workspace.Panels[1].Slot);
+        Assert.Equal(new ComicStoryboardTextArea(8, 12, 45, 28), workspace.Panels[0].TextSafeArea);
+        Assert.Null(workspace.Panels[1].TextSafeArea);
         Assert.Equal(dialogue, import.Text);
         Assert.Equal("guide", import.Anchor!.SpeakerId);
         Assert.Equal("Guide hors champ", Assert.Single(workspace.Panels[0].Speakers).Name);
@@ -115,6 +124,19 @@ public sealed partial class GenerationSnapshotTests
         Assert.Equal(1, reopened.Layer!.Revision);
         Assert.Equal(new[] { caption, edited }, reopened.Layer.Blocks);
         Assert.Equal(dialogue, Assert.Single(reopened.ImportBlocks).Text);
+        var originalArt = blobs.Content["generations/" + board.BoardBlobName].ToArray();
+        var lettering = await BoardArtifactService.RenderLetteringAsync(persisted, reopened, originalArt, default);
+        Assert.Equal(new[] { "2:outside-safe-area", "2:font-fallback", "2:unsupported-glyph" }, lettering.Warnings);
+        using (var image = SKBitmap.Decode(lettering.Png))
+        using (var unlettered = SKBitmap.Decode(originalArt))
+        {
+            // Caption is on the lower-left slot; the speech is on the full-width top slot.
+            Assert.Equal(new SKColor(255, 247, 215), image.GetPixel(52, 1240));
+            Assert.Equal(SKColors.White, image.GetPixel(310, 540));
+            Assert.NotEqual(unlettered.GetPixel(843, 760), image.GetPixel(843, 760)); // Tail approaches the saved speaker anchor.
+            Assert.True(HasLetteringInk(image, 300, 367, 1100, 413)); // The attribution line precedes dialogue.
+        }
+        Assert.Equal(originalArt, blobs.Content["generations/" + board.BoardBlobName].ToArray());
         persisted.LetteringLayerJson = null;
         Assert.Equal(unchangedBoard, JsonSerializer.Serialize(persisted, Json));
         Assert.Equal(unchangedProject, JsonSerializer.Serialize(project, Json));
