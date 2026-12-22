@@ -7,6 +7,7 @@ Langue : [English](README.md) | **Français**
 - [Créateur de scénario BD](comic-script-creator.fr.md) : scénarios typés modifiables, propositions explicites de brouillon et relecture facultative consultative, sans autorité d'approbation ou de génération d'images.
 - [Harness créatif](creative-harness.fr.md) : politique de contrôle des BD implémentée, logique de construction, catalogue des rôles créatifs, contexte borné, sémantique de reprise et de budget, matrice des capacités et feuille de route.
 - [Justification de conception du harness](harness-design-rationale.fr.md) : motivations techniques, compromis et exemple testé d'échec/reprise ; ce n'est pas une étude de production mesurée.
+- [Étude sur les BD multipages](multi-page-comic-discovery.fr.md) : proposition de contrat de page, limites de continuité et de reprise, et étapes ultérieures bornées ; la fonctionnalité n'est pas implémentée.
 - [Prérequis](requirements.fr.md) : outils locaux, autorisations Azure, disponibilité des modèles, quotas et considérations opérationnelles.
 - [Déploiement](deployment.fr.md) : provisionner, déployer, vérifier, mettre à jour, diagnostiquer et supprimer un environnement avec `azd`.
 - [Développement avec les agents](agent-development.fr.md) : spécialistes GitHub Copilot, instructions ciblées, compétences, attribution des tâches, validation sans identifiants et préparation.
