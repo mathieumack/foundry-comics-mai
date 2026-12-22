@@ -282,6 +282,85 @@ public sealed class ComicPreparationWorkshopTests
     }
 
     [Fact]
+    public async Task EditorialWorkshop_PreviewsScopeAndImpact_AndRequiresExplicitApplyAndUndo()
+    {
+        const string prefix = "/comic-script/editorial";
+        const string before = "The beacon lights up.", after = "The guide relights the beacon for the next boat.";
+        using var api = new WorkshopApi { Script = WorkshopApi.MakeScript(7) };
+        var scene = api.Script.Scenes[^1];
+        var finalPanel = scene.Panels[^1];
+        var refuseApply = true;
+        ComicEditorialProposal? requestedProposal = null;
+        api.Editorial = async (request, suffix, token) =>
+        {
+            switch (suffix)
+            {
+                case prefix + "/proposals":
+                    var scope = Assert.IsType<ComicEditorialScope>(await request.Content!.ReadFromJsonAsync<ComicEditorialScope>(token));
+                    Assert.Equal(new ComicEditorialScope(1, 7, ComicEditorialAction.StrengthenEnding, api.ProjectId, scene.Id, finalPanel.Id), scope);
+                    return WorkshopApi.Json(requestedProposal = new(scope, new("Pay off the promise.", [new(null, null, after)])));
+                case prefix + "/preview":
+                    var previewed = Assert.IsType<ComicEditorialProposal>(await request.Content!.ReadFromJsonAsync<ComicEditorialProposal>(token));
+                    Assert.Equal(requestedProposal!.Scope, previewed.Scope);
+                    return WorkshopApi.Json(new ComicEditorialPreview("verified-impact", "Pay off the promise.",
+                        [new(null, null, null, null, "ending", before, after)], "willInvalidate", [], false));
+                case prefix + "/apply":
+                    var apply = await request.Content!.ReadFromJsonAsync<JsonElement>(token);
+                    Assert.Equal("verified-impact", apply.GetProperty("previewVersion").GetString());
+                    Assert.Equal(scene.Id, apply.GetProperty("proposal").GetProperty("scope").GetProperty("sceneId").GetGuid());
+                    if (refuseApply) return new(HttpStatusCode.Conflict)
+                    {
+                        Content = JsonContent.Create(new { Detail = "The preview is no longer current." })
+                    };
+                    api.Script = api.Script! with { Revision = 8, Ending = after };
+                    return WorkshopApi.Json(api.Script);
+                case prefix + "/undo":
+                    var undo = await request.Content!.ReadFromJsonAsync<JsonElement>(token);
+                    Assert.Equal(8, undo.GetProperty("scriptRevision").GetInt32());
+                    api.Script = api.Script! with { Revision = 9, Ending = before };
+                    return WorkshopApi.Json(api.Script);
+                default: throw new InvalidOperationException($"Unexpected editorial operation {suffix}.");
+            }
+        };
+        await using var workshop = await WorkshopRenderer.OpenAsync(api);
+        Assert.Empty(api.Commands);
+        Assert.False(await workshop.HasButtonAsync("Renforcer la fin"));
+        await workshop.EditAsync(scene.Panels[0].Id.ToString(), finalPanel.Id.ToString(), "select", "onchange");
+        await workshop.ClickAsync("Renforcer la fin");
+        var text = await workshop.TextAsync();
+        Assert.Contains("Pay off the promise.", text);
+        Assert.Contains(before, text);
+        Assert.Contains(after, text);
+        Assert.Contains("l’approbation actuelle ne sera plus valable", text);
+        Assert.Contains("les versions sélectionnées, les entrées acceptées et le lettrage restent inchangés", text);
+        Assert.Equal(before, api.Script.Ending);
+        await workshop.ClickAsync("Rejeter la proposition");
+        Assert.DoesNotContain(after, await workshop.TextAsync());
+        Assert.Equal([$"POST {prefix}/proposals", $"POST {prefix}/preview"], api.Commands);
+
+        await workshop.ClickAsync("Renforcer la fin");
+        await workshop.ClickAsync("Appliquer au scénario enregistré");
+        Assert.Contains("The preview is no longer current.", await workshop.TextAsync());
+        Assert.True(await workshop.HasInputAsync(before));
+        Assert.Equal(7, api.Script.Revision);
+        refuseApply = false;
+        await workshop.ClickAsync("Actualiser l’aperçu");
+        await workshop.ClickAsync("Appliquer au scénario enregistré");
+        Assert.True(await workshop.HasInputAsync(after));
+        Assert.Contains("Proposition appliquée. Aucune image n’a été lancée.", await workshop.TextAsync());
+        Assert.Equal(8, api.Script.Revision);
+
+        await workshop.ClickAsync("Annuler la dernière action éditoriale");
+        Assert.Equal(8, api.Script.Revision);
+        await workshop.ClickAsync("Confirmer l’annulation");
+        Assert.True(await workshop.HasInputAsync(before));
+        Assert.Contains("Texte précédent restauré dans une nouvelle révision.", await workshop.TextAsync());
+        Assert.Equal(9, api.Script.Revision);
+        Assert.Equal(new[] { "proposals", "preview", "proposals", "preview", "apply", "preview", "apply", "undo" }
+            .Select(action => $"POST {prefix}/{action}"), api.Commands);
+    }
+
+    [Fact]
     public async Task BoardLettering_ImportsEditsPlacementAndOrder_ReopensAndKeepsLocalTextOnConflict()
     {
         using var api = new WorkshopApi();
@@ -337,6 +416,7 @@ public sealed class ComicPreparationWorkshopTests
         public readonly Guid BoardId = Guid.NewGuid();
         public readonly List<string> Commands = [];
         public ComicScriptDraft? Script;
+        public Func<HttpRequestMessage, string, CancellationToken, Task<HttpResponseMessage>>? Editorial;
         public ComicContinuityTests.Fixture? Continuity;
         public BoardLetteringWorkspace? Lettering;
         public int LetteringReads;
@@ -377,6 +457,8 @@ public sealed class ComicPreparationWorkshopTests
             Assert.StartsWith(project, path);
             var suffix = path[project.Length..];
             if (request.Method != HttpMethod.Get) Commands.Add($"{request.Method} {suffix}");
+            if (Editorial is not null && suffix.StartsWith("/comic-script/editorial/", StringComparison.Ordinal))
+                return await Editorial(request, suffix, token);
             switch (request.Method.Method, suffix)
             {
                 case ("GET", ""):
@@ -483,7 +565,7 @@ public sealed class ComicPreparationWorkshopTests
         }
 
         public void SetSavedPreparationRevision(int revision) => stageRevision = revision;
-        private static HttpResponseMessage Json<T>(T value, HttpStatusCode status = HttpStatusCode.OK) =>
+        public static HttpResponseMessage Json<T>(T value, HttpStatusCode status = HttpStatusCode.OK) =>
             new(status) { Content = JsonContent.Create(value) };
     }
 

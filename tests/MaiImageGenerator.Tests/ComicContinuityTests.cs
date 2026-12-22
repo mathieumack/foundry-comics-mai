@@ -298,7 +298,7 @@ public sealed class ComicContinuityTests
         }
     }
 
-    private sealed class ForeignPartitionTransport : HttpClient
+    internal sealed class ForeignPartitionTransport : HttpClient
     {
         private readonly Handler handler;
 

@@ -52,6 +52,35 @@ public sealed class GenerationApiClient(HttpClient httpClient)
             ?? throw new GenerationApiException("The API returned no saved comic script.");
     }
 
+    public Task<ComicEditorialProposal> ProposeEditorialAsync(Guid projectId, ComicEditorialScope scope, CancellationToken token) =>
+        PostEditorialAsync<ComicEditorialProposal>(projectId, "proposals", scope, token);
+
+    public Task<ComicEditorialPreview> PreviewEditorialAsync(Guid projectId, ComicEditorialProposal proposal, CancellationToken token) =>
+        PostEditorialAsync<ComicEditorialPreview>(projectId, "preview", proposal, token);
+
+    public Task<ComicScriptDraft> ApplyEditorialAsync(Guid projectId, ComicEditorialProposal proposal, string previewVersion,
+        CancellationToken token) =>
+        PostEditorialAsync<ComicScriptDraft>(projectId, "apply", new { Proposal = proposal, PreviewVersion = previewVersion }, token);
+
+    public Task<ComicScriptDraft> UndoEditorialAsync(Guid projectId, int scriptRevision, CancellationToken token) =>
+        PostEditorialAsync<ComicScriptDraft>(projectId, "undo", new { ScriptRevision = scriptRevision }, token);
+
+    public async Task<ComicContinuityWorkspace> CheckEditorialContinuityAsync(Guid projectId, int scriptRevision,
+        Guid sceneId, CancellationToken token)
+    {
+        using var response = await httpClient.GetAsync(
+            $"api/projects/{projectId:D}/comic-script/editorial/continuity?scriptRevision={scriptRevision}&sceneId={sceneId:D}", token);
+        return await ReadComicContinuityAsync(response, token);
+    }
+
+    private async Task<T> PostEditorialAsync<T>(Guid projectId, string action, object input, CancellationToken token)
+    {
+        using var response = await httpClient.PostAsJsonAsync($"api/projects/{projectId:D}/comic-script/editorial/{action}", input, token);
+        await EnsureSuccessAsync(response, token);
+        return await response.Content.ReadFromJsonAsync<T>(token)
+            ?? throw new GenerationApiException("Le serveur n’a pas renvoyé le résultat de l’action éditoriale.");
+    }
+
     public async Task<ComicStoryboardWorkspace?> GetComicStoryboardAsync(Guid projectId, CancellationToken cancellationToken)
     {
         using var response = await httpClient.GetAsync($"api/projects/{projectId:D}/comic-storyboard", cancellationToken);
