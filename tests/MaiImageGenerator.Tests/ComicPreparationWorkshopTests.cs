@@ -176,16 +176,69 @@ public sealed class ComicPreparationWorkshopTests
         Assert.Equal(["PUT /visual-bible"], api.Commands);
     }
 
+    [Fact]
+    public async Task VisualBibleImpact_WorkshopShowsReadOnlyChangesUnknownAndRetry()
+    {
+        using var api = new WorkshopApi
+        {
+            Impact = new([
+                new(1, false, [new(VisualBibleChangeKind.ReferenceChanged, "Station", 1, 1, "stairs.png", "accepted", "observed")]),
+                new(2, false, []),
+                new(3, true, [])
+            ])
+        };
+        await using var workshop = await WorkshopRenderer.OpenAsync(api);
+        await workshop.OpenProjectAsync(api.ProjectId, api.BoardId);
+        Assert.Equal(0, api.ImpactReads);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.BeforeImpactReturns = async token =>
+        {
+            entered.SetResult();
+            await release.Task.WaitAsync(token);
+        };
+        var checking = workshop.ClickAsync("Vérifier les cases");
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Contains("Vérification en cours", await workshop.TextAsync());
+        }
+        finally { release.TrySetResult(); await checking; }
+        var text = await workshop.TextAsync();
+        Assert.Contains("Cases affectées : 1", text);
+        Assert.Contains("Impact inconnu", text);
+        Assert.Contains("Station : contenu de la référence « stairs.png » modifié.", text);
+        Assert.Contains("accepted", text);
+        Assert.Contains("observed", text);
+
+        api.BeforeImpactReturns = null;
+        api.ImpactStatus = HttpStatusCode.GatewayTimeout;
+        await workshop.ClickAsync("Vérifier les cases");
+        Assert.Contains("La vérification a pris trop de temps", await workshop.TextAsync());
+        Assert.DoesNotContain("Cases affectées : 1", await workshop.TextAsync());
+
+        api.ImpactStatus = HttpStatusCode.OK;
+        api.Impact = new([new(1, false, []), new(2, false, []), new(3, false, [])]);
+        await workshop.ClickAsync("Vérifier les cases");
+        Assert.Contains("Aucun repère retenu n’a changé", await workshop.TextAsync());
+        Assert.Equal(3, api.ImpactReads);
+        Assert.Empty(api.Commands);
+    }
+
     private sealed class WorkshopApi : HttpMessageHandler
     {
         public readonly Guid ProjectId = Guid.NewGuid(), OtherProjectId = Guid.NewGuid(), StageId = Guid.NewGuid();
+        public readonly Guid BoardId = Guid.NewGuid();
         public readonly List<string> Commands = [];
         public ComicScriptDraft? Script;
         public VisualBible Bible = new(1, 0, []);
+        public VisualBibleImpact? Impact;
+        public HttpStatusCode ImpactStatus = HttpStatusCode.OK;
+        public int ImpactReads;
         public volatile string? State;
         public bool LoseSubmissionResponse;
         public int StoryboardReads;
-        public Func<CancellationToken, Task>? BeforeSubmissionReturns, BeforeStatusReturns;
+        public Func<CancellationToken, Task>? BeforeSubmissionReturns, BeforeStatusReturns, BeforeImpactReturns;
         private readonly DateTimeOffset deadline = DateTimeOffset.UtcNow.AddMinutes(5);
         private int stageRevision;
 
@@ -203,6 +256,11 @@ public sealed class ComicPreparationWorkshopTests
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (request.Method == HttpMethod.Get && path == $"/api/generations/{BoardId:D}")
+                return Json(new GenerationResponse(BoardId, "Saved board", null, null, DateTimeOffset.UnixEpoch, false,
+                    BoardTemplate.Storyline, [], GenerationStatus.Completed, 3, 3,
+                    Enumerable.Range(1, 3).Select(number => new PanelGenerationResponse(number, $"Scene {number}", [],
+                        PanelGenerationStatus.Completed, null, null, null)).ToArray(), null, null));
             var otherProject = $"/api/projects/{OtherProjectId:D}";
             var isOtherProject = path.StartsWith(otherProject, StringComparison.Ordinal);
             var project = isOtherProject ? otherProject : $"/api/projects/{ProjectId:D}";
@@ -216,8 +274,14 @@ public sealed class ComicPreparationWorkshopTests
                         "Lantern", null, ProjectType.Comic, "A lantern guide.",
                         DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, []));
                 case ("GET", "/boards"):
-                    return Json(new[] { new GenerationSummaryResponse(Guid.NewGuid(), "Legacy board",
+                    return Json(new[] { new GenerationSummaryResponse(BoardId, "Legacy board",
                         DateTimeOffset.UnixEpoch, GenerationStatus.Completed, null) });
+                case ("GET", _) when !isOtherProject && suffix == $"/boards/{BoardId:D}/visual-bible-impact":
+                    ImpactReads++;
+                    if (BeforeImpactReturns is not null) await BeforeImpactReturns(token);
+                    return ImpactStatus == HttpStatusCode.OK
+                        ? Json(Assert.IsType<VisualBibleImpact>(Impact))
+                        : new(ImpactStatus);
                 case ("GET", "/comic-script"):
                     return Script is null || isOtherProject ? new(HttpStatusCode.NoContent) : Json(Script);
                 case ("GET", "/visual-bible"):
@@ -297,8 +361,9 @@ public sealed class ComicPreparationWorkshopTests
             return renderer;
         }
 
-        public Task OpenProjectAsync(Guid projectId) => Dispatcher.InvokeAsync(() => RenderRootComponentAsync(root,
-            ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(Home.ProjectId)] = projectId })));
+        public Task OpenProjectAsync(Guid projectId, Guid? boardId = null) => Dispatcher.InvokeAsync(() => RenderRootComponentAsync(root,
+            ParameterView.FromDictionary(new Dictionary<string, object?>
+            { [nameof(Home.ProjectId)] = projectId, [nameof(Home.BoardId)] = boardId })));
 
         public Task ClickAsync(string label, bool allowDisabled = false) => Dispatcher.InvokeAsync(() =>
         {

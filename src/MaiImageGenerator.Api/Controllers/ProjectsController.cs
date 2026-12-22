@@ -505,6 +505,31 @@ public sealed class ProjectsController(
             result.OwnerId!, result.Project!.Id, cancellationToken));
     }
 
+    [HttpGet("{projectId:guid}/boards/{boardId:guid}/visual-bible-impact")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<VisualBibleImpactResponse>> GetVisualBibleImpact(
+        Guid projectId, Guid boardId, [FromServices] VisualBibleImpactService service,
+        CancellationToken cancellationToken)
+    {
+        var result = await GetProjectAsync(projectId, cancellationToken);
+        if (result.Result is not null)
+            return result.Result;
+        if (result.Project!.Type != ProjectType.Comic)
+            return NotFound();
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        try
+        {
+            var report = await service.ReadAsync(result.OwnerId!, result.Project, boardId, deadline.Token);
+            return report is null ? NotFound() : Ok(report);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            return Problem(statusCode: StatusCodes.Status504GatewayTimeout, title: "Visual bible comparison timed out");
+        }
+    }
+
     [HttpPost("{projectId:guid}/boards")]
     public async Task<ActionResult<GenerationResponse>> CreateBoard(
         Guid projectId,

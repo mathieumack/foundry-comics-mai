@@ -109,6 +109,11 @@
                 @if (generationResult is { } result)
                 {
                     <CreativeExecutionSummary Executions="result.Executions" />
+                    @if (project is not null)
+                    {
+                        <VisualBibleImpactReport @key="(project.ProjectId, result.GenerationId)"
+                                                ProjectId="project.ProjectId" BoardId="result.GenerationId" />
+                    }
                     <section class="surface" role="status" aria-label="Diagnostic du résultat">
                         <strong>@ResultLabel</strong>
                         <p>@StatusLabel(result.Status) · @result.CompletedPanelCount illustrées · @ResultFailedPanelCount en échec · @result.PanelCount au total</p>

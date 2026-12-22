@@ -67,6 +67,14 @@ public sealed class GenerationApiClient(HttpClient httpClient)
         return await ReadVisualBibleAsync(response, token);
     }
 
+    public async Task<VisualBibleImpact> GetVisualBibleImpactAsync(Guid projectId, Guid boardId, CancellationToken token)
+    {
+        using var response = await httpClient.GetAsync($"api/projects/{projectId:D}/boards/{boardId:D}/visual-bible-impact", token);
+        await EnsureSuccessAsync(response, token);
+        return await response.Content.ReadFromJsonAsync<VisualBibleImpact>(token)
+            ?? throw new GenerationApiException("The API returned no visual bible comparison.");
+    }
+
     public async Task<VisualBible> SaveVisualBibleAsync(Guid projectId, SaveVisualBibleRequest request, CancellationToken token)
     {
         using var response = await httpClient.PutAsJsonAsync($"api/projects/{projectId:D}/visual-bible", request, token);

@@ -30,7 +30,7 @@ using Worker = MaiImageGenerator.Jobs.BoardGeneration.Services;
 
 namespace MaiImageGenerator.Tests;
 
-public sealed class GenerationSnapshotTests
+public sealed partial class GenerationSnapshotTests
 {
     private const string Owner = "owner-a";
     private static readonly JsonSerializerOptions Json = JsonSerializerOptions.Web;
@@ -959,6 +959,7 @@ public sealed class GenerationSnapshotTests
     {
         public Dictionary<string, BinaryData> Content { get; } = [];
         public Dictionary<string, ETag> Versions { get; } = [];
+        public List<string> StreamReads { get; } = [];
         public bool FailInputs { get; init; }
         public Action? BeforeInputUpload { get; set; }
         public override BlobContainerClient GetBlobContainerClient(string name) => new Container(this, name);
@@ -1006,6 +1007,16 @@ public sealed class GenerationSnapshotTests
                 if (options.Conditions?.IfMatch != CurrentVersion)
                     throw new RequestFailedException(412, "Version changed");
                 return DownloadContentAsync(cancellationToken);
+            }
+            public override Task<Response<BlobDownloadStreamingResult>> DownloadStreamingAsync(
+                BlobDownloadOptions options = default!, CancellationToken cancellationToken = default)
+            {
+                service.StreamReads.Add(key);
+                if (!service.Content.TryGetValue(key, out var content))
+                    throw new RequestFailedException(404, "Not found");
+                return Task.FromResult(Response.FromValue(BlobsModelFactory.BlobDownloadStreamingResult(
+                    content.ToStream(), BlobsModelFactory.BlobDownloadDetails(contentLength: content.ToMemory().Length,
+                        eTag: CurrentVersion)), null!));
             }
             public override Task<Response<BlobProperties>> GetPropertiesAsync(BlobRequestConditions? conditions = null,
                 CancellationToken cancellationToken = default) =>

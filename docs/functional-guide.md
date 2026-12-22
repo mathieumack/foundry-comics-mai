@@ -96,6 +96,8 @@ After approving a storyboard, choose **Choose guidance from the bible** (`Choisi
 
 If the bible has changed, reload the storyboard and refresh the guidance, then review and select again. A missing, detached or replaced upload must be corrected before illustration can be queued; return to the bible to remove or update its link. Editing the bible never regenerates artwork or changes a selected panel version. Visual guidance is not a guarantee of model consistency.
 
+On a saved board, use **Check panels** (`Vérifier les cases`) in **Visual bible impact**. The report compares only the entries and linked uploads retained for that board, using the last saved bible rather than unsaved edits. It identifies affected panels, shows accepted and current entry versions when available, and lets you inspect the accepted and observed fingerprints for a changed image. An unrelated edit does not flag other panels. Older or incomplete snapshots show **unknown**, not “unchanged.” Run the check again after a save to get a new comparison. Checking does not change approvals, snapshots, selected artwork, or start generation. Existing panel retries and prompt revisions still use their original guidance; to use updated guidance, explicitly submit a new guided board with a new approval.
+
 ### Layouts and limits
 
 | Layout | Panels | Arrangement |
