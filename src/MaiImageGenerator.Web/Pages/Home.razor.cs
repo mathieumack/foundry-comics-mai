@@ -179,7 +179,7 @@ public partial class Home : IAsyncDisposable
                     baseline = CaptureDraft();
                 }
             }
-            else if (project is not null && projectBoards.Count == 0)
+            else if (project is not null)
                 activeTab = StudioTab.Story;
             loadedProjectId = ProjectId;
             loadedGenerationId = requestedId;

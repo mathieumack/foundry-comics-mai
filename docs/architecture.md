@@ -61,7 +61,9 @@ The shell uses CSS theme tokens and Radzen components. Light/dark mode defaults 
 
 ## Background comic preparation
 
-The authenticated base path is `/api/projects/{projectId}/comic-preparation`. Only the owning user can submit, read, or redispatch. Foreign, missing, non-comic and deleting projects are not exposed. The existing editor and free-form routes are unchanged; there is no preparation UI yet.
+The authenticated base path is `/api/projects/{projectId}/comic-preparation`. Only the owning user can submit, read, or redispatch. Foreign, missing, non-comic and deleting projects are not exposed.
+
+The project workshop opens **Story**, where **Prepare my comic** calls the creator stage below. On opening or returning to Story, the editor reads the persisted stage; it polls while the stage is active and also supports manual refresh. No notification is required, and neither opening nor refreshing submits a command. An unconfirmed response is reconciled with status reads, not another creator POST. The author can explicitly retry dispatch of the same eligible stage. Stale or terminal work never restarts automatically. Before loading a proposal into the local draft, the editor rereads the stage and checks that the script did not change during the read; it asks for confirmation before replacing unsaved edits. Persisting still requires the existing revision-checked save. The existing foreground proposal and optional advisory review paths remain separate; this action never requests review, approves a storyboard, or submits artwork.
 
 | Method and suffix | Contract |
 | --- | --- |

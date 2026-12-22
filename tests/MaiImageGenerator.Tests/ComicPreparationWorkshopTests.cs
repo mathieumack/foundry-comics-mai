@@ -1,0 +1,368 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Runtime.ExceptionServices;
+using MaiImageGenerator.Web.Models;
+using MaiImageGenerator.Web.Pages;
+using MaiImageGenerator.Web.Services;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.RenderTree;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.AspNetCore.Components.WebAssembly.Authentication;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.JSInterop;
+using Radzen;
+
+namespace MaiImageGenerator.Tests;
+
+public sealed class ComicPreparationWorkshopTests
+{
+    [Fact]
+    public async Task ReopenAfterLostResponse_RecoversSameRun_AndOnlyExplicitlyRetriesDispatch()
+    {
+        using var api = new WorkshopApi();
+        await using (var workshop = await WorkshopRenderer.OpenAsync(api))
+        {
+            api.LoseSubmissionResponse = true;
+            await workshop.ClickAsync("Préparer ma BD");
+            Assert.Contains("L’envoi n’a pas été confirmé", await workshop.TextAsync());
+            Assert.Equal("POST /comic-preparation/creator", Assert.Single(api.Commands));
+        }
+
+        await using var reopened = await WorkshopRenderer.OpenAsync(api);
+        Assert.Contains("L’envoi n’a pas été confirmé", await reopened.TextAsync());
+        Assert.Single(api.Commands);
+        await reopened.ClickAsync("Actualiser la préparation");
+        Assert.Single(api.Commands);
+        await reopened.ClickAsync("Réessayer l’envoi de cette préparation");
+        Assert.Equal(["POST /comic-preparation/creator", $"POST /comic-preparation/{api.StageId:D}/dispatch"], api.Commands);
+        Assert.Contains("L’envoi n’a pas été confirmé", await reopened.TextAsync());
+
+        api.State = "Completed";
+        await reopened.WaitForTextAsync("La proposition est prête à être relue.");
+        Assert.Contains("The beacon lights up.", await reopened.TextAsync());
+        Assert.Null(api.Script);
+        Assert.Equal(2, api.Commands.Count);
+    }
+
+    [Fact]
+    public async Task DuplicateClickAndReopen_DoNotSubmitAgain_ProposalRequiresSelectionAndSaveBeforeStoryboard()
+    {
+        using var api = new WorkshopApi();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.BeforeSubmissionReturns = async token =>
+        {
+            entered.SetResult();
+            await release.Task.WaitAsync(token);
+        };
+        await using (var workshop = await WorkshopRenderer.OpenAsync(api))
+        {
+            var sending = workshop.ClickAsync("Préparer ma BD");
+            try
+            {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                await workshop.ClickAsync("Préparer ma BD", allowDisabled: true);
+                Assert.Single(api.Commands);
+            }
+            finally { release.TrySetResult(); await sending; }
+            Assert.Contains("Préparation en attente.", await workshop.TextAsync());
+        }
+
+        await using var reopened = await WorkshopRenderer.OpenAsync(api);
+        Assert.Contains("Préparation en attente.", await reopened.TextAsync());
+        api.State = "Completed";
+        await reopened.ClickAsync("Actualiser la préparation");
+        Assert.Contains("La proposition est prête à être relue.", await reopened.TextAsync());
+        Assert.False(await reopened.HasButtonAsync("Continuer vers le storyboard"));
+        await reopened.ClickAsync("Remplacer le brouillon par la proposition préparée");
+        Assert.Null(api.Script);
+        Assert.Single(api.Commands);
+        Assert.False(await reopened.HasButtonAsync("Continuer vers le storyboard"));
+        await reopened.ClickAsync("Enregistrer le scénario");
+        Assert.Equal("The beacon lights up.", api.Script?.Ending);
+
+        await reopened.ClickAsync("Continuer vers le storyboard");
+        Assert.Contains("Brouillon du storyboard", await reopened.TextAsync());
+        Assert.Equal(1, api.StoryboardReads);
+        Assert.Equal(["POST /comic-preparation/creator", "PUT /comic-script"], api.Commands);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StaleOrConcurrentlyEditedProposal_PreservesUnsavedWork(bool remoteRevisionChanged)
+    {
+        using var api = new WorkshopApi { Script = WorkshopApi.MakeScript(7), State = "Completed" };
+        api.SetSavedPreparationRevision(7);
+        await using var workshop = await WorkshopRenderer.OpenAsync(api);
+        await workshop.EditAsync("The beacon lights up.", "My unsaved ending.");
+        await workshop.ClickAsync("Remplacer le brouillon par la proposition préparée");
+        Assert.True(await workshop.HasButtonAsync("Confirmer le remplacement du brouillon"));
+
+        if (remoteRevisionChanged)
+        {
+            api.Script = api.Script! with { Revision = 8, Ending = "Other tab's saved ending." };
+            await workshop.ClickAsync("Confirmer le remplacement du brouillon");
+            Assert.Contains("Cette préparation est obsolète", await workshop.TextAsync());
+            Assert.False(await workshop.HasButtonAsync("Remplacer le brouillon par la proposition préparée"));
+            Assert.Equal("Other tab's saved ending.", api.Script.Ending);
+        }
+        else
+        {
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            api.BeforeStatusReturns = async token =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(token);
+            };
+            var accepting = workshop.ClickAsync("Confirmer le remplacement du brouillon");
+            try
+            {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                await workshop.EditAsync("My unsaved ending.", "My newer unsaved ending.");
+            }
+            finally { release.TrySetResult(); await accepting; }
+            Assert.Contains("Vos modifications ont été conservées.", await workshop.TextAsync());
+        }
+
+        Assert.True(await workshop.HasInputAsync(remoteRevisionChanged ? "My unsaved ending." : "My newer unsaved ending."));
+        Assert.Empty(api.Commands);
+    }
+
+    [Fact]
+    public async Task SwitchingProjects_DoesNotApplyLateProposalFromThePreviousProject()
+    {
+        using var api = new WorkshopApi { State = "Completed" };
+        await using var workshop = await WorkshopRenderer.OpenAsync(api);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.BeforeStatusReturns = async _ => { entered.SetResult(); await release.Task; };
+        var accepting = workshop.ClickAsync("Remplacer le brouillon par la proposition préparée");
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await workshop.OpenProjectAsync(api.OtherProjectId);
+            Assert.Contains("Aucune préparation enregistrée.", await workshop.TextAsync());
+        }
+        finally { release.TrySetResult(); await accepting; }
+
+        Assert.False(await workshop.HasButtonAsync("Enregistrer le scénario"));
+        Assert.DoesNotContain("The beacon lights up.", await workshop.TextAsync());
+        Assert.Empty(api.Commands);
+    }
+
+    private sealed class WorkshopApi : HttpMessageHandler
+    {
+        public readonly Guid ProjectId = Guid.NewGuid(), OtherProjectId = Guid.NewGuid(), StageId = Guid.NewGuid();
+        public readonly List<string> Commands = [];
+        public ComicScriptDraft? Script;
+        public volatile string? State;
+        public bool LoseSubmissionResponse;
+        public int StoryboardReads;
+        public Func<CancellationToken, Task>? BeforeSubmissionReturns, BeforeStatusReturns;
+        private readonly DateTimeOffset deadline = DateTimeOffset.UtcNow.AddMinutes(5);
+        private int stageRevision;
+
+        public static ComicScriptDraft MakeScript(int revision) =>
+            ComicScriptDraft.Start("A lantern guide.", BoardTemplate.Standard, null, []) with
+            { Revision = revision, StoryPromise = "Find the shore.", Ending = "The beacon lights up." };
+
+        private object Stage(string state) => new
+        {
+            Id = StageId, ScriptRevision = stageRevision, State = state, Deadline = deadline,
+            RetryDispatchAt = state == "DispatchUnconfirmed" ? deadline.AddMinutes(-5) : (DateTimeOffset?)null,
+            Proposal = state == "Completed" ? MakeScript(stageRevision) : null
+        };
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            var otherProject = $"/api/projects/{OtherProjectId:D}";
+            var isOtherProject = path.StartsWith(otherProject, StringComparison.Ordinal);
+            var project = isOtherProject ? otherProject : $"/api/projects/{ProjectId:D}";
+            Assert.StartsWith(project, path);
+            var suffix = path[project.Length..];
+            if (request.Method != HttpMethod.Get) Commands.Add($"{request.Method} {suffix}");
+            switch (request.Method.Method, suffix)
+            {
+                case ("GET", ""):
+                    return Json(new ProjectResponse(isOtherProject ? OtherProjectId : ProjectId,
+                        "Lantern", null, ProjectType.Comic, "A lantern guide.",
+                        DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, []));
+                case ("GET", "/boards"):
+                    return Json(new[] { new GenerationSummaryResponse(Guid.NewGuid(), "Legacy board",
+                        DateTimeOffset.UnixEpoch, GenerationStatus.Completed, null) });
+                case ("GET", "/comic-script"):
+                    return Script is null || isOtherProject ? new(HttpStatusCode.NoContent) : Json(Script);
+                case ("GET", "/comic-preparation"):
+                    if (!isOtherProject && BeforeStatusReturns is not null) await BeforeStatusReturns(token);
+                    return Json(new { SchemaVersion = 1, Creator = !isOtherProject && State is { } state
+                        ? Stage((Script?.Revision ?? 0) != stageRevision ? "Stale" : state) : null });
+                case ("POST", "/comic-preparation/creator"):
+                    var input = await request.Content!.ReadFromJsonAsync<ComicScriptProposalRequest>(token);
+                    Assert.NotNull(input);
+                    Assert.Equal(Script?.Revision ?? 0, input.Revision);
+                    Assert.Equal("A lantern guide.", input.Brief.Idea);
+                    Assert.Null(input.AlternativeTo);
+                    stageRevision = input.Revision;
+                    if (BeforeSubmissionReturns is not null) await BeforeSubmissionReturns(token);
+                    State = LoseSubmissionResponse ? "DispatchUnconfirmed" : "Queued";
+                    return LoseSubmissionResponse ? throw new HttpRequestException("Response dropped.")
+                        : Json(Stage(State), HttpStatusCode.Accepted);
+                case ("POST", _) when suffix == $"/comic-preparation/{StageId:D}/dispatch":
+                    return Json(Stage("DispatchUnconfirmed"), HttpStatusCode.ServiceUnavailable);
+                case ("PUT", "/comic-script"):
+                    var draft = (await request.Content!.ReadFromJsonAsync<ComicScriptDraft>(token))!;
+                    Assert.Equal(Script?.Revision ?? 0, draft.Revision);
+                    return Json(Script = draft with { Revision = draft.Revision + 1 });
+                case ("GET", "/comic-storyboard"):
+                    StoryboardReads++;
+                    var saved = Assert.IsType<ComicScriptDraft>(Script);
+                    var panels = saved.Scenes.SelectMany(scene => scene.Panels.Select(panel =>
+                        new ComicStoryboardSourcePanel(scene.Id, panel.Id, scene.Order, panel.Order, null, null))).ToArray();
+                    return Json(new ComicStoryboardWorkspace(saved.Revision, saved.Brief.ReadingDirection, BoardTemplate.Standard,
+                        panels, new Dictionary<BoardTemplate, BoardTemplateDefinition>
+                        { [BoardTemplate.Standard] = BoardTemplateDefinitions.Get(BoardTemplate.Standard) }, [], null));
+                default:
+                    throw new InvalidOperationException($"Unexpected request: {request.Method} {suffix}");
+            }
+        }
+
+        public void SetSavedPreparationRevision(int revision) => stageRevision = revision;
+        private static HttpResponseMessage Json<T>(T value, HttpStatusCode status = HttpStatusCode.OK) =>
+            new(status) { Content = JsonContent.Create(value) };
+    }
+
+    // Dispatch the same event handlers as the workshop's rendered controls, without an Entra or SignalR connection.
+#pragma warning disable BL0006
+    private sealed class WorkshopRenderer(ServiceProvider services)
+        : Renderer(services, services.GetRequiredService<ILoggerFactory>())
+    {
+        private int root;
+        private TaskCompletionSource updated = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override Dispatcher Dispatcher { get; } = Dispatcher.CreateDefault();
+
+        public static async Task<WorkshopRenderer> OpenAsync(WorkshopApi api)
+        {
+            var client = new HttpClient(api, disposeHandler: false) { BaseAddress = new("https://workshop.test") };
+            var services = new ServiceCollection().AddLogging()
+                .AddSingleton(_ => client).AddSingleton<GenerationApiClient>().AddSingleton<StoryDraftState>()
+                .AddSingleton<NavigationManager, TestNavigation>().AddSingleton<IAccessTokenProvider, NoTokenProvider>()
+                .AddSingleton<IConfiguration>(new ConfigurationBuilder().Build()).AddSingleton<IJSRuntime, NoJsRuntime>()
+                .AddSingleton<NotificationService>().AddSingleton<DialogService>().BuildServiceProvider();
+            var renderer = new WorkshopRenderer(services);
+            await renderer.Dispatcher.InvokeAsync(async () =>
+            {
+                renderer.root = renderer.AssignRootComponentId(renderer.InstantiateComponent(typeof(Workshop)));
+                await renderer.OpenProjectAsync(api.ProjectId);
+            });
+            return renderer;
+        }
+
+        public Task OpenProjectAsync(Guid projectId) => Dispatcher.InvokeAsync(() => RenderRootComponentAsync(root,
+            ParameterView.FromDictionary(new Dictionary<string, object?> { [nameof(Home.ProjectId)] = projectId })));
+
+        public Task ClickAsync(string label, bool allowDisabled = false) => Dispatcher.InvokeAsync(() =>
+        {
+            var attributes = Assert.Single(Controls("button", label));
+            if (!allowDisabled) Assert.DoesNotContain(attributes, field => field.AttributeName == "disabled");
+            return DispatchEventAsync(attributes.Single(field => field.AttributeName == "onclick").AttributeEventHandlerId,
+                null, new MouseEventArgs());
+        });
+
+        public Task EditAsync(string currentValue, string newValue) => Dispatcher.InvokeAsync(() =>
+            DispatchEventAsync(Assert.Single(Input(currentValue)).Single(field => field.AttributeName == "oninput").AttributeEventHandlerId,
+                null, new ChangeEventArgs { Value = newValue }));
+
+        public Task<bool> HasInputAsync(string value) => Dispatcher.InvokeAsync(() => Input(value).Any());
+        public Task<bool> HasButtonAsync(string label) => Dispatcher.InvokeAsync(() => Controls("button", label).Any());
+        public Task<string> TextAsync() => Dispatcher.InvokeAsync(Text);
+        public async Task WaitForTextAsync(string expected)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            while (await Dispatcher.InvokeAsync<Task?>(() => Text().Contains(expected, StringComparison.Ordinal) ? null : updated.Task) is { } next)
+                await next.WaitAsync(timeout.Token);
+        }
+
+        private string Text() => string.Join(" ", Frames(root).Select(FrameText));
+        private IEnumerable<RenderTreeFrame[]> Input(string value) => Controls("textarea")
+            .Where(attributes => attributes.Any(field => field.AttributeName == "value" && Equals(field.AttributeValue, value)));
+
+        private IEnumerable<RenderTreeFrame[]> Controls(string tag, string? label = null)
+        {
+            var frames = Frames(root).ToArray();
+            for (var index = 0; index < frames.Length; index++)
+            {
+                var frame = frames[index];
+                if (frame.FrameType != RenderTreeFrameType.Element || frame.ElementName != tag) continue;
+                var children = frames.Skip(index + 1).Take(frame.ElementSubtreeLength - 1).ToArray();
+                if (label is null || string.Concat(children.Select(FrameText)).Trim() == label)
+                    yield return children.TakeWhile(item => item.FrameType == RenderTreeFrameType.Attribute).ToArray();
+            }
+        }
+
+        private IEnumerable<RenderTreeFrame> Frames(int component)
+        {
+            var frames = GetCurrentRenderTreeFrames(component);
+            for (var index = 0; index < frames.Count; index++)
+            {
+                var frame = frames.Array[index];
+                yield return frame;
+                if (frame.FrameType == RenderTreeFrameType.Component)
+                {
+                    foreach (var child in Frames(frame.ComponentId)) yield return child;
+                    index += frame.ComponentSubtreeLength - 1;
+                }
+            }
+        }
+
+        private static string? FrameText(RenderTreeFrame frame) => frame.FrameType switch
+        {
+            RenderTreeFrameType.Text => frame.TextContent,
+            RenderTreeFrameType.Markup => WebUtility.HtmlDecode(frame.MarkupContent),
+            _ => null
+        };
+
+        protected override Task UpdateDisplayAsync(in RenderBatch renderBatch)
+        {
+            updated.TrySetResult();
+            updated = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            return Task.CompletedTask;
+        }
+
+        protected override void HandleException(Exception exception) => ExceptionDispatchInfo.Throw(exception);
+
+        public new async ValueTask DisposeAsync()
+        {
+            await base.DisposeAsync();
+            await services.DisposeAsync();
+        }
+    }
+#pragma warning restore BL0006
+
+    public sealed class Workshop : Home
+    {
+        protected override Task OnInitializedAsync() => Task.CompletedTask;
+    }
+
+    private sealed class TestNavigation : NavigationManager
+    {
+        public TestNavigation() => Initialize("https://workshop.test/", "https://workshop.test/");
+        protected override void SetNavigationLockState(bool value) { }
+    }
+
+    private sealed class NoTokenProvider : IAccessTokenProvider
+    {
+        public ValueTask<AccessTokenResult> RequestAccessToken() => throw new NotSupportedException();
+        public ValueTask<AccessTokenResult> RequestAccessToken(AccessTokenRequestOptions options) => throw new NotSupportedException();
+    }
+
+    private sealed class NoJsRuntime : IJSRuntime
+    {
+        public ValueTask<T> InvokeAsync<T>(string identifier, object?[]? args) => ValueTask.FromResult(default(T)!);
+        public ValueTask<T> InvokeAsync<T>(string identifier, CancellationToken token, object?[]? args) => ValueTask.FromResult(default(T)!);
+    }
+}

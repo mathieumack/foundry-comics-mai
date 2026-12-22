@@ -33,7 +33,7 @@ La [source Excalidraw modifiable](images/functional-workflow.excalidraw) accompa
 
 1. Commencez une nouvelle histoire, saisissez l’idée et choisissez le format BD.
 2. Choisissez **Ouvrir mon scénario** pour écrire avant de produire les images, ou demandez à MAI de proposer des prompts. Ces suggestions restent en mémoire jusqu’à la soumission d’une planche.
-3. Dans **Histoire**, écrivez et enregistrez le scénario indépendamment des images. Dans **Personnages**, ajoutez des personnages nommés au projet et, si vous le souhaitez, téléversez des références PNG ou JPEG.
+3. Dans **Histoire**, écrivez et enregistrez le scénario indépendamment des images, ou [préparez une proposition en arrière-plan](#préparer-ma-bd-en-arrière-plan). Dans **Personnages**, ajoutez des personnages nommés au projet et, si vous le souhaitez, téléversez des références PNG ou JPEG.
 4. Pour une planche guidée, passez à **Storyboard** pour [préparer le brouillon de mise en page](#préparer-un-brouillon-de-storyboard) à partir du scénario sauvegardé, puis approuvez et illustrez explicitement cette révision.
 5. Pour travailler en mode libre, ouvrez **Planche à illustrer**, choisissez une mise en page, modifiez ou réordonnez les prompts et sélectionnez les personnages. Une autre mise en page reconstruit les emplacements. Ni le scénario ni le storyboard éditorial ne modifient ces prompts automatiquement.
 6. En mode libre, choisissez d’activer ou non la réécriture des prompts, puis sélectionnez **Illustrer en mode libre**. La soumission libre ne nécessite ni scénario ni approbation.
@@ -51,6 +51,14 @@ Le brief propose un public général, un ton d’aventure, le nombre de cases ch
 Enregistrez le scénario dans **Histoire**. En rouvrant le projet, vous retrouvez sa dernière révision enregistrée. Chaque scène doit contenir au moins une case et le total doit correspondre au format : strip de trois cases, planche dynamique de cinq cases, planche de six cases ou format personnalisé d’une à huit cases. Déplacez les cases au sein d’une scène ou d’une scène à l’autre sans perdre leurs dialogues ni leurs liens avec les personnages. Un enregistrement fondé sur une révision obsolète est refusé ; rechargez pour abandonner vos modifications non enregistrées et voir la dernière version. Pour supprimer un personnage utilisé dans le scénario, retirez d’abord ses apparitions et ses répliques, puis enregistrez.
 
 Les anciennes planches composées uniquement de prompts s’ouvrent comme auparavant. Si le projet n’a pas encore de scénario enregistré, ouvrez une de ses planches et choisissez **Histoire → Adapter cette planche**. L’adaptation copie les prompts enregistrés dans des notes visuelles distinctes et reprend les identifiants de personnages disponibles. Les positions, faits narratifs et dialogues manquants restent non renseignés. La planche n’est pas modifiée. `/boards/new` reste disponible pour la génération libre à partir de prompts.
+
+### Préparer ma BD en arrière-plan
+
+Dans **Histoire**, choisissez **Préparer ma BD** pour demander une proposition textuelle à partir du brief et des personnages sélectionnés dans le projet. Si aucun brouillon n’existe, l’idée et le format initiaux du projet sont utilisés. Pour modifier le brief ou saisir une idée manquante, ouvrez d’abord l’éditeur de scénario.
+
+Vous pouvez quitter l’atelier et revenir dans **Histoire** : la même préparation, en cours ou terminée, est retrouvée sans nouvelle demande. La progression s’actualise automatiquement tant que la page reste ouverte sur **Histoire** ; au besoin, choisissez **Actualiser la préparation**. Si l’envoi n’est pas confirmé ou tarde et qu’une nouvelle tentative est disponible, **Réessayer l’envoi de cette préparation** ne remet en file que la même étape. Les échecs, expirations, résultats inconnus et étapes obsolètes sont signalés explicitement. Une étape terminée ne redémarre pas sur cette révision ; continuez à écrire ou enregistrez une révision plus récente avant de préparer à nouveau.
+
+Ouvrez la proposition préparée et choisissez explicitement de remplacer le brouillon affiché. Les modifications non enregistrées exigent une confirmation supplémentaire ; une révision enregistrée plus récente rend les anciens résultats inapplicables. Enregistrez vous-même le scénario, puis choisissez **Continuer vers le storyboard**. Vous pouvez vous arrêter au storyboard, qui n’appelle aucun modèle : la préparation ne demande aucune relecture facultative, n’approuve pas le storyboard et ne génère pas d’images.
 
 ### Demander des propositions de scénario
 
