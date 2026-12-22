@@ -1,0 +1,133 @@
+@using System.Net
+@using System.Text.Json
+@using Microsoft.AspNetCore.Components.WebAssembly.Authentication
+@inject GenerationApiClient GenerationClient
+@implements IDisposable
+
+<section class="surface" aria-label="Impact des modifications de la bible visuelle">
+    <h3>Impact de la bible visuelle</h3>
+    <p class="hint">Compare les repères retenus pour cette planche avec la bible enregistrée, sans modifier la planche.</p>
+    <button class="btn quiet" type="button" disabled="@loading" @onclick="CheckAsync">Vérifier les cases</button>
+    <div role="status">
+        @if (loading)
+        {
+            <p>Vérification en cours…</p>
+        }
+        else if (report is { } result)
+        {
+            <p>@Summary(result)</p>
+        }
+    </div>
+    @if (error is not null)
+    {
+        <p role="alert">@error</p>
+    }
+    @if (report is { } completed && completed.Panels.Any(panel => panel.Changes.Count > 0 || panel.HasUnknownProvenance))
+    {
+        <ul>
+            @foreach (var panel in completed.Panels.Where(panel => panel.Changes.Count > 0 || panel.HasUnknownProvenance))
+            {
+                <li>
+                    <strong>Case @panel.Number</strong>
+                    @if (panel.HasUnknownProvenance)
+                    {
+                        <p>Impact inconnu : des repères fiables n’ont pas été conservés pour cette case.</p>
+                    }
+                    @if (panel.Changes.Count > 0)
+                    {
+                        <ul>
+                            @foreach (var change in panel.Changes)
+                            {
+                                <li>
+                                    @Describe(change)
+                                    @if (change.AcceptedReferenceVersion is { } accepted)
+                                    {
+                                        <details>
+                                            <summary>Versions de la référence</summary>
+                                            <div>Retenue : <code style="overflow-wrap:anywhere">@accepted</code></div>
+                                            @if (change.CurrentReferenceVersion is { } current)
+                                            {
+                                                <div>Observée : <code style="overflow-wrap:anywhere">@current</code></div>
+                                            }
+                                        </details>
+                                    }
+                                </li>
+                            }
+                        </ul>
+                    }
+                </li>
+            }
+        </ul>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public Guid ProjectId { get; set; }
+    [Parameter, EditorRequired] public Guid BoardId { get; set; }
+
+    private readonly CancellationTokenSource lifetime = new();
+    private VisualBibleImpact? report;
+    private string? error;
+    private bool loading;
+
+    private async Task CheckAsync()
+    {
+        if (loading) return;
+        loading = true;
+        error = null;
+        report = null;
+        var token = lifetime.Token;
+        try
+        {
+            var result = await GenerationClient.GetVisualBibleImpactAsync(ProjectId, BoardId, token);
+            token.ThrowIfCancellationRequested();
+            report = result;
+        }
+        catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
+        catch (GenerationApiException exception) when (exception.StatusCode == HttpStatusCode.GatewayTimeout)
+        { error = "La vérification a pris trop de temps. Réessayez."; }
+        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or JsonException)
+        { error = "Impossible de vérifier les cases. Réessayez."; }
+        catch (OperationCanceledException)
+        {
+            if (!token.IsCancellationRequested)
+                error = "La vérification a été interrompue. Réessayez.";
+        }
+        finally { loading = false; }
+    }
+
+    private static string Summary(VisualBibleImpact result)
+    {
+        if (result.Panels.Count == 0) return "Aucune case enregistrée à vérifier.";
+        var affected = result.Panels.Count(panel => panel.Changes.Count > 0);
+        var unknown = result.Panels.Count(panel => panel.HasUnknownProvenance);
+        return affected == 0 && unknown == 0
+            ? "Aucun repère retenu n’a changé pour cette planche."
+            : $"Cases affectées : {affected} · Cases à provenance incomplète ou inconnue : {unknown}.";
+    }
+
+    private static string Describe(VisualBibleDependencyChange change) => change.Kind switch
+    {
+        VisualBibleChangeKind.EntryChanged =>
+            $"{change.EntryName} : repère modifié (v{change.AcceptedEntryVersion} → v{change.CurrentEntryVersion}).",
+        VisualBibleChangeKind.EntryRemoved =>
+            $"{change.EntryName} : repère supprimé (version retenue : v{change.AcceptedEntryVersion}).",
+        VisualBibleChangeKind.CharacterRenamed => $"{change.EntryName} : personnage associé renommé.",
+        VisualBibleChangeKind.CharacterRemoved => $"{change.EntryName} : personnage associé supprimé.",
+        VisualBibleChangeKind.ReferenceUnlinked =>
+            $"{change.EntryName} : référence « {change.ReferenceName} » retirée du repère ou du projet.",
+        VisualBibleChangeKind.ReferenceUnavailable =>
+            $"{change.EntryName} : référence « {change.ReferenceName} » introuvable ou indisponible.",
+        VisualBibleChangeKind.ReferenceChanged =>
+            $"{change.EntryName} : contenu de la référence « {change.ReferenceName} » modifié.",
+        VisualBibleChangeKind.ReferenceLinkOutdated =>
+            $"{change.EntryName} : lien de la référence « {change.ReferenceName} » à mettre à jour.",
+        _ => "Modification non reconnue. Rechargez la planche pour vérifier."
+    };
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
+}

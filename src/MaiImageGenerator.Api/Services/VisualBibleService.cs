@@ -137,7 +137,7 @@ public sealed class VisualBibleService(MaiImageGeneratorDbContext db, IReference
         return new(bible.Revision, selectedEntries, selected);
     }
 
-    private static HashSet<string> LinkedReferences(ProjectDocument project) =>
+    internal static HashSet<string> LinkedReferences(ProjectDocument project) =>
         project.Characters.SelectMany(character => character.References).Select(reference => reference.Id)
             .ToHashSet(StringComparer.Ordinal);
 

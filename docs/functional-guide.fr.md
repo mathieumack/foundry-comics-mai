@@ -96,6 +96,8 @@ Après l’approbation du storyboard, cliquez sur **Choisir des repères de la b
 
 Si la bible a changé, rechargez le storyboard et actualisez les repères avant de vérifier et refaire la sélection. Une image manquante, dissociée ou remplacée doit être corrigée avant la mise en file ; revenez à la bible pour retirer ou mettre à jour son lien. Modifier la bible ne régénère aucune illustration et ne change pas la version de case sélectionnée. Les repères ne garantissent pas la cohérence du modèle.
 
+Sur une planche enregistrée, cliquez sur **Vérifier les cases** dans **Impact de la bible visuelle**. Le rapport compare uniquement les entrées et les images liées retenues pour cette planche, à partir de la dernière bible enregistrée et non des modifications non sauvegardées. Il indique les cases affectées, affiche les versions d’entrée retenues et actuelles quand elles sont disponibles, et permet de consulter les empreintes retenue et observée d’une image modifiée. Une modification sans rapport ne signale pas d’autres cases. Les instantanés anciens ou incomplets affichent **inconnu**, et non « inchangé ». Relancez la vérification après un enregistrement pour obtenir une nouvelle comparaison. La vérification ne change ni les approbations, ni les instantanés, ni les illustrations sélectionnées, et ne déclenche aucune génération. Les nouvelles tentatives et les révisions de consigne d’une case réutilisent toujours leurs repères initiaux ; pour utiliser les repères actualisés, soumettez explicitement une nouvelle planche guidée avec une nouvelle approbation.
+
 ### Mises en page et limites
 
 | Mise en page | Cases | Disposition |

@@ -37,3 +37,22 @@ public sealed record AcceptedVisualBible(int Revision, IReadOnlyList<AcceptedVis
 public sealed record AcceptedVisualBiblePanel(int Number, IReadOnlyList<Guid> EntryIds);
 public sealed record AcceptedVisualBibleEntry(Guid Id, int Version, VisualBibleKind Kind, string Name, string Guidance,
     string? Outfit, string? Expression, IReadOnlyList<string> ReferenceIds);
+
+public sealed record VisualBibleImpact(IReadOnlyList<VisualBiblePanelImpact> Panels);
+public sealed record VisualBiblePanelImpact(
+    int Number, bool HasUnknownProvenance, IReadOnlyList<VisualBibleDependencyChange> Changes);
+public sealed record VisualBibleDependencyChange(
+    VisualBibleChangeKind Kind, string EntryName, int AcceptedEntryVersion, int? CurrentEntryVersion,
+    string? ReferenceName, string? AcceptedReferenceVersion, string? CurrentReferenceVersion);
+
+public enum VisualBibleChangeKind
+{
+    EntryChanged,
+    EntryRemoved,
+    CharacterRenamed,
+    CharacterRemoved,
+    ReferenceUnlinked,
+    ReferenceUnavailable,
+    ReferenceChanged,
+    ReferenceLinkOutdated
+}
