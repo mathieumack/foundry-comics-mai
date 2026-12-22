@@ -82,7 +82,7 @@
                     }
                     <div hidden="@(activeTab != StudioTab.Story)">
                         <ComicScriptEditor @key="project.ProjectId" ProjectId="project.ProjectId" Active="@(activeTab == StudioTab.Story)"
-                                           Locked="isSubmitting" Idea="project.SourceIdea" Template="selectedTemplate" Characters="characters"
+                                           Locked="isSubmitting" Idea="@project.SourceIdea" Template="selectedTemplate" Characters="characters"
                                            SourceBoard="generationResult" DirtyChanged="dirty => isScriptDirty = dirty"
                                            ContinueToStoryboard="() => activeTab = StudioTab.StoryboardDraft" />
                     </div>

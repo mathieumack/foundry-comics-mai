@@ -33,7 +33,7 @@ The [editable Excalidraw source](images/functional-workflow.excalidraw) accompan
 
 1. Start a new story, enter the idea, and select the comic format.
 2. Choose **Open my script** (`Ouvrir mon scénario`) to write before generating artwork, or ask MAI to prepare scene prompts. These prompt suggestions are an in-memory draft until you submit a board.
-3. In **Story** (`Histoire`), write and save the script independently of artwork. Under **Characters** (`Personnages`), add named project characters and optionally upload PNG/JPEG reference images.
+3. In **Story** (`Histoire`), write and save the script independently of artwork, or [prepare a proposal in the background](#prepare-my-comic-in-the-background). Under **Characters** (`Personnages`), add named project characters and optionally upload PNG/JPEG reference images.
 4. For a guided board, continue to **Storyboard** to [draft the layout](#draft-a-storyboard) from the saved script, then explicitly approve and illustrate that revision.
 5. To work free-form instead, open **Board to illustrate** (`Planche à illustrer`), choose a layout, edit or reorder panel prompts, and select the characters. Changing the layout rebuilds the slots. Neither the script nor the editorial storyboard updates these prompts automatically.
 6. In free-form mode, choose whether to rewrite prompts, then select **Illustrate in free-form mode** (`Illustrer en mode libre`). Free-form submission does not require a script or approval.
@@ -51,6 +51,14 @@ The brief starts with a general audience, adventure tone, the chosen length (six
 Save the script in **Story** and reopen the project to pick up the latest saved revision. Each scene needs at least one panel, and the total must match the selected format: a three-panel strip, a five-panel dynamic page, a six-panel page, or a custom length of one to eight panels. Move panels within or between scenes without losing their dialogue or character associations. A stale save is rejected; reload to discard your unsaved changes and see the latest saved version. To delete a character used by the script, first remove their appearances and dialogue references and save.
 
 Older prompt-only boards open as before. If the project has no saved script, open one of its boards and choose **Story → Adapt this board** (`Adapter cette planche`). Adaptation copies saved prompts into the separate visual note fields and carries over available character IDs. It leaves missing positions, story facts, and dialogue unspecified; it does not modify the board. `/boards/new` remains available for free-form prompt-only generation.
+
+### Prepare my comic in the background
+
+In **Story**, choose **Prepare my comic** (`Préparer ma BD`) to request one text-only proposal from your brief and selected project characters. If there is no draft yet, it uses the project's starting idea and format. To change the brief or enter a missing idea, open the script editor first.
+
+You can leave and return to **Story**: it retrieves the same pending or finished preparation without submitting another request. Progress refreshes automatically while the page is open on **Story**; choose **Refresh preparation** (`Actualiser la préparation`) if needed. If dispatch is unconfirmed or delayed and retry becomes available, **Retry dispatch of this preparation** sends only the same stage. Failed, expired, unknown and stale stages are shown explicitly. A terminal stage is not restarted on that revision; continue editing or save a newer revision before preparing again.
+
+Open the prepared proposal and explicitly choose to replace the displayed draft. Unsaved changes require an additional confirmation; newer saved revisions make old results inapplicable. Save the script yourself, then choose **Continue to storyboard** (`Continuer vers le storyboard`). You can stop at the model-free storyboard: preparation does not request optional review, approve the storyboard or generate images.
 
 ### Request script proposals
 

@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Json;
 using MaiImageGenerator.Web.Models;
 using Microsoft.AspNetCore.Components.Forms;
@@ -110,6 +111,56 @@ public sealed class GenerationApiClient(HttpClient httpClient)
                 string.IsNullOrWhiteSpace(proposal.Ending)))
             throw new GenerationApiException("The API returned invalid comic-script proposals.");
         return proposals;
+    }
+
+    internal async Task<ComicPreparationStageStatus?> GetComicPreparationAsync(Guid projectId, CancellationToken token)
+    {
+        using var response = await httpClient.GetAsync(ComicPreparationPath(projectId), token);
+        await EnsureSuccessAsync(response, token);
+        var status = await response.Content.ReadFromJsonAsync<ComicPreparationStatus>(token);
+        if (status is not { SchemaVersion: 1 })
+            throw new GenerationApiException("The API returned an unsupported comic preparation status.");
+        return status.Creator is { } stage ? ValidatePreparationStage(stage) : null;
+    }
+
+    internal async Task<ComicPreparationStageStatus> StartComicPreparationAsync(
+        Guid projectId, ComicScriptProposalRequest request, CancellationToken token)
+    {
+        using var response = await httpClient.PostAsJsonAsync($"{ComicPreparationPath(projectId)}/creator", request, token);
+        return await ReadPreparationCommandAsync(response, token);
+    }
+
+    internal async Task<ComicPreparationStageStatus> RetryComicPreparationDispatchAsync(
+        Guid projectId, Guid stageId, CancellationToken token)
+    {
+        using var response = await httpClient.PostAsync($"{ComicPreparationPath(projectId)}/{stageId:D}/dispatch", null, token);
+        return await ReadPreparationCommandAsync(response, token);
+    }
+
+    private static string ComicPreparationPath(Guid projectId) => $"api/projects/{projectId:D}/comic-preparation";
+
+    private static async Task<ComicPreparationStageStatus> ReadPreparationCommandAsync(
+        HttpResponseMessage response, CancellationToken token)
+    {
+        var unconfirmed = response.StatusCode == HttpStatusCode.ServiceUnavailable
+            && response.Content.Headers.ContentType?.MediaType == "application/json";
+        if (!unconfirmed)
+            await EnsureSuccessAsync(response, token);
+        var stage = ValidatePreparationStage(await response.Content.ReadFromJsonAsync<ComicPreparationStageStatus>(token));
+        if (unconfirmed && stage.State != ComicPreparationState.DispatchUnconfirmed)
+            throw new GenerationApiException("The API did not confirm comic preparation dispatch.", response.StatusCode);
+        return stage;
+    }
+
+    private static ComicPreparationStageStatus ValidatePreparationStage(ComicPreparationStageStatus? stage)
+    {
+        if (stage is null || stage.Id == Guid.Empty || stage.ScriptRevision < 0 ||
+            stage.Deadline == default || !Enum.IsDefined(stage.State) ||
+            (stage.State == ComicPreparationState.Completed && (stage.Proposal is not { SchemaVersion: 1 } proposal ||
+                proposal.Revision != stage.ScriptRevision || string.IsNullOrWhiteSpace(proposal.StoryPromise) ||
+                string.IsNullOrWhiteSpace(proposal.Ending) || proposal.Scenes is not { Count: > 0 })))
+            throw new GenerationApiException("The API returned an invalid comic preparation stage.");
+        return stage;
     }
 
     public async Task<ComicScriptReview?> GetComicScriptReviewAsync(

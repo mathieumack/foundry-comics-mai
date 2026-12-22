@@ -26,6 +26,11 @@ public sealed class ComicScriptProposalEditorTests
         using var http = new HttpClient(new ScriptHandler(async (request, token) =>
         {
             var resource = $"/api/projects/{projectId:D}/comic-script";
+            if (request.RequestUri!.AbsolutePath == $"/api/projects/{projectId:D}/comic-preparation")
+            {
+                Assert.Equal(HttpMethod.Get, request.Method);
+                return Json(new { SchemaVersion = 1, Creator = (object?)null });
+            }
             if (request.Method == HttpMethod.Post)
             {
                 Assert.Equal($"{resource}/proposals", request.RequestUri!.AbsolutePath);

@@ -61,7 +61,9 @@ L’interface générale utilise des jetons de thème CSS et des composants Radz
 
 ## Préparation de BD en arrière-plan
 
-Le chemin de base authentifié est `/api/projects/{projectId}/comic-preparation`. Seul le propriétaire peut soumettre, lire ou remettre en file une étape. Les projets appartenant à un autre utilisateur, absents, non BD ou en cours de suppression ne sont pas exposés. Les routes actuelles de l’éditeur et du mode libre restent inchangées ; aucune interface de préparation n’est encore fournie.
+Le chemin de base authentifié est `/api/projects/{projectId}/comic-preparation`. Seul le propriétaire peut soumettre, lire ou remettre en file une étape. Les projets appartenant à un autre utilisateur, absents, non BD ou en cours de suppression ne sont pas exposés.
+
+L’atelier du projet s’ouvre sur **Histoire**, où **Préparer ma BD** appelle l’étape de création ci-dessous. À l’ouverture ou au retour dans Histoire, l’éditeur lit l’étape enregistrée ; il actualise périodiquement une étape active et permet aussi une actualisation manuelle. Aucune notification n’est nécessaire, et ni l’ouverture ni l’actualisation ne soumet de commande. Une réponse non confirmée déclenche des lectures du statut, pas un nouvel envoi de la commande de création. L’auteur peut explicitement remettre en file la même étape si elle est admissible. Une préparation obsolète ou terminée ne redémarre jamais automatiquement. Avant de charger une proposition dans le brouillon local, l’éditeur relit l’étape et vérifie que le scénario n’a pas changé pendant la lecture ; il demande confirmation avant de remplacer des modifications non enregistrées. La persistance nécessite toujours l’enregistrement avec contrôle de révision. Les propositions au premier plan et la relecture facultative restent distinctes ; cette action ne demande aucune relecture, n’approuve aucun storyboard et ne soumet aucune illustration.
 
 | Méthode et suffixe | Contrat |
 | --- | --- |

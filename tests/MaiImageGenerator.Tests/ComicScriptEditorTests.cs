@@ -38,6 +38,11 @@ public sealed class ComicScriptEditorTests
         var service = new ProjectService(context, null!);
         using var http = new HttpClient(new ScriptHandler(async (request, token) =>
         {
+            if (request.RequestUri!.AbsolutePath == $"/api/projects/{projectId:D}/comic-preparation")
+            {
+                Assert.Equal(HttpMethod.Get, request.Method);
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { SchemaVersion = 1, Creator = (object?)null }) };
+            }
             Assert.Equal($"/api/projects/{projectId:D}/comic-script", request.RequestUri!.AbsolutePath);
             if (request.Method == HttpMethod.Put)
             {

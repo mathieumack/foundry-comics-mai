@@ -5,6 +5,71 @@
 <section class="surface" aria-label="Scénario">
     <h2>Scénario</h2>
     <p class="hint">Enregistrez votre histoire et vos dialogues sans lancer d’images. Les champs narratifs laissés vides restent non renseignés.</p>
+    @if (loaded && !loading)
+    {
+        <fieldset>
+            <legend>Préparation en arrière-plan</legend>
+            <p class="hint">Préparez une proposition de scénario à partir du brief, sans modifier votre texte ni lancer d’images. Vous pourrez fermer cet atelier et retrouver la préparation.</p>
+            @if (Characters.Count > 0)
+            {
+                <details>
+                    <summary>Personnages à inclure dans les propositions (@creatorCharacterIds.Count)</summary>
+                    @foreach (var character in Characters)
+                    {
+                        <label class="field" @key="character.Id">
+                            <input type="checkbox" checked="@creatorCharacterIds.Contains(character.Id)"
+                                   disabled="@DraftLocked" @onchange="args => SelectCreatorCharacter(character.Id, args.Value is true)" /> @character.Name
+                        </label>
+                    }
+                </details>
+            }
+            @if (preparation is null || MayStartNewPreparation)
+            {
+                <button type="button" class="btn primary" disabled="@(!CanStartPreparation)" @onclick="StartPreparationAsync">Préparer ma BD</button>
+                @if (string.IsNullOrWhiteSpace(PreparationIdea))
+                {
+                    <p class="hint">Écrivez un scénario et renseignez son idée pour préparer une proposition.</p>
+                }
+            }
+            <button type="button" class="btn quiet" disabled="@preparationCommand" @onclick="RefreshPreparationAsync">Actualiser la préparation</button>
+            @if (!dirty && PreparationUsesDifferentRevision)
+            {
+                <button type="button" class="btn quiet" disabled="@DraftLocked" @onclick="LoadAsync">Recharger le scénario enregistré</button>
+            }
+            <p role="status">@PreparationMessage</p>
+            @if (preparationReadError is not null) { <p class="error" role="alert">@preparationReadError</p> }
+            @if (preparationActionError is not null) { <p class="error" role="alert">@preparationActionError</p> }
+            @if (CanRetryPreparation)
+            {
+                <button type="button" class="btn" disabled="@(DraftLocked || preparationCommand)" @onclick="RetryPreparationDispatchAsync">Réessayer l’envoi de cette préparation</button>
+            }
+            @if (PreparedProposal is { } prepared)
+            {
+                <details @key="preparation!.Id">
+                    <summary>Voir la proposition préparée</summary>
+                    <p><strong>Promesse :</strong> @prepared.StoryPromise</p>
+                    <p><strong>Fin :</strong> @prepared.Ending</p>
+                    <ol>
+                        @foreach (var panel in prepared.Scenes.SelectMany(scene => scene.Panels))
+                        {
+                            <li>@panel.VisibleAction</li>
+                        }
+                    </ol>
+                    <p class="hint">La proposition remplace uniquement le brouillon affiché. Enregistrez ensuite le scénario pour continuer vers le storyboard.</p>
+                    @if (confirmPreparationReplacement)
+                    {
+                        <p role="status">Le brouillon contient des modifications non enregistrées.</p>
+                        <button type="button" class="btn" disabled="@(!CanUsePreparedProposal)" @onclick="ApplyPreparedProposalAsync">Confirmer le remplacement du brouillon</button>
+                        <button type="button" class="btn quiet" @onclick="() => confirmPreparationReplacement = false">Garder mes modifications</button>
+                    }
+                    else
+                    {
+                        <button type="button" class="btn" disabled="@(!CanUsePreparedProposal)" @onclick="SelectPreparedProposalAsync">Remplacer le brouillon par la proposition préparée</button>
+                    }
+                </details>
+            }
+        </fieldset>
+    }
     @if (error is not null) { <p class="error" role="alert">@error</p> }
     @if (loading) { <p role="status">Ouverture du scénario…</p> }
     else if (!loaded)
@@ -56,24 +121,11 @@
         <fieldset disabled="@DraftLocked">
             <legend>Propositions de scénario</legend>
             <p class="hint">MAI propose une histoire sans lancer d’images. Vos textes ne changent pas avant votre choix.</p>
-            @if (Characters.Count > 0)
-            {
-                <details>
-                    <summary>Personnages à inclure (@creatorCharacterIds.Count)</summary>
-                    @foreach (var character in Characters)
-                    {
-                        <label class="field" @key="character.Id">
-                            <input type="checkbox" checked="@creatorCharacterIds.Contains(character.Id)"
-                                   @onchange="args => SelectCreatorCharacter(character.Id, args.Value is true)" /> @character.Name
-                        </label>
-                    }
-                </details>
-            }
-            <button type="button" class="btn" disabled="@(reloadRequired || string.IsNullOrWhiteSpace(draft.Brief.Idea))"
+            <button type="button" class="btn" disabled="@(reloadRequired || PreparationIsPending || string.IsNullOrWhiteSpace(draft.Brief.Idea))"
                     @onclick="() => CreateProposalsAsync(false)">Proposer un scénario</button>
             @if (proposals.Count == 1)
             {
-                <button type="button" class="btn" disabled="@reloadRequired" @onclick="() => CreateProposalsAsync(true)">Demander deux variantes</button>
+                <button type="button" class="btn" disabled="@(reloadRequired || PreparationIsPending)" @onclick="() => CreateProposalsAsync(true)">Demander deux variantes</button>
             }
             @if (generating) { <p role="status">Création de propositions en cours…</p> }
             @if (proposals.Count > 0)
@@ -251,7 +303,10 @@
     {
         if (creatorCharacterIds.RemoveWhere(id => Characters.All(character => character.Id != id)) > 0)
             ClearProposals();
-        return Active && !attempted ? LoadAsync() : Task.CompletedTask;
+        var activating = Active && !wasStoryActive;
+        wasStoryActive = Active;
+        if (!activating) return Task.CompletedTask;
+        return !attempted ? LoadAsync() : loaded ? RefreshPreparationAsync() : Task.CompletedTask;
     }
 
     private async Task LoadAsync()
@@ -265,6 +320,7 @@
             var result = await GenerationClient.GetComicScriptAsync(ProjectId, token);
             token.ThrowIfCancellationRequested();
             draft = result;
+            DraftChanged();
             ClearProposals();
             reloadRequired = false;
             loaded = true;
@@ -282,6 +338,8 @@
             if (!token.IsCancellationRequested) error = "L’ouverture du scénario a expiré. Réessayez.";
         }
         finally { loading = false; }
+        if (loaded && !token.IsCancellationRequested)
+            await RefreshPreparationAsync();
     }
 
     private async Task SaveAsync()
@@ -295,6 +353,7 @@
             var saved = await GenerationClient.SaveComicScriptAsync(ProjectId, draft, token);
             token.ThrowIfCancellationRequested();
             draft = saved;
+            DraftChanged();
             ClearProposals();
             reloadRequired = false;
             dirty = false;
@@ -308,6 +367,8 @@
             if (!token.IsCancellationRequested) error = "L’enregistrement n’a pas été confirmé. Réessayez.";
         }
         finally { saving = false; }
+        if (!dirty && !token.IsCancellationRequested)
+            await RefreshPreparationAsync();
     }
 
     private Task StartAsync(GenerationResponse? board)
@@ -344,7 +405,7 @@
 
     private async Task CreateProposalsAsync(bool alternatives)
     {
-        if (draft is null || DraftLocked || reloadRequired || string.IsNullOrWhiteSpace(draft.Brief.Idea) ||
+        if (draft is null || DraftLocked || reloadRequired || PreparationIsPending || string.IsNullOrWhiteSpace(draft.Brief.Idea) ||
             alternatives && proposals.Count != 1) return;
 
         generating = true;
@@ -383,6 +444,11 @@
     private Task UseProposalAsync(ComicScriptDraft proposal)
     {
         if (DraftLocked || reloadRequired || !proposals.Contains(proposal)) return Task.CompletedTask;
+        return SetDraftFromProposalAsync(proposal);
+    }
+
+    private Task SetDraftFromProposalAsync(ComicScriptDraft proposal)
+    {
         var snapshot = JsonSerializer.SerializeToElement(proposal, JsonSerializerOptions.Web);
         draft = snapshot.Deserialize<ComicScriptDraft>(JsonSerializerOptions.Web)!;
         error = null;
@@ -446,6 +512,7 @@
 
     private Task ChangedAsync()
     {
+        DraftChanged();
         var scenes = draft!.Scenes;
         for (var s = 0; s < scenes.Count; s++)
         {
