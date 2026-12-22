@@ -13,7 +13,7 @@
     }
     @if (busy)
     {
-        <p role="status">@(loading ? "Ouverture du storyboard…" : "Enregistrement du storyboard…")</p>
+        <p role="status">@busyMessage</p>
     }
     @if (workspace is null)
     {
@@ -134,6 +134,7 @@
                 @if (Selected is { } panel && workspace.SourcePanels.FirstOrDefault(source => source.PanelId == panel.PanelId) is { } scriptPanel)
                 {
                     <h3>@PanelLabel(panel.PanelId)</h3>
+                    <p>Consigne visuelle : @(scriptPanel.VisualDescription ?? "Ajoutez une consigne, une action visible ou un instant représenté au scénario.")</p>
                     <p>Dialogue du scénario</p>
                     @if (scriptPanel.Dialogue is null)
                     {
@@ -197,6 +198,32 @@
             <button type="button" class="btn quiet" disabled="@busy" @onclick="ReloadAsync">Recharger le storyboard</button>
             <button type="button" class="btn quiet" @onclick="OpenScript">Ouvrir le scénario</button>
         </div>
+        @if (draft is { Revision: > 0 } && !IsStale && !Dirty)
+        {
+            <section aria-label="Approbation et illustration guidée">
+                <h3>Illustration guidée</h3>
+                <p class="hint">L’approbation ne lance aucun modèle. Seule l’illustration utilise les consignes visuelles, le cadrage et les personnages sauvegardés, sans réécriture automatique ni lettrage.</p>
+                @if (ScriptDirty)
+                {
+                    <p class="hint">Enregistrez le scénario modifié avant d’approuver ou d’illustrer.</p>
+                }
+                @if (CurrentApproval is { } approval)
+                {
+                    <p role="status">Storyboard v@approval.StoryboardRevision · scénario v@approval.ScriptRevision approuvés.</p>
+                    <button type="button" class="btn primary" disabled="@(busy || needsReload || ScriptDirty)"
+                            @onclick="SubmitAsync">Illustrer le storyboard approuvé</button>
+                }
+                else
+                {
+                    <button type="button" class="btn" disabled="@(busy || needsReload || ScriptDirty)"
+                            @onclick="ApproveAsync">@(draft.SubmittedApprovalId is null ? "Approuver cette révision" : "Approuver un nouvel envoi de cette révision")</button>
+                }
+            </section>
+        }
+        @if (submittedBoard is { } board)
+        {
+            <p role="status">Planche guidée envoyée. <a href="@($"/projects/{ProjectId:D}/boards/{board:D}")">Ouvrir la planche</a></p>
+        }
     }
 </section>
 
@@ -204,8 +231,10 @@
     [Parameter, EditorRequired] public Guid ProjectId { get; set; }
     [Parameter] public bool Active { get; set; }
     [Parameter] public IReadOnlyList<CharacterDraft> Characters { get; set; } = [];
+    [Parameter] public bool ScriptDirty { get; set; }
     [Parameter] public EventCallback<bool> DirtyChanged { get; set; }
     [Parameter] public EventCallback OpenScript { get; set; }
+    [Parameter] public EventCallback<GenerationResponse> BoardSubmitted { get; set; }
 
     private readonly CancellationTokenSource lifetime = new();
     private ComicStoryboardWorkspace? workspace;
@@ -213,10 +242,14 @@
     private ComicStoryboardMapping? proposal;
     private ElementReference heading, mappingHeading;
     private Guid selected;
+    private Guid? submittedBoard;
     private string? error;
-    private bool wasActive, busy, loading, loaded, needsReload, moveFocus;
+    private string? busyMessage;
+    private bool wasActive, busy, loaded, needsReload, moveFocus;
     private bool Dirty => proposal is not null || draft != workspace?.Draft;
     private bool IsStale => draft is not null && draft.ScriptRevision != workspace?.ScriptRevision;
+    private ComicStoryboardApproval? CurrentApproval => draft?.Approval is { } approval && draft.SubmittedApprovalId != approval.ApprovalId
+        ? approval : null;
     private ComicStoryboardPlacement? Selected => draft?.Placements.FirstOrDefault(panel => panel.PanelId == selected);
     private bool HasInvalidArea => draft?.Placements.Any(panel => panel.TextSafeArea?.FitsPanel() == false) == true;
 
@@ -242,18 +275,35 @@
             await LoadAsync();
     }
 
-    private Task LoadAsync() => RequestAsync(token => GenerationClient.GetComicStoryboardAsync(ProjectId, token), load: true);
+    private Task LoadAsync() => RequestAsync(token => GenerationClient.GetComicStoryboardAsync(ProjectId, token), "Ouverture du storyboard…");
 
     private Task SaveAsync() => draft is { } current && workspace is { } source && Dirty &&
         !IsStale && !needsReload && proposal is null && !HasInvalidArea && current.Placements.Count > 0
-        ? RequestAsync(async token => await GenerationClient.SaveComicStoryboardAsync(ProjectId, source, current, token), load: false)
+        ? RequestAsync(async token => await GenerationClient.SaveComicStoryboardAsync(ProjectId, source, current, token), "Enregistrement du storyboard…")
         : Task.CompletedTask;
 
-    private async Task RequestAsync(Func<CancellationToken, Task<ComicStoryboardWorkspace?>> request, bool load)
+    private Task ApproveAsync() => draft is { Revision: > 0 } current && CanUseApproval && CurrentApproval is null
+        ? RequestAsync(async token => await GenerationClient.ApproveComicStoryboardAsync(ProjectId, current, token), "Approbation du storyboard…")
+        : Task.CompletedTask;
+
+    private Task SubmitAsync() => workspace is { } source && draft is { } current && CanUseApproval && CurrentApproval is { } approval
+        ? RequestAsync(async token =>
+        {
+            var board = await GenerationClient.CreateGuidedBoardAsync(ProjectId,
+                new(current.ScriptRevision, current.Revision, approval.ApprovalId), token);
+            submittedBoard = board.GenerationId;
+            await BoardSubmitted.InvokeAsync(board);
+            return source with { Draft = current with { SubmittedApprovalId = approval.ApprovalId } };
+        }, "Envoi de la planche guidée…")
+        : Task.CompletedTask;
+
+    private bool CanUseApproval => !busy && !needsReload && !Dirty && !IsStale && !ScriptDirty;
+
+    private async Task RequestAsync(Func<CancellationToken, Task<ComicStoryboardWorkspace?>> request, string message)
     {
         if (busy) return;
         busy = true;
-        loading = load;
+        busyMessage = message;
         error = null;
         var token = lifetime.Token;
         try
@@ -279,7 +329,7 @@
         catch (OperationCanceledException)
         {
             if (!token.IsCancellationRequested)
-                error = load ? "L’ouverture du storyboard a expiré." : "L’enregistrement n’a pas été confirmé. Rechargez le storyboard en cas de conflit.";
+                error = "L’opération n’a pas été confirmée. Rechargez le storyboard pour vérifier son état.";
         }
         finally { busy = false; }
     }

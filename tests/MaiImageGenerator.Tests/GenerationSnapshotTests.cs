@@ -12,6 +12,7 @@ using Azure.Storage.Blobs.Models;
 using MaiImageGenerator.Api.Configuration;
 using MaiImageGenerator.Api.Contracts;
 using MaiImageGenerator.Api.Services;
+using MaiImageGenerator.Shared.Comics;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Generation;
@@ -61,6 +62,8 @@ public sealed class GenerationSnapshotTests
         Assert.Equal(4, document.SchemaVersion);
         Assert.False(BoardSubmissionLease.IsActive(project, DateTimeOffset.UtcNow));
         Assert.Equal(document.Id, response.Run!.RunId);
+        Assert.Equal(1, response.Run.SnapshotVersion);
+        Assert.Null(response.Run.StoryboardApproval);
         Assert.Equal("accepted-image", response.Run.Settings.ImageDeployment);
         Assert.Null(response.Run.Settings.ImageModelVersion);
         Assert.Equal(BoardInputVersions.PromptTemplate, response.Run.PromptTemplateVersion);
@@ -81,6 +84,187 @@ public sealed class GenerationSnapshotTests
         Assert.Equal("Accepted context", saved.Context);
         Assert.Equal("Accepted scene", Assert.Single(saved.Panels).Prompt);
         Assert.Equal(["hero"], saved.Panels[0].CharacterIds);
+    }
+
+    [Fact]
+    public async Task GuidedSubmission_UsesSavedInputs_AndFreezesSparseRightToLeftLayoutThroughRetryAndRedelivery()
+    {
+        var checkpoints = new Checkpoints();
+        await using var db = CreateContext(checkpoints);
+        var project = CreateProject();
+        var blobs = new MemoryBlobs();
+        var queue = new Queue(checkpoints);
+        var service = CreateApi(db, blobs, queue);
+        var draft = await SaveStoryboardAsync(db, project);
+        var approved = await new ComicStoryboardService(db).ApproveAsync(project, new(1, draft.Revision, null), default);
+        var approval = approved.Draft!.Approval!;
+        Assert.Empty(queue.Messages);
+        Assert.Empty(db.Generations.Local);
+        Assert.Empty(blobs.Content);
+
+        var request = new CreateGuidedBoardRequest(1, draft.Revision, approval.ApprovalId);
+        var response = await service.CreateGuidedBoardAsync(Owner, project, request, default);
+        var message = Assert.Single(queue.Messages).Body.ToObjectFromJson<BoardGenerationRequestMessage>()!;
+        var retained = checkpoints.Saved.Last();
+        var run = response.Run!;
+        Assert.Equal(2, run.SnapshotVersion);
+        Assert.False(response.RewritePrompt);
+        Assert.Equal(approval.ApprovalId, run.StoryboardApproval!.ApprovalId);
+        Assert.Equal(new[] { "Blue kite\nWide shot\nRoom overhead", "Red bicycle" }, response.Panels.Select(panel => panel.Prompt));
+        Assert.Equal(["hero"], response.Panels[0].CharacterIds);
+        Assert.Equal(new[] { 1, 3 }, run.StoryboardApproval.Placements.Select(panel => panel.Slot));
+        Assert.Equal(draft.Placements.Select(panel => panel.PanelId), run.StoryboardApproval.Placements.Select(panel => panel.PanelId));
+        Assert.Equal(ComicReadingDirection.RightToLeft, run.StoryboardApproval.ReadingDirection);
+        Assert.Null(response.Context);
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => service.CreateGuidedBoardAsync(Owner, project, request, default));
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() =>
+            new ComicStoryboardService(db).ApproveAsync(project, new(1, draft.Revision, null), default));
+        var reapproved = await new ComicStoryboardService(db).ApproveAsync(project, new(1, draft.Revision, approval.ApprovalId), default);
+        Assert.NotEqual(approval.ApprovalId, reapproved.Draft!.Approval!.ApprovalId);
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => service.CreateGuidedBoardAsync(Owner, project, request, default));
+        Assert.Single(queue.Messages);
+
+        var edited = ProjectService.ReadComicScript(project)!;
+        edited.Scenes[0].Panels[0].ImagePrompt = "New script, not accepted";
+        await new ProjectService(db, null!).SaveComicScriptAsync(project, edited, default);
+        project.ComicStoryboardJson = null;
+        retained.Panels[0].Prompt = "Mutable generation projection";
+        var frozen = JsonSerializer.Serialize(retained.InputSnapshot, Json);
+        await using var workerDb = CreateContext(new Checkpoints());
+        workerDb.Generations.Attach(retained);
+        var provider = new Provider
+        {
+            FailuresRemaining = 1,
+            ReplyImage = body => Png(body.Contains("Blue kite", StringComparison.Ordinal) ? SKColors.Blue : SKColors.Red)
+        };
+        var worker = CreateWorker(workerDb, blobs, provider);
+        await ProcessAsync(worker, message with { RewritePrompt = true }, retained, project);
+        Assert.Equal(GenerationStatus.Completed, retained.Status);
+        Assert.Equal(3, provider.Requests.Count);
+        var wide = provider.Requests.Where(body => body.Contains("Blue kite", StringComparison.Ordinal));
+        Assert.All(wide, body => Assert.Equal(1365, JsonDocument.Parse(body).RootElement.GetProperty("width").GetInt32()));
+        Assert.All(provider.Requests.Where(body => body.Contains("Red bicycle", StringComparison.Ordinal)),
+            body => Assert.Equal(1024, JsonDocument.Parse(body).RootElement.GetProperty("width").GetInt32()));
+        Assert.All(provider.Requests, body =>
+        {
+            Assert.DoesNotContain("not accepted", body);
+            Assert.DoesNotContain("Mutable generation projection", body);
+            Assert.DoesNotContain("Dialogue excluded", body);
+        });
+        using var bitmap = SKBitmap.Decode(blobs.Content["generations/" + retained.BoardBlobName].ToArray());
+        Assert.Equal(SKColors.Blue, bitmap.GetPixel(1700, 200));
+        Assert.Equal(SKColors.Red, bitmap.GetPixel(100, 1300));
+        Assert.Equal(SKColors.White, bitmap.GetPixel(1700, 1300));
+
+        await ProcessAsync(worker, message, retained, project);
+        Assert.Equal(3, provider.Requests.Count);
+        Assert.Single(retained.Attempts);
+        Assert.Equal(frozen, JsonSerializer.Serialize(retained.InputSnapshot, Json));
+    }
+
+    [Fact]
+    public async Task GuidedSubmission_RejectsMissingForeignAndMismatchedApprovalsBeforeAnySideEffects()
+    {
+        var checkpoints = new Checkpoints();
+        await using var db = CreateContext(checkpoints);
+        var project = CreateProject();
+        var blobs = new MemoryBlobs();
+        var queue = new Queue(checkpoints);
+        var service = CreateApi(db, blobs, queue);
+        var storyboards = new ComicStoryboardService(db);
+        var draft = await SaveStoryboardAsync(db, project);
+        var reviewId = Guid.NewGuid();
+        var findingId = Guid.NewGuid();
+        project.ComicScriptReviewsJson = JsonSerializer.Serialize(new[]
+        {
+            new ComicScriptReview(1, reviewId, 1, 1, "test-review/1", null,
+                [new ComicScriptFinding(findingId, draft.Placements[0].SceneId, draft.Placements[0].PanelId,
+                    "missing-action", "low", "Advice", "Show the takeoff.", "high")],
+                new AiGenerationTrace())
+        }, Json);
+        var review = await new ComicScriptReviewService(db).DecideAsync(project, reviewId, findingId, new(1, 1, 1, "accepted"), default);
+        Assert.Equal("accepted", Assert.Single(review!.Findings).Decision!.Disposition);
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() =>
+            service.CreateGuidedBoardAsync(Owner, project, new(1, draft.Revision, Guid.NewGuid()), default));
+
+        var approved = await storyboards.ApproveAsync(project, new(1, draft.Revision, null), default);
+        var request = new CreateGuidedBoardRequest(1, draft.Revision, approved.Draft!.Approval!.ApprovalId);
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => service.CreateGuidedBoardAsync("other-owner", project, request, default));
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => service.CreateGuidedBoardAsync(Owner, project, request with { ApprovalId = Guid.NewGuid() }, default));
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => service.CreateGuidedBoardAsync(Owner, project, request with { StoryboardRevision = request.StoryboardRevision + 1 }, default));
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => service.CreateGuidedBoardAsync(Owner, project, request with { ScriptRevision = 0 }, default));
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => storyboards.ApproveAsync(project, new(2, draft.Revision, null), default));
+        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<CreateGuidedBoardRequest>(
+            """{"scriptRevision":1,"storyboardRevision":1,"template":2,"panels":[{"prompt":"Override"}]}""", Json));
+        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<ApproveComicStoryboardRequest>(
+            """{"scriptRevision":1,"storyboardRevision":1,"ownerId":"another-owner"}""", Json));
+        Assert.Empty(queue.Messages);
+        Assert.Empty(checkpoints.Saved);
+        Assert.Empty(blobs.Content);
+        Assert.False(BoardSubmissionLease.IsActive(project, DateTimeOffset.UtcNow));
+    }
+
+    [Theory]
+    [InlineData("script")]
+    [InlineData("storyboard")]
+    [InlineData("submission")]
+    public async Task GuidedSubmission_ProjectWriteThatWinsTheLeaseFencePreventsStaleEnqueue(string winner)
+    {
+        var committed = new ProjectCheckpoint();
+        var writerChecks = new Checkpoints { ProjectStore = committed };
+        await using var writer = CreateContext(writerChecks);
+        var project = CreateProject();
+        var draft = await SaveStoryboardAsync(writer, project);
+        var approved = await new ComicStoryboardService(writer).ApproveAsync(project, new(1, draft.Revision, null), default);
+        var request = new CreateGuidedBoardRequest(1, draft.Revision, approved.Draft!.Approval!.ApprovalId);
+        var staleProject = Clone(committed.Saved!);
+        var acquireReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var readerChecks = new Checkpoints
+        {
+            ProjectStore = committed,
+            BeforeSave = async context =>
+            {
+                var pending = Assert.Single(context.Projects.Local);
+                Assert.True(BoardSubmissionLease.IsActive(pending, DateTimeOffset.UtcNow));
+                Assert.Equal(request.ApprovalId, ComicStoryboardService.Read(pending)!.Draft!.SubmittedApprovalId);
+                acquireReached.SetResult();
+                await resume.Task;
+            }
+        };
+        await using var reader = CreateContext(readerChecks);
+        reader.Projects.Attach(staleProject);
+        var blobs = new MemoryBlobs();
+        var queue = new Queue(writerChecks);
+        var contender = CreateApi(reader, blobs, queue).CreateGuidedBoardAsync(Owner, staleProject, request, default);
+        try
+        {
+            await acquireReached.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            if (winner == "script")
+            {
+                var script = ProjectService.ReadComicScript(project)!;
+                script.Scenes[0].Panels[0].Dialogue![0].Text = "Edited dialogue";
+                await new ProjectService(writer, null!).SaveComicScriptAsync(project, script, default);
+            }
+            else if (winner == "storyboard")
+            {
+                await new ComicStoryboardService(writer).SaveAsync(project, new(1, draft.Revision, 1, BoardTemplate.Dynamic1,
+                    [draft.Placements[0] with { Slot = 2, FramingNotes = "New framing" }, draft.Placements[1]], []), default);
+            }
+            else
+            {
+                await CreateApi(writer, blobs, queue).CreateGuidedBoardAsync(Owner, project, request, default);
+            }
+        }
+        finally { resume.TrySetResult(); }
+
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => contender);
+        Assert.Empty(readerChecks.Saved);
+        Assert.Empty(blobs.Content);
+        Assert.Equal(winner == "submission" ? 1 : 0, queue.Messages.Count);
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() =>
+            CreateApi(writer, blobs, queue).CreateGuidedBoardAsync(Owner, project, request, default));
+        Assert.Equal(winner == "submission" ? 1 : 0, queue.Messages.Count);
     }
 
     [Theory]
@@ -333,9 +517,39 @@ public sealed class GenerationSnapshotTests
 
     private static ProjectDocument CreateProject() => new()
     {
-        Id = Guid.NewGuid().ToString("D"), OwnerId = Owner, Context = "Accepted context",
+        Id = Guid.NewGuid().ToString("D"), OwnerId = Owner, Title = "Accepted title", Context = "Accepted context",
         Characters = [new ProjectCharacter { Id = "hero", Name = "Accepted identity" }]
     };
+
+    private static async Task<ComicStoryboardDraft> SaveStoryboardAsync(MaiImageGeneratorDbContext db, ProjectDocument project)
+    {
+        var script = new ComicScriptDraft
+        {
+            Revision = 1,
+            Brief = new() { Format = ComicScriptFormat.Custom, TargetPanelCount = 2, ReadingDirection = ComicReadingDirection.RightToLeft },
+            Scenes = [new()
+            {
+                Id = Guid.NewGuid(), Order = 1,
+                Panels =
+                [
+                    new() { Id = Guid.NewGuid(), Order = 1, ImagePrompt = "Blue kite", Framing = "Wide shot",
+                        Characters = [new() { CharacterId = "hero" }],
+                        Dialogue = [new() { Order = 1, SpeakerId = "hero", Text = "Dialogue excluded" }] },
+                    new() { Id = Guid.NewGuid(), Order = 2, VisibleAction = "Red bicycle" }
+                ]
+            }]
+        };
+        project.ComicScriptJson = JsonSerializer.Serialize(script, Json);
+        db.Attach(project);
+        var scene = script.Scenes[0];
+        var saved = await new ComicStoryboardService(db).SaveAsync(project, new(1, 0, 1, BoardTemplate.Dynamic2,
+            [new(scene.Id, scene.Panels[0].Id, 1, "Room overhead", null),
+                new(scene.Id, scene.Panels[1].Id, 3, null, null)], []), default);
+        return saved.Draft!;
+    }
+
+    private static ProjectDocument Clone(ProjectDocument project) =>
+        JsonSerializer.Deserialize<ProjectDocument>(JsonSerializer.Serialize(project, Json), Json)!;
 
     private static GenerationDocument CreateDocument(ProjectDocument project) => new()
     {
@@ -395,10 +609,10 @@ public sealed class GenerationSnapshotTests
         (Task)typeof(Worker.GenerationService).GetMethod("ProcessAsync", BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(worker, [message, document, project, CancellationToken.None])!;
 
-    private static byte[] Png()
+    private static byte[] Png(SKColor? color = null)
     {
         using var image = new SKBitmap(2, 2);
-        image.Erase(SKColors.Transparent);
+        image.Erase(color ?? SKColors.Transparent);
         using var data = image.Encode(SKEncodedImageFormat.Png, 100);
         return data.ToArray();
     }
@@ -406,13 +620,39 @@ public sealed class GenerationSnapshotTests
     private sealed class Checkpoints : SaveChangesInterceptor
     {
         public List<GenerationDocument> Saved { get; } = [];
-        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData,
+        public ProjectCheckpoint? ProjectStore { get; init; }
+        public Func<MaiImageGeneratorDbContext, Task>? BeforeSave { get; init; }
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData,
             InterceptionResult<int> result, CancellationToken cancellationToken = default)
         {
-            eventData.Context!.ChangeTracker.DetectChanges();
-            Saved.AddRange(eventData.Context.Set<GenerationDocument>().Local.Select(document =>
+            var db = (MaiImageGeneratorDbContext)eventData.Context!;
+            if (BeforeSave is not null)
+                await BeforeSave(db);
+            db.ChangeTracker.DetectChanges();
+            ProjectStore?.Commit(db);
+            Saved.AddRange(db.Generations.Local.Select(document =>
                 JsonSerializer.Deserialize<GenerationDocument>(JsonSerializer.Serialize(document, Json), Json)!));
-            return ValueTask.FromResult(InterceptionResult<int>.SuppressWithResult(1));
+            return InterceptionResult<int>.SuppressWithResult(1);
+        }
+    }
+
+    private sealed class ProjectCheckpoint
+    {
+        public ProjectDocument? Saved { get; private set; }
+
+        public void Commit(MaiImageGeneratorDbContext db)
+        {
+            foreach (var entry in db.ChangeTracker.Entries<ProjectDocument>().Where(entry => entry.State == EntityState.Modified))
+            {
+                var etag = entry.Property(project => project.ETag);
+                Assert.True(etag.Metadata.IsConcurrencyToken);
+                if (etag.OriginalValue != Saved?.ETag)
+                    throw new DbUpdateConcurrencyException("A newer project ETag committed the write.");
+                etag.CurrentValue = Guid.NewGuid().ToString("N");
+                Saved = Clone(entry.Entity);
+                entry.OriginalValues.SetValues(entry.CurrentValues);
+                entry.State = EntityState.Unchanged;
+            }
         }
     }
 
@@ -444,14 +684,20 @@ public sealed class GenerationSnapshotTests
     {
         public List<string> Requests { get; } = [];
         public int FailuresRemaining { get; set; }
+        public Func<string, byte[]>? ReplyImage { get; init; }
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
-            Requests.Add(await request.Content!.ReadAsStringAsync(token));
-            var fail = FailuresRemaining-- > 0;
+            var body = await request.Content!.ReadAsStringAsync(token);
+            bool fail;
+            lock (Requests)
+            {
+                Requests.Add(body);
+                fail = FailuresRemaining-- > 0;
+            }
             return new HttpResponseMessage(fail ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK)
             {
                 Content = new StringContent(fail ? """{"error":{"code":"unavailable"}}""" :
-                    $$"""{"data":[{"b64_json":"{{Convert.ToBase64String(Png())}}"}]}""", Encoding.UTF8, "application/json")
+                    $$"""{"data":[{"b64_json":"{{Convert.ToBase64String(ReplyImage?.Invoke(body) ?? Png())}}"}]}""", Encoding.UTF8, "application/json")
             };
         }
     }

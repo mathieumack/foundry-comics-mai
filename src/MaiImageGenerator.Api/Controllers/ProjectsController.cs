@@ -202,6 +202,29 @@ public sealed class ProjectsController(
         }
     }
 
+    [HttpPost("{projectId:guid}/comic-storyboard/approval")]
+    [RequestSizeLimit(4 * 1024)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<ComicStoryboardWorkspace>> ApproveComicStoryboard(
+        Guid projectId, ApproveComicStoryboardRequest request, [FromServices] ComicStoryboardService storyboards,
+        CancellationToken cancellationToken)
+    {
+        var result = await GetProjectAsync(projectId, cancellationToken);
+        if (result.Result is not null)
+            return result.Result;
+        if (result.Project!.Type != ProjectType.Comic)
+            return NotFound();
+
+        try
+        {
+            return Ok(await storyboards.ApproveAsync(result.Project, request, cancellationToken));
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict(new ProblemDetails { Detail = "Reload the saved storyboard before approving this revision." });
+        }
+    }
+
     [HttpPut("{projectId:guid}")]
     public async Task<ActionResult<ProjectResponse>> Update(
         Guid projectId,
@@ -456,6 +479,38 @@ public sealed class ProjectsController(
         catch (ArgumentException exception)
         {
             return BadRequest(new ProblemDetails { Title = "Invalid board request", Detail = exception.Message });
+        }
+    }
+
+    [HttpPost("{projectId:guid}/guided-boards")]
+    [RequestSizeLimit(4 * 1024)]
+    public async Task<ActionResult<GenerationResponse>> CreateGuidedBoard(
+        Guid projectId, CreateGuidedBoardRequest request, CancellationToken cancellationToken)
+    {
+        var result = await GetProjectAsync(projectId, cancellationToken);
+        if (result.Result is not null)
+            return result.Result;
+        if (result.Project!.Type != ProjectType.Comic)
+            return NotFound();
+
+        try
+        {
+            var board = await generationService.CreateGuidedBoardAsync(
+                result.OwnerId!, result.Project, request, cancellationToken);
+            return CreatedAtAction(nameof(GenerationsController.Get), "Generations",
+                new { generationId = board.GenerationId }, board);
+        }
+        catch (ArgumentException exception)
+        {
+            return BadRequest(new ProblemDetails { Title = "Invalid guided board request", Detail = exception.Message });
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict(new ProblemDetails
+            {
+                Title = "Storyboard submission conflict",
+                Detail = "The approval is missing, changed or already used, or a submission is in progress. Reload the storyboard."
+            });
         }
     }
 

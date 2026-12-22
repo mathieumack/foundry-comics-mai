@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using Azure.Storage.Blobs;
 using MaiImageGenerator.Api.Configuration;
+using MaiImageGenerator.Shared.Comics;
 using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Generation;
 using MaiImageGenerator.Shared.Services;
@@ -36,7 +37,8 @@ public sealed class GenerationSnapshotStore(BlobServiceClient blobs, IOptions<Fo
         GenerationDocument document,
         ProjectDocument project,
         IReadOnlyDictionary<string, ReferenceDocument> references,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ApprovedComicStoryboard? approval = null)
     {
         if (document.OwnerId != project.OwnerId || document.ProjectId != project.Id)
         {
@@ -89,6 +91,7 @@ public sealed class GenerationSnapshotStore(BlobServiceClient blobs, IOptions<Fo
 
         return new GenerationInputSnapshot
         {
+            Version = approval is null ? 1 : 2,
             RunId = document.Id,
             AcceptedAt = document.CreatedAt,
             Title = document.Title,
@@ -97,7 +100,8 @@ public sealed class GenerationSnapshotStore(BlobServiceClient blobs, IOptions<Fo
             RewritePrompt = document.RewritePrompt,
             Template = document.Template,
             PromptTemplateVersion = BoardInputVersions.PromptTemplate,
-            LayoutVersion = BoardInputVersions.Layout,
+            LayoutVersion = approval is null ? BoardInputVersions.Layout : BoardInputVersions.GuidedLayout,
+            StoryboardApproval = approval,
             Settings = new GenerationModelSettings
             {
                 PromptDeployment = settings.PromptModel,

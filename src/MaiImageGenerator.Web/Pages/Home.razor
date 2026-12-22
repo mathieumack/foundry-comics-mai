@@ -95,7 +95,8 @@
                     }
                     <div hidden="@(activeTab != StudioTab.StoryboardDraft)">
                         <ComicStoryboardEditor @key="project.ProjectId" ProjectId="project.ProjectId" Active="@(activeTab == StudioTab.StoryboardDraft)"
-                                               Characters="characters" DirtyChanged="dirty => isStoryboardDirty = dirty"
+                                               Characters="characters" ScriptDirty="isScriptDirty" DirtyChanged="dirty => isStoryboardDirty = dirty"
+                                               BoardSubmitted="AddGuidedBoard"
                                                OpenScript="() => activeTab = StudioTab.Story" />
                     </div>
                 }
@@ -105,6 +106,10 @@
                     <section class="surface" role="status" aria-label="Diagnostic du résultat">
                         <strong>@ResultLabel</strong>
                         <p>@StatusLabel(result.Status) · @result.CompletedPanelCount illustrées · @ResultFailedPanelCount en échec · @result.PanelCount au total</p>
+                        @if (AcceptedStoryboard is { } approved)
+                        {
+                            <p>Planche guidée · storyboard v@approved.StoryboardRevision · scénario v@approved.ScriptRevision</p>
+                        }
                         @if (result.Budget is { } budget)
                         {
                             <details>
@@ -170,6 +175,8 @@
                     <div class="editor-layout">
                         <section class="surface">
                             <span class="eyebrow">Le storyboard</span><h2>Chaque case raconte quelque chose.</h2>
+                            @if (AcceptedStoryboard is null)
+                            {
                             <details open="@(panels.All(p => string.IsNullOrWhiteSpace(p.Prompt)))">
                                 <summary>Partir d'une idée</summary>
                                 <label class="field" for="story-description">Racontez l'aventure</label>
@@ -178,6 +185,7 @@
                             </details>
                             <AiTraceMetadata Traces="scaffoldTraces" Label="Story scaffold requests" />
                             <label class="field" for="board-title">Titre de la planche</label><input class="text" id="board-title" @bind="boardTitle" @bind:event="oninput" disabled="@EditingLocked" />
+                            }
                             <div class="panel-picks" role="group" aria-label="Choisir une case">
                                 @for (var index = 0; index < panels.Count; index++)
                                 {
@@ -215,13 +223,16 @@
                                 }
                                 <label class="field" for="panel-prompt">Que se passe-t-il dans la case @(selectedPanel + 1) ?</label>
                                 <AiTraceMetadata Traces="panel.Traces" Images="false" Label="Prompt rewrite requests" />
-                                <textarea @key="panel.Id" class="text" id="panel-prompt" @bind="panel.Prompt" @bind:event="oninput" rows="5" disabled="@EditingLocked" placeholder="Cadrage, action, décor, dialogue…"></textarea>
+                                <textarea @key="panel.Id" class="text" id="panel-prompt" @bind="panel.Prompt" @bind:event="oninput" rows="5" disabled="@(EditingLocked || AcceptedStoryboard is not null)" placeholder="Cadrage, action, décor, dialogue…"></textarea>
                                 @if (characters.Count > 0)
                                 {
                                     <label class="field" for="panel-characters">Personnages présents</label>
-                                    <RadzenDropDown @bind-Value="panel.CharacterIds" TValue="IEnumerable<string>" Data="characters" TextProperty="Name" ValueProperty="Id" Multiple="true" Name="panel-characters" aria-label="Personnages présents dans la case" Disabled="EditingLocked" Style="width:100%" />
+                                    <RadzenDropDown @bind-Value="panel.CharacterIds" TValue="IEnumerable<string>" Data="characters" TextProperty="Name" ValueProperty="Id" Multiple="true" Name="panel-characters" aria-label="Personnages présents dans la case" Disabled="@(EditingLocked || AcceptedStoryboard is not null)" Style="width:100%" />
                                 }
-                                <div class="row-actions" style="margin-top:16px"><button class="btn quiet" disabled="@(EditingLocked || selectedPanel == 0)" @onclick="() => MovePanel(-1)">← Avant</button><button class="btn quiet" disabled="@(EditingLocked || selectedPanel == panels.Count - 1)" @onclick="() => MovePanel(1)">Après →</button></div>
+                                @if (AcceptedStoryboard is null)
+                                {
+                                    <div class="row-actions" style="margin-top:16px"><button class="btn quiet" disabled="@(EditingLocked || selectedPanel == 0)" @onclick="() => MovePanel(-1)">← Avant</button><button class="btn quiet" disabled="@(EditingLocked || selectedPanel == panels.Count - 1)" @onclick="() => MovePanel(1)">Après →</button></div>
+                                }
                                 @if (generationResult?.Panels.SingleOrDefault(p => p.Number == panel.GenerationPanelNumber) is { } savedPanel)
                                 {
                                     <PanelVersionEditor @key="(activeGenerationId, panel.Id)" Panel="savedPanel"
@@ -234,6 +245,8 @@
                                                         OnSelect="version => SelectPanelVersionAsync(savedPanel.Number, version)" />
                                 }
                             }
+                            @if (AcceptedStoryboard is null)
+                            {
                             <details><summary>Direction artistique & réglages</summary>
                                 <label class="field" for="description">Résumé du projet</label><textarea class="text" id="description" @bind="projectDescription" rows="3" disabled="@EditingLocked"></textarea>
                                 <label class="field" for="context">Ambiance commune</label><textarea class="text" id="context" @bind="context" rows="3" disabled="@EditingLocked"></textarea>
@@ -241,15 +254,16 @@
                                 <select class="text" id="board-template" value="@selectedTemplate" @onchange="ChangeTemplateAsync" disabled="@EditingLocked"><option value="@BoardTemplate.Standard">Classique · 6 cases</option><option value="@BoardTemplate.Storyline">Strip · 3 cases</option><option value="@BoardTemplate.Dynamic1">Dynamique · 5 cases</option><option value="@BoardTemplate.Dynamic2">Ouverture cinéma · 5 cases</option></select>
                                 <label class="checkline"><input type="checkbox" @bind="rewritePrompt" disabled="@EditingLocked" />Enrichir les consignes avec MAI</label>
                             </details>
+                            }
                             <div class="generation-box">
                                 @if (isGenerating)
                                 {
                                     <div role="status"><strong>Votre planche prend vie…</strong><p class="hint">@progressMessage</p><progress value="@generatedPanelCount" max="@panels.Count" aria-label="Cases illustrées"></progress><p class="hint">Vous pouvez quitter l'atelier et retrouver cette planche dans votre projet.</p></div>
                                 }
-                                else
+                                else if (AcceptedStoryboard is null)
                                 {
                                     <strong>@(activeGenerationId is null ? "Prêt pour le premier coup de crayon ?" : "Envie d'une nouvelle version ?")</strong>
-                                    <button class="btn primary" @onclick="GenerateBoardAsync" disabled="@EditingLocked"><RadzenIcon Icon="auto_awesome" />@(isSubmitting ? "Envoi…" : activeGenerationId is null ? "Illustrer ma planche" : "Générer une nouvelle version")</button>
+                                    <button class="btn primary" @onclick="GenerateBoardAsync" disabled="@EditingLocked"><RadzenIcon Icon="auto_awesome" />@(isSubmitting ? "Envoi…" : project is not null ? "Illustrer en mode libre" : activeGenerationId is null ? "Illustrer ma planche" : "Générer une nouvelle version")</button>
                                     <p class="hint">Les scènes sont sauvegardées au lancement. Une nouvelle génération ne remplace pas les versions précédentes du projet.</p>
                                 }
                                 @if (activeGenerationId is not null)

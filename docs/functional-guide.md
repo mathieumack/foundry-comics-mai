@@ -34,9 +34,9 @@ The [editable Excalidraw source](images/functional-workflow.excalidraw) accompan
 1. Start a new story, enter the idea, and select the comic format.
 2. Choose **Open my script** (`Ouvrir mon scénario`) to write before generating artwork, or ask MAI to prepare scene prompts. These prompt suggestions are an in-memory draft until you submit a board.
 3. In **Story** (`Histoire`), write and save the script independently of artwork. Under **Characters** (`Personnages`), add named project characters and optionally upload PNG/JPEG reference images.
-4. Continue to **Storyboard** to [draft the layout](#draft-a-storyboard) from the saved script, or open **Board to illustrate** (`Planche à illustrer`) to prepare visual prompts and select the characters appearing in each panel. Neither the script nor the draft storyboard updates these prompts automatically.
-5. Choose a layout and edit or reorder panel prompts. Changing the layout rebuilds the panel slots; review the editor before submitting.
-6. Choose whether to rewrite prompts, then generate a new board version.
+4. For a guided board, continue to **Storyboard** to [draft the layout](#draft-a-storyboard) from the saved script, then explicitly approve and illustrate that revision.
+5. To work free-form instead, open **Board to illustrate** (`Planche à illustrer`), choose a layout, edit or reorder panel prompts, and select the characters. Changing the layout rebuilds the slots. Neither the script nor the editorial storyboard updates these prompts automatically.
+6. In free-form mode, choose whether to rewrite prompts, then select **Illustrate in free-form mode** (`Illustrer en mode libre`). Free-form submission does not require a script or approval.
 7. In **Board to illustrate**, follow per-panel progress: the selected illustration and layout thumbnails update as each image becomes available, without waiting for the composed board. Changing the selected panel remains your choice.
 8. Inspect effective prompts and any panel errors. **Result** (`Résultat`) shows the assembled PNG after composition; download available panel PNGs and the composed board PNG.
 
@@ -74,7 +74,11 @@ Save the script, then open **Storyboard → Storyboard draft** (`Brouillon du st
 
 When switching templates, review the proposed mapping before applying it. Panels keep their relative reading order; smaller templates may leave panels unplaced. The editor names the panels that will be removed and asks you to confirm explicitly. Cancel to leave the draft unchanged. Confirmed removals affect the storyboard, not the script; unplaced script panels can be added to empty slots later. For seven- or eight-panel scripts, the Standard draft layout uses the existing two-column fallback. Save explicitly to persist the draft.
 
-The storyboard shows its own revision and the saved script revision it uses. If the script changes, review a proposed mapping to the new revision before saving again. Surviving panel IDs retain their storyboard notes and text-safe areas. A stale save never replaces a newer draft; reload to open the saved version. Preparing, previewing, editing and saving the storyboard makes no model requests and queues nothing. It does not approve any work or supply inputs to **Board to illustrate**, which remains usable without a storyboard.
+The storyboard shows its own revision and the saved script revision it uses. If the script changes, review a proposed mapping to the new revision before saving again. Surviving panel IDs retain their storyboard notes and text-safe areas. A stale save never replaces a newer draft; reload to open the saved version. Preparing, previewing, editing and saving the storyboard makes no model requests, queues nothing, and does not approve any work.
+
+Choose **Approve this revision** (`Approuver cette révision`) to approve the saved script, mapping and layout. Resolving editorial findings is not approval. Saving changes to the script or storyboard requires approving the current pair again. Approval makes no model calls. **Illustrate the approved storyboard** (`Illustrer le storyboard approuvé`) is a separate action that queues only the placed panels, preserving their reading direction and leaving unused slots blank. Each placed panel needs a saved visual prompt, visible action or depicted instant (used in that order). The API adds saved script framing and storyboard framing notes and uses the characters selected in the script. It does not rewrite prompts or use the dialogue field, text-safe rectangles or free-form context as image instructions.
+
+An approval authorizes one submission. If the request is stale or already used, reload the storyboard. If an upload or queue attempt failed or the response was lost, check the project’s boards before explicitly approving another submission. Open the saved board to monitor images and see its original script/storyboard revisions; later edits do not change its accepted layout or inputs.
 
 ### Layouts and limits
 
@@ -85,7 +89,7 @@ The storyboard shows its own revision and the saved script revision it uses. If 
 | Dynamic 1 | 5 | Two panels, one full-width panel, then two panels. |
 | Dynamic 2 | 5 | One full-width panel, then two rows of two panels. |
 
-The API supports 1 to 8 non-empty panel prompts when no explicit template is supplied; an explicit template requires its exact panel count. The workshop uses the selected template's slots. Scaffold descriptions accept 1 to 10,000 characters. Reference uploads accept PNG/JPEG files of up to 10 MiB; the HTTP request-size limit also includes multipart overhead.
+For free-form submissions the API supports 1 to 8 non-empty panel prompts when no explicit template is supplied; an explicit template requires its exact panel count. For guided submissions the saved storyboard determines the occupied slots within the layout. Scaffold descriptions accept 1 to 10,000 characters. Reference uploads accept PNG/JPEG files of up to 10 MiB; the HTTP request-size limit also includes multipart overhead.
 
 ### Board processing flow
 

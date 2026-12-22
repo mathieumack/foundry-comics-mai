@@ -153,13 +153,13 @@ public sealed partial class GenerationService(
             var client = foundryClient;
             var coordinator = imageGeneration;
             var composer = imageComposer;
+            BoardTemplateDefinition layout;
             IReadOnlyDictionary<string, byte[]> retainedReferences = new Dictionary<string, byte[]>();
             if (snapshot is not null)
             {
-                if (snapshot.Version != 1 || snapshot.RunId != document.Id ||
+                if (snapshot.RunId != document.Id ||
                     (request.SchemaVersion == 3 && request.RunId != snapshot.RunId) ||
                     snapshot.PromptTemplateVersion != BoardInputVersions.PromptTemplate ||
-                    snapshot.LayoutVersion != BoardInputVersions.Layout ||
                     snapshot.Settings.Provider != "Microsoft Foundry" ||
                     string.IsNullOrWhiteSpace(snapshot.Settings.PromptDeployment) ||
                     string.IsNullOrWhiteSpace(snapshot.Settings.ImageDeployment) ||
@@ -167,6 +167,7 @@ public sealed partial class GenerationService(
                 {
                     throw new InvalidDataException("The generation input snapshot is unsupported or invalid.");
                 }
+                layout = BoardInputVersions.ResolveLayout(snapshot, document.Panels.Count);
                 client = foundryClient.ForSnapshot(snapshot);
                 foreach (var panel in snapshot.Panels)
                     _ = BoardContextBuilder.Build(snapshot, panel.Number);
@@ -180,11 +181,13 @@ public sealed partial class GenerationService(
             {
                 throw new InvalidDataException("The generation input snapshot is missing.");
             }
+            else
+            {
+                layout = BoardTemplateDefinitions.Resolve(document.Template, document.Panels.Count);
+            }
 
             var panelImages = new byte[]?[document.Panels.Count];
             var panelIndexesToGenerate = new List<int>();
-            var template = snapshot?.Template ?? document.Template;
-            var layout = BoardTemplateDefinitions.Resolve(template, document.Panels.Count);
             for (var panelIndex = 0; panelIndex < document.Panels.Count; panelIndex++)
             {
                 var panel = document.Panels[panelIndex];
@@ -381,7 +384,7 @@ public sealed partial class GenerationService(
                 throw new GenerationBudgetExceededException(stopReason);
             var board = await guard.StageAsync(
                 "composition", "compose", attempt.Id,
-                token => composer.BuildBoardAsync(snapshot?.Title ?? document.Title, panelImages, template, token),
+                token => composer.BuildBoardAsync(snapshot?.Title ?? document.Title, panelImages, layout, token),
                 cancellationToken);
             var boardBlobName = ArtifactPathBuilder.GetGenerationBlobName(
                 request.OwnerId,

@@ -1,3 +1,4 @@
+using MaiImageGenerator.Shared.Comics;
 using MaiImageGenerator.Shared.Data.Entities;
 
 namespace MaiImageGenerator.Api.Contracts;
@@ -77,7 +78,8 @@ public sealed record GenerationRunResponse(
     string LayoutVersion,
     GenerationModelSettings Settings,
     IReadOnlyList<GenerationAttempt> Attempts,
-    IReadOnlyList<GenerationReferenceVersionResponse> References);
+    IReadOnlyList<GenerationReferenceVersionResponse> References,
+    ApprovedComicStoryboard? StoryboardApproval = null);
 
 public sealed record GenerationReferenceVersionResponse(string ReferenceId, string ContentSha256);
 

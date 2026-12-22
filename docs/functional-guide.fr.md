@@ -34,9 +34,9 @@ La [source Excalidraw modifiable](images/functional-workflow.excalidraw) accompa
 1. Commencez une nouvelle histoire, saisissez l’idée et choisissez le format BD.
 2. Choisissez **Ouvrir mon scénario** pour écrire avant de produire les images, ou demandez à MAI de proposer des prompts. Ces suggestions restent en mémoire jusqu’à la soumission d’une planche.
 3. Dans **Histoire**, écrivez et enregistrez le scénario indépendamment des images. Dans **Personnages**, ajoutez des personnages nommés au projet et, si vous le souhaitez, téléversez des références PNG ou JPEG.
-4. Passez à **Storyboard** pour [préparer le brouillon de mise en page](#préparer-un-brouillon-de-storyboard) à partir du scénario sauvegardé, ou ouvrez **Planche à illustrer** pour préparer les prompts visuels et choisir les personnages de chaque case. Ni le scénario ni le brouillon de storyboard ne modifient ces prompts automatiquement.
-5. Choisissez une mise en page, puis modifiez ou réordonnez les prompts. Une autre mise en page reconstruit les emplacements : vérifiez-les avant de soumettre.
-6. Choisissez d’activer ou non la réécriture des prompts, puis générez une nouvelle version de la planche.
+4. Pour une planche guidée, passez à **Storyboard** pour [préparer le brouillon de mise en page](#préparer-un-brouillon-de-storyboard) à partir du scénario sauvegardé, puis approuvez et illustrez explicitement cette révision.
+5. Pour travailler en mode libre, ouvrez **Planche à illustrer**, choisissez une mise en page, modifiez ou réordonnez les prompts et sélectionnez les personnages. Une autre mise en page reconstruit les emplacements. Ni le scénario ni le storyboard éditorial ne modifient ces prompts automatiquement.
+6. En mode libre, choisissez d’activer ou non la réécriture des prompts, puis sélectionnez **Illustrer en mode libre**. La soumission libre ne nécessite ni scénario ni approbation.
 7. Dans **Planche à illustrer**, suivez la progression de chaque case. L’illustration sélectionnée et les miniatures s’actualisent à mesure que les images arrivent, sans attendre la composition. Vous gardez le choix de la case sélectionnée.
 8. Consultez les prompts effectifs et les erreurs par case. **Résultat** affiche le PNG assemblé après composition ; téléchargez les PNG de cases disponibles et la planche.
 
@@ -74,7 +74,11 @@ Enregistrez le scénario, puis ouvrez **Storyboard → Brouillon du storyboard**
 
 Quand vous changez de modèle, relisez la correspondance proposée avant de l’appliquer. Les cases conservent leur ordre relatif de lecture ; les petits modèles peuvent laisser des cases non placées. L’éditeur indique les cases qui seront retirées et demande une confirmation explicite. Annulez pour conserver le brouillon sans changement. Les retraits confirmés ne touchent que le storyboard, pas le scénario ; vous pourrez placer les cases du scénario dans les emplacements libres. Pour les scénarios de sept ou huit cases, le modèle classique du brouillon utilise la disposition existante à deux colonnes. Enregistrez explicitement pour sauvegarder le brouillon.
 
-Le storyboard affiche sa propre révision et celle du scénario sauvegardé qu’il utilise. Si le scénario change, relisez la correspondance proposée avec la nouvelle révision avant de sauvegarder de nouveau. Les cases dont l’identifiant est conservé gardent leurs notes et leurs zones de texte provisoires. Un enregistrement obsolète n’écrase jamais un brouillon plus récent ; rechargez pour ouvrir la version enregistrée. Préparer, prévisualiser, modifier et enregistrer le storyboard ne contacte aucun modèle et ne met rien en file. Cela n’approuve aucun travail et ne fournit pas d’entrée à **Planche à illustrer**, qui reste utilisable sans storyboard.
+Le storyboard affiche sa propre révision et celle du scénario sauvegardé qu’il utilise. Si le scénario change, relisez la correspondance proposée avec la nouvelle révision avant de sauvegarder de nouveau. Les cases dont l’identifiant est conservé gardent leurs notes et leurs zones de texte provisoires. Un enregistrement obsolète n’écrase jamais un brouillon plus récent ; rechargez pour ouvrir la version enregistrée. Préparer, prévisualiser, modifier et enregistrer le storyboard ne contacte aucun modèle, ne met rien en file et n’approuve aucun travail.
+
+Choisissez **Approuver cette révision** pour approuver le scénario sauvegardé, la correspondance des cases et la mise en page. Les décisions sur les constats éditoriaux ne valent pas approbation. Après avoir sauvegardé des modifications au scénario ou au storyboard, vous devez approuver de nouveau la paire de révisions courante. L’approbation n’appelle aucun modèle. **Illustrer le storyboard approuvé** est une action distincte qui ne met en file que les cases placées, en respectant le sens de lecture et en laissant les emplacements libres vides. Chaque case placée nécessite une consigne visuelle, une action visible ou un instant représenté sauvegardé (dans cet ordre de priorité). L’API ajoute le cadrage du scénario et les notes de cadrage du storyboard, et utilise les personnages sélectionnés dans le scénario. Elle ne réécrit pas les prompts et n’utilise ni le champ de dialogue, ni les zones réservées au texte, ni le contexte du mode libre comme consignes d’image.
+
+Une approbation autorise un seul envoi. Si la demande est obsolète ou déjà utilisée, rechargez le storyboard. Si une copie ou une mise en file a échoué ou que la réponse s’est perdue, vérifiez les planches du projet avant d’approuver explicitement un autre envoi. Ouvrez la planche enregistrée pour suivre les images et voir les révisions d’origine ; les modifications ultérieures ne changent ni sa mise en page ni ses entrées acceptées.
 
 ### Mises en page et limites
 
@@ -85,7 +89,7 @@ Le storyboard affiche sa propre révision et celle du scénario sauvegardé qu�
 | Dynamic 1 | 5 | Deux cases, une case pleine largeur, puis deux cases. |
 | Dynamic 2 | 5 | Une case pleine largeur, puis deux rangées de deux cases. |
 
-Sans modèle de mise en page explicite, l’API accepte de un à huit prompts de case non vides. Un modèle explicite impose son nombre exact de cases. L’atelier utilise les emplacements du modèle choisi. La description d’une ébauche accepte de 1 à 10 000 caractères. Les références PNG ou JPEG peuvent atteindre 10 Mio ; la limite de requête HTTP inclut aussi le surcoût multipart.
+En mode libre, sans modèle de mise en page explicite, l’API accepte de un à huit prompts de case non vides. Un modèle explicite impose son nombre exact de cases. En mode guidé, le storyboard sauvegardé détermine les emplacements occupés. La description d’une ébauche accepte de 1 à 10 000 caractères. Les références PNG ou JPEG peuvent atteindre 10 Mio ; la limite de requête HTTP inclut aussi le surcoût multipart.
 
 ### Flux de traitement des planches
 

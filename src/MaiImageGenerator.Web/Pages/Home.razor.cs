@@ -50,7 +50,11 @@ public partial class Home : IAsyncDisposable
     private bool isScriptDirty, isStoryboardDirty;
     private bool EditingLocked => isGenerating || isSubmitting || isScaffolding || isCharacterSaving || isBoardLoading || isPanelCommandSubmitting;
     private bool HasUnsavedChanges => !allowNavigation && initialized && (isScriptDirty || isStoryboardDirty || isScaffolding || isCharacterSaving || !string.IsNullOrWhiteSpace(newCharacterName) || revisedPanelPrompts.Values.Any(value => !string.IsNullOrWhiteSpace(value)) || CaptureDraft() != baseline || CaptureCharacters() != characterBaseline);
-    private BoardTemplateDefinition DisplayTemplateDefinition => BoardTemplateDefinitions.Resolve(selectedTemplate, panels.Count);
+    private ComicStoryboardApproval? AcceptedStoryboard => generationResult?.Run?.StoryboardApproval;
+    private BoardTemplateDefinition DisplayTemplateDefinition => AcceptedStoryboard is { } approval
+        ? new(approval.Rows, approval.Columns, approval.Placements.Select(panel =>
+            new BoardTemplateSlot(panel.Row, panel.Column, panel.ColumnSpan, panel.RowSpan)).ToArray())
+        : BoardTemplateDefinitions.Resolve(selectedTemplate, panels.Count);
     private string BoardGridStyle => $"grid-template-columns:repeat({DisplayTemplateDefinition.Columns},minmax(0,1fr));";
     private bool HasPendingArtifacts => generationResult is { } result &&
         (result.BoardUri is not null && (boardDataUrl is null || loadedBoardUri != result.BoardUri) ||
@@ -224,6 +228,9 @@ public partial class Home : IAsyncDisposable
         scaffoldTraces = project.ScaffoldTraces;
         characters.AddRange(project.Characters.Select(c => ToDraft(c.CharacterId, c.Name, c.References)));
     }
+
+    private void AddGuidedBoard(GenerationResponse board) =>
+        projectBoards.Insert(0, new(board.GenerationId, board.Title, board.CreatedAt, board.Status, null));
 
     private static CharacterDraft ToDraft(string id, string name, IReadOnlyList<CharacterReferenceResponse> references)
     {

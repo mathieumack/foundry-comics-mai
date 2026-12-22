@@ -10,7 +10,16 @@ public sealed record ComicStoryboardWorkspace(
     ComicStoryboardDraft? Draft);
 
 public sealed record ComicStoryboardSourcePanel(
-    Guid SceneId, Guid PanelId, int SceneOrder, int PanelOrder, string? Framing, IReadOnlyList<ComicScriptLine>? Dialogue);
+    Guid SceneId, Guid PanelId, int SceneOrder, int PanelOrder, string? Framing, IReadOnlyList<ComicScriptLine>? Dialogue,
+    string? VisualDescription = null);
+
+public sealed record ComicStoryboardApproval(Guid ApprovalId, int ScriptRevision, int StoryboardRevision,
+    BoardTemplate Template, ComicReadingDirection ReadingDirection, int Columns, int Rows,
+    IReadOnlyList<ApprovedComicPanel> Placements);
+
+public sealed record ApprovedComicPanel(Guid SceneId, Guid PanelId, int Slot, int Row, int Column, int ColumnSpan, int RowSpan);
+
+public sealed record GuidedBoardRequest(int ScriptRevision, int StoryboardRevision, Guid ApprovalId);
 
 public sealed record ComicStoryboardDraft(
     int SchemaVersion,
@@ -18,7 +27,9 @@ public sealed record ComicStoryboardDraft(
     int ScriptRevision,
     BoardTemplate Template,
     IReadOnlyList<ComicStoryboardPlacement> Placements,
-    IReadOnlyList<Guid> OmittedPanelIds)
+    IReadOnlyList<Guid> OmittedPanelIds,
+    ComicStoryboardApproval? Approval = null,
+    Guid? SubmittedApprovalId = null)
 {
     public const int CurrentSchemaVersion = 1;
     public const int MaxFramingLength = 800;

@@ -129,7 +129,10 @@ public sealed record GenerationResponse(
     bool CanEditPanels = false,
     string? PendingCommandId = null,
     IReadOnlyList<CreativeExecutionResponse>? Executions = null,
-    GenerationRunBudget? Budget = null);
+    GenerationRunBudget? Budget = null,
+    GenerationRunProvenance? Run = null);
+
+public sealed record GenerationRunProvenance(ComicStoryboardApproval? StoryboardApproval);
 
 public sealed record CreativeExecutionResponse(
     string Id,

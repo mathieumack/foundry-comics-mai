@@ -79,6 +79,25 @@ public sealed class GenerationApiClient(HttpClient httpClient)
         await response.Content.ReadFromJsonAsync<ComicStoryboardWorkspace>(cancellationToken)
             ?? throw new GenerationApiException("The API returned no comic storyboard workspace.");
 
+    public async Task<ComicStoryboardWorkspace> ApproveComicStoryboardAsync(
+        Guid projectId, ComicStoryboardDraft draft, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsJsonAsync($"api/projects/{projectId:D}/comic-storyboard/approval",
+            new { draft.ScriptRevision, StoryboardRevision = draft.Revision, PreviousApprovalId = draft.Approval?.ApprovalId },
+            cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
+        return await ReadComicStoryboardAsync(response, cancellationToken);
+    }
+
+    public async Task<GenerationResponse> CreateGuidedBoardAsync(
+        Guid projectId, GuidedBoardRequest request, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsJsonAsync($"api/projects/{projectId:D}/guided-boards", request, cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
+        return await response.Content.ReadFromJsonAsync<GenerationResponse>(cancellationToken)
+            ?? throw new GenerationApiException("The API returned no guided board.");
+    }
+
     public async Task<ComicScriptDraft[]> CreateComicScriptProposalsAsync(
         Guid projectId, ComicScriptProposalRequest request, CancellationToken cancellationToken)
     {

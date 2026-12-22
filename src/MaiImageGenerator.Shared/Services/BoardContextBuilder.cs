@@ -17,7 +17,7 @@ public static class BoardContextBuilder
 
     public static BoardPanelContext Build(GenerationInputSnapshot snapshot, int panelNumber, string? revisedPrompt = null)
     {
-        if (snapshot.Version != 1 || snapshot.Panels.Count is < 1 or > 8 ||
+        if (snapshot.Version is not (1 or 2) || snapshot.Panels.Count is < 1 or > 8 ||
             snapshot.Panels.Select(panel => panel.Number).Distinct().Count() != snapshot.Panels.Count ||
             snapshot.Characters.Select(character => character.Id).Distinct(StringComparer.Ordinal).Count() != snapshot.Characters.Count)
             throw new InvalidDataException("The creative context has an invalid shape.");

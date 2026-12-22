@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using MaiImageGenerator.Shared.Comics;
 using MaiImageGenerator.Shared.Data.Entities;
 
@@ -11,6 +12,12 @@ public sealed record ComicStoryboardSaveRequest(
     IReadOnlyList<ComicStoryboardPlacement> Placements,
     IReadOnlyList<Guid> ConfirmedDiscardedPanelIds);
 
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record ApproveComicStoryboardRequest(int ScriptRevision, int StoryboardRevision, Guid? PreviousApprovalId);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record CreateGuidedBoardRequest(int ScriptRevision, int StoryboardRevision, Guid ApprovalId);
+
 public sealed record ComicStoryboardWorkspace(
     int ScriptRevision,
     ComicReadingDirection ReadingDirection,
@@ -21,4 +28,5 @@ public sealed record ComicStoryboardWorkspace(
     ComicStoryboardDraft? Draft);
 
 public sealed record ComicStoryboardSourcePanel(
-    Guid SceneId, Guid PanelId, int SceneOrder, int PanelOrder, string? Framing, IReadOnlyList<ComicScriptLine>? Dialogue);
+    Guid SceneId, Guid PanelId, int SceneOrder, int PanelOrder, string? Framing, IReadOnlyList<ComicScriptLine>? Dialogue,
+    string? VisualDescription = null);

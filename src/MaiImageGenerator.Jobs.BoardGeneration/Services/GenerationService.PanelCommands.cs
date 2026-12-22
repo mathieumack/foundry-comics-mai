@@ -49,6 +49,7 @@ public sealed partial class GenerationService
             // Claim, recovery count and ETag commit together before any side effects.
             await CheckpointAsync(null, token);
             var snapshot = ValidateCommandSnapshot(document);
+            var layout = BoardInputVersions.ResolveLayout(snapshot, document.Panels.Count);
             var taskContext = version is null ? null :
                 BoardContextBuilder.Build(snapshot, request.PanelNumber!.Value, version.Prompt);
             var settings = snapshot.Settings.ToOptions(string.Empty);
@@ -78,7 +79,7 @@ public sealed partial class GenerationService
                         images.Add(bytes);
                     }
                     board = await guard.StageAsync($"compose-{request.CommandId}", "compose", executionId,
-                        composeToken => composer.BuildBoardAsync(snapshot.Title, images, snapshot.Template, composeToken), token);
+                        composeToken => composer.BuildBoardAsync(snapshot.Title, images, layout, composeToken), token);
                     EnsureOwnership();
                     await UploadCommandArtifactAsync(name, board, token);
                 }
@@ -137,7 +138,6 @@ public sealed partial class GenerationService
                 var prompt = characters.Length == 0 ? version.EffectivePrompt :
                     $"Use the reference sheet only as identity guidance for {string.Join(", ", characters)}. Preserve their identity and create this new scene: {version.EffectivePrompt}";
                 _ = BoardContextBuilder.Build(snapshot, target.Number, version.EffectivePrompt);
-                var layout = BoardTemplateDefinitions.Resolve(snapshot.Template, document.Panels.Count);
                 var slot = layout.Slots[document.Panels.IndexOf(target)];
                 await NotifyStartedAsync(request, target.Number, token);
                 var bytes = await coordinator.ExecuteWithRetryAsync(
@@ -279,9 +279,8 @@ public sealed partial class GenerationService
     private static GenerationInputSnapshot ValidateCommandSnapshot(GenerationDocument document)
     {
         var snapshot = document.InputSnapshot;
-        if (document.SchemaVersion < 5 || snapshot is null || snapshot.Version != 1 || snapshot.RunId != document.Id ||
+        if (document.SchemaVersion < 5 || snapshot is null || snapshot.RunId != document.Id ||
             snapshot.PromptTemplateVersion != BoardInputVersions.PromptTemplate ||
-            snapshot.LayoutVersion != BoardInputVersions.Layout ||
             snapshot.Settings.Provider != "Microsoft Foundry" ||
             string.IsNullOrWhiteSpace(snapshot.Settings.PromptDeployment) ||
             string.IsNullOrWhiteSpace(snapshot.Settings.ImageDeployment) ||
