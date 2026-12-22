@@ -271,6 +271,12 @@
         else if (!dirty && draft.Revision > 0)
         {
             <p role="status">Version @draft.Revision enregistrée.</p>
+            @if (draft.SchemaVersion == 1 && draft.Scenes.Count > 0)
+            {
+                <ComicEditorialPanel ProjectId="ProjectId" Draft="draft" Characters="Characters"
+                                     Locked="@(DraftLocked || reloadRequired || !Active)" MutationBusyChanged="SetEditorialBusy"
+                                     Saved="AcceptEditorialSaveAsync" ReloadScript="LoadAsync" />
+            }
             <ComicScriptReviewPanel @key="draft" ProjectId="ProjectId" Draft="draft" Locked="DraftLocked"
                                     ReloadScript="LoadAsync" />
             <button type="button" class="btn" @onclick="ContinueToStoryboard">Continuer vers le storyboard</button>
@@ -295,8 +301,8 @@
     private IReadOnlyList<ComicScriptDraft> proposals = [];
     private string? error;
     private int proposalInputVersion;
-    private bool loading, loaded, attempted, dirty, saving, generating, reloadRequired;
-    private bool DraftLocked => Locked || saving || generating;
+    private bool loading, loaded, attempted, dirty, saving, generating, reloadRequired, editorialBusy;
+    private bool DraftLocked => Locked || saving || generating || editorialBusy;
     private int PanelCount => draft?.Scenes.Sum(scene => scene.Panels.Count) ?? 0;
 
     protected override Task OnParametersSetAsync()
@@ -311,7 +317,7 @@
 
     private async Task LoadAsync()
     {
-        if (loading || saving || generating) return;
+        if (loading || DraftLocked) return;
         attempted = loading = true;
         error = null;
         var token = lifetime.Token;
@@ -376,6 +382,20 @@
         if (Locked || draft is not null) return Task.CompletedTask;
         draft = ComicScriptDraft.Start(Idea, Template, board, Characters);
         return ChangedAsync();
+    }
+
+    private void SetEditorialBusy(bool busy) => editorialBusy = busy;
+
+    private async Task AcceptEditorialSaveAsync(ComicScriptDraft saved)
+    {
+        if (dirty || draft is null || saved.Revision != draft.Revision + 1)
+            return;
+        draft = saved;
+        DraftChanged();
+        ClearProposals();
+        reloadRequired = false;
+        if (Active)
+            await RefreshPreparationAsync();
     }
 
     private Task FormatChangedAsync()

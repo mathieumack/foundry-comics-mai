@@ -193,5 +193,11 @@ public sealed class ComicStoryboardService(MaiImageGeneratorDbContext dbContext)
     }
 
     private static string? VisualDescription(ComicScriptPanel panel) =>
-        new[] { panel.ImagePrompt, panel.VisibleAction, panel.DepictedInstant }.FirstOrDefault(text => !string.IsNullOrWhiteSpace(text));
+        GetVisualSource(panel).Text is { } text && !string.IsNullOrWhiteSpace(text) ? text : null;
+
+    internal static (string Field, string? Text) GetVisualSource(ComicScriptPanel panel) =>
+        !string.IsNullOrWhiteSpace(panel.ImagePrompt) ? ("imagePrompt", panel.ImagePrompt) :
+        !string.IsNullOrWhiteSpace(panel.VisibleAction) ? ("visibleAction", panel.VisibleAction) :
+        !string.IsNullOrWhiteSpace(panel.DepictedInstant) ? ("depictedInstant", panel.DepictedInstant) :
+        ("visibleAction", panel.VisibleAction);
 }

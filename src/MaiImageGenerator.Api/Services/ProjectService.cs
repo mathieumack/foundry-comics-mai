@@ -59,6 +59,7 @@ public sealed class ProjectService(MaiImageGeneratorDbContext dbContext, Scaffol
 
         var saved = draft with { Revision = checked(draft.Revision + 1) };
         project.ComicScriptJson = SerializeComicScript(saved);
+        project.ComicEditorialUndoJson = null;
         project.UpdatedAt = DateTimeOffset.UtcNow;
         await dbContext.SaveChangesAsync(cancellationToken);
         return saved;

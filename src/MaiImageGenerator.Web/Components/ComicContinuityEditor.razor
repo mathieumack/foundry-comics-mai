@@ -67,7 +67,7 @@
                     @foreach (var warning in warnings)
                     {
                         var location = $"{PanelLabel(warning.Key.FromPanelId)} → {PanelLabel(warning.Key.ToPanelId)}";
-                        var facts = WarningText(warning);
+                        var facts = ComicContinuityLabels.Describe(workspace, warning);
                         <li @key="warning.Key" data-from-panel="@warning.Key.FromPanelId" data-to-panel="@warning.Key.ToPanelId">
                             <strong>@location</strong>
                             <p>@facts</p>
@@ -251,28 +251,6 @@
         warning.Key.FromPanelId == panelId || warning.Key.ToPanelId == panelId;
 
     private string PanelLabel(Guid id) => workspace!.Panels.Single(panel => panel.PanelId == id).Label;
-
-    private string WarningText(ContinuityWarning warning)
-    {
-        var character = workspace!.Characters.Single(choice => choice.Id == warning.Key.CharacterId).Name;
-        return warning.Key.Kind switch
-        {
-            ContinuityWarningKind.DisappearingProp =>
-                $"{character} tient « {workspace.Props.Single(choice => choice.Id == warning.Key.PropId).Name} » après la première case, mais l’accessoire ne figure pas parmi ses accessoires tenus avant la suivante.",
-            ContinuityWarningKind.OutfitChange =>
-                $"La tenue de {character} passe de « {warning.FromOutfit} » à « {warning.ToOutfit} ».",
-            ContinuityWarningKind.DirectionReversal =>
-                $"Le déplacement de {character} passe de {SideLabel(warning.FromMovement)} à {SideLabel(warning.ToMovement)}.",
-            _ => "Type d’alerte inconnu."
-        };
-    }
-
-    private static string SideLabel(ContinuitySide? side) => side switch
-    {
-        ContinuitySide.Left => "la gauche",
-        ContinuitySide.Right => "la droite",
-        _ => "une direction non renseignée"
-    };
 
     private static string ExceptionLabel(ContinuityExceptionKind kind) => kind switch
     {
