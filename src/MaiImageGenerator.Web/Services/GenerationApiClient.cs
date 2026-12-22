@@ -524,6 +524,21 @@ public sealed class GenerationApiClient(HttpClient httpClient)
     {
         using var response = await httpClient.GetAsync(relativeUri, cancellationToken);
         await EnsureSuccessAsync(response, cancellationToken);
+        return await ReadImageDataUrlAsync(response, cancellationToken);
+    }
+
+    public async Task<BoardPreview> ReadBoardPreviewAsync(Uri relativeUri, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.GetAsync(relativeUri, cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
+        var warnings = response.Headers.TryGetValues("X-Lettering-Warnings", out var values)
+            ? values.SelectMany(value => value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)).ToArray()
+            : [];
+        return new(await ReadImageDataUrlAsync(response, cancellationToken), warnings);
+    }
+
+    private static async Task<string> ReadImageDataUrlAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
         var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);
         var contentType = response.Content.Headers.ContentType?.MediaType ?? "image/png";
         return $"data:{contentType};base64,{Convert.ToBase64String(bytes)}";

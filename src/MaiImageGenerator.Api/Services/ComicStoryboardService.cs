@@ -138,8 +138,17 @@ public sealed class ComicStoryboardService(MaiImageGeneratorDbContext dbContext)
             var visual = VisualDescription(panel);
             if (visual is null)
                 throw new ArgumentException($"Storyboard slot {placement.Slot} needs a visual prompt, visible action or depicted instant in the script.");
+            // These are visual fields only. Structured dialogue is frozen separately for lettering.
+            var safeAreaHint = placement.TextSafeArea is { } area
+                ? FormattableString.Invariant($"Keep a quiet, uncluttered area for lettering if possible: left {area.X}%, top {area.Y}%, width {area.Width}%, height {area.Height}% of the panel.")
+                : null;
+            const string textHint = "Create artwork only. Do not draw dialogue, lettering, captions, speech bubbles, or other text.";
             var prompt = string.Join("\n", new[] { visual, panel.Framing, placement.FramingNotes }
                 .Where(text => !string.IsNullOrWhiteSpace(text)).Select(text => text!.Trim()));
+            if (prompt.Length + 1 + textHint.Length <= BoardContextBuilder.MaxPromptCharacters)
+                prompt += "\n" + textHint;
+            if (safeAreaHint is not null && prompt.Length + 1 + safeAreaHint.Length <= BoardContextBuilder.MaxPromptCharacters)
+                prompt += "\n" + safeAreaHint;
             return new PanelRequest(prompt, panel.Characters.Select(character => character.CharacterId).Distinct().ToArray());
         }).ToArray();
         return (draft, inputs);

@@ -5,7 +5,7 @@
 
 <section class="surface lettering-editor" aria-label="Lettrage de la planche">
     <h2>Lettrage de la planche</h2>
-    <p>Le lettrage est enregistré séparément. Les blocs numérotés servent à placer le texte, pas à prévisualiser son rendu final. Le PNG téléchargé reste sans ce calque.</p>
+    <p>Les blocs numérotés servent à placer le texte. Après l’enregistrement, le résultat et le PNG montrent le même rendu du calque.</p>
     <button type="button" class="btn quiet" disabled="@busy" @onclick="LoadAsync">
         @(workspace is null ? "Ouvrir le lettrage" : "Recharger le lettrage")
     </button>
@@ -130,7 +130,10 @@
                                 <label>Police
                                     <select class="text" @bind:get="block.Font" @bind:set="(LetteringFont value) => UpdateAsync(block with { Font = value })">
                                         <option value="@LetteringFont.SansSerif">Sans empattement</option>
-                                        <option value="@LetteringFont.Serif">Avec empattements</option>
+                                        @if (block.Font == LetteringFont.Serif)
+                                        {
+                                            <option value="@LetteringFont.Serif">Avec empattements (ancien réglage : rendu sans empattement)</option>
+                                        }
                                     </select>
                                 </label>
                                 <label>Taille de police (hauteur de la case)

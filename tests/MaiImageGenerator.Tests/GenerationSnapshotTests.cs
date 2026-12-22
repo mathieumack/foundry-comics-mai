@@ -111,7 +111,10 @@ public sealed partial class GenerationSnapshotTests
         Assert.Equal(2, run.SnapshotVersion);
         Assert.False(response.RewritePrompt);
         Assert.Equal(approval.ApprovalId, run.StoryboardApproval!.ApprovalId);
-        Assert.Equal(new[] { "Blue kite\nWide shot\nRoom overhead", "Red bicycle" }, response.Panels.Select(panel => panel.Prompt));
+        Assert.StartsWith("Blue kite\nWide shot\nRoom overhead\n", response.Panels[0].Prompt);
+        Assert.Contains("left 8%, top 12%, width 45%, height 28%", response.Panels[0].Prompt);
+        Assert.StartsWith("Red bicycle\n", response.Panels[1].Prompt);
+        Assert.DoesNotContain("uncluttered area", response.Panels[1].Prompt);
         Assert.Equal(["hero"], response.Panels[0].CharacterIds);
         Assert.Equal(new[] { 1, 3 }, run.StoryboardApproval.Placements.Select(panel => panel.Slot));
         Assert.Equal(draft.Placements.Select(panel => panel.PanelId), run.StoryboardApproval.Placements.Select(panel => panel.PanelId));
@@ -151,6 +154,9 @@ public sealed partial class GenerationSnapshotTests
             Assert.DoesNotContain("not accepted", body);
             Assert.DoesNotContain("Mutable generation projection", body);
             Assert.DoesNotContain("Dialogue excluded", body);
+            Assert.Contains("Do not draw dialogue", body);
+            if (body.Contains("Blue kite", StringComparison.Ordinal))
+                Assert.Contains("left 8%, top 12%, width 45%, height 28%", body);
         });
         using var bitmap = SKBitmap.Decode(blobs.Content["generations/" + retained.BoardBlobName].ToArray());
         Assert.Equal(SKColors.Blue, bitmap.GetPixel(1700, 200));
@@ -799,7 +805,7 @@ public sealed partial class GenerationSnapshotTests
         project.ComicScriptJson = JsonSerializer.Serialize(script, Json);
         db.Attach(project);
         var saved = await new ComicStoryboardService(db).SaveAsync(project, new(1, 0, 1, BoardTemplate.Dynamic2,
-            [new(scene.Id, scene.Panels[0].Id, 1, "Room overhead", null),
+            [new(scene.Id, scene.Panels[0].Id, 1, "Room overhead", new(8, 12, 45, 28)),
                 new(scene.Id, scene.Panels[1].Id, 3, null, null)], includeOmitted ? [scene.Panels[2].Id] : []), default);
         return saved.Draft!;
     }
@@ -834,10 +840,11 @@ public sealed partial class GenerationSnapshotTests
             .UseCosmos("https://localhost:8081", Convert.ToBase64String(new byte[64]), "snapshot-tests")
             .AddInterceptors(checkpoints).Options);
 
-    private static GenerationService CreateApi(MaiImageGeneratorDbContext db, MemoryBlobs blobs, Queue queue, IReferenceLookup? lookup = null) =>
+    private static GenerationService CreateApi(MaiImageGeneratorDbContext db, MemoryBlobs blobs, Queue queue,
+        IReferenceLookup? lookup = null, FoundryOptions? settings = null) =>
         new(db, lookup ?? new ReferenceService(db, blobs), blobs, queue,
             new ScaffoldTraceStore(blobs, NullLogger<ScaffoldTraceStore>.Instance),
-            new GenerationSnapshotStore(blobs, Options.Create(Settings)), NullLogger<GenerationService>.Instance);
+            new GenerationSnapshotStore(blobs, Options.Create(settings ?? Settings)), NullLogger<GenerationService>.Instance);
 
     private static Worker.GenerationService CreateWorker(MaiImageGeneratorDbContext db, MemoryBlobs blobs, Provider provider)
     {
@@ -989,6 +996,7 @@ public sealed partial class GenerationSnapshotTests
         public List<string> StreamReads { get; } = [];
         public bool FailInputs { get; init; }
         public Action? BeforeInputUpload { get; set; }
+        public Action<string>? ReadingContent { get; set; }
         public override BlobContainerClient GetBlobContainerClient(string name) => new Container(this, name);
 
         private sealed class Container(MemoryBlobs service, string container) : BlobContainerClient
@@ -1024,10 +1032,20 @@ public sealed partial class GenerationSnapshotTests
                 return Task.FromResult(Response.FromValue(
                     BlobsModelFactory.BlobContentInfo(new ETag("test"), DateTimeOffset.UtcNow, [], null!, null!, 0), null!));
             }
-            public override Task<Response<BlobDownloadResult>> DownloadContentAsync(CancellationToken cancellationToken = default) =>
-                service.Content.TryGetValue(key, out var content)
+            public override Task<Response<BlobDownloadResult>> DownloadContentAsync(CancellationToken cancellationToken = default)
+            {
+                service.ReadingContent?.Invoke(key);
+                return service.Content.TryGetValue(key, out var content)
                     ? Task.FromResult(Response.FromValue(BlobsModelFactory.BlobDownloadResult(content), null!))
                     : throw new RequestFailedException(404, "Not found");
+            }
+            public override Task<Stream> OpenReadAsync(long position = 0, int? bufferSize = null,
+                BlobRequestConditions conditions = default!, CancellationToken cancellationToken = default)
+            {
+                var stream = service.Content[key].ToStream();
+                stream.Position = position;
+                return Task.FromResult(stream);
+            }
             public override Task<Response<BlobDownloadResult>> DownloadContentAsync(BlobDownloadOptions options,
                 CancellationToken cancellationToken = default)
             {

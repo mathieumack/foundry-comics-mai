@@ -42,13 +42,15 @@ public sealed class BoardLetteringService(MaiImageGeneratorDbContext db)
             BoardInputVersions.ResolveLayout(snapshot, count);
         var source = ReadJson<FrozenLetteringSource>(board.LetteringSourceJson);
         if (source is not null && (approval is null || source.ApprovalId != approval.ApprovalId ||
-            source.SchemaVersion != CurrentSchemaVersion))
+            source.SchemaVersion != CurrentSchemaVersion || source.TextSafeAreas?.Any(area =>
+                area.Value is null || !area.Value.FitsPanel() || !board.Panels.Any(panel => panel.Number == area.Key)) == true))
             throw new InvalidDataException("The saved lettering source does not match the board approval.");
 
         BoardLetteringPanel[] panels = board.Panels.Select((panel, index) => new BoardLetteringPanel(
             panel.Number, approval?.Placements[index].PanelId, layout.Slots[index],
-            source?.Speakers.GetValueOrDefault(panel.Number) ?? [])).ToArray();
-        var layer = ReadJson<BoardLetteringLayer>(board.LetteringLayerJson);
+            source?.Speakers.GetValueOrDefault(panel.Number) ?? [],
+            source?.TextSafeAreas?.GetValueOrDefault(panel.Number))).ToArray();
+        var layer = ReadLayer(board);
         if (layer is not null && (layer.SchemaVersion != CurrentSchemaVersion || layer.Revision < 1 ||
             FindError(layer.Blocks, panels) is not null))
             throw new InvalidDataException("This board uses an unsupported or invalid saved lettering layer.");
@@ -101,6 +103,10 @@ public sealed class BoardLetteringService(MaiImageGeneratorDbContext db)
 
         var sourcePanels = script.Scenes.SelectMany(scene => scene.Panels.Select(panel => (scene.Id, panel)))
             .ToDictionary(item => (item.Id, item.panel.Id), item => item.panel);
+        var textSafeAreas = draft.Placements.OrderBy(placement => placement.Slot)
+            .Select((placement, index) => (Number: index + 1, Area: placement.TextSafeArea))
+            .Where(item => item.Area is not null)
+            .ToDictionary(item => item.Number, item => item.Area!);
         var names = project.Characters.ToDictionary(character => character.Id, character => character.Name, StringComparer.Ordinal);
         var blocks = new List<BoardLetteringBlock>();
         var speakers = new Dictionary<int, IReadOnlyList<BoardLetteringSpeaker>>();
@@ -139,8 +145,11 @@ public sealed class BoardLetteringService(MaiImageGeneratorDbContext db)
         string Serialize(BoardLetteringImportStatus status, IReadOnlyList<BoardLetteringBlock> sourceBlocks,
             Dictionary<int, IReadOnlyList<BoardLetteringSpeaker>> sourceSpeakers) =>
             JsonSerializer.Serialize(new FrozenLetteringSource(
-                CurrentSchemaVersion, approval.ApprovalId, status, sourceBlocks, sourceSpeakers), JsonSerializerOptions.Web);
+                CurrentSchemaVersion, approval.ApprovalId, status, sourceBlocks, sourceSpeakers, textSafeAreas), JsonSerializerOptions.Web);
     }
+
+    internal static BoardLetteringLayer? ReadLayer(GenerationDocument board) =>
+        ReadJson<BoardLetteringLayer>(board.LetteringLayerJson);
 
     private static string? FindError(IReadOnlyList<BoardLetteringBlock>? blocks, IReadOnlyList<BoardLetteringPanel> panels)
     {
@@ -187,5 +196,6 @@ public sealed class BoardLetteringService(MaiImageGeneratorDbContext db)
         throw new InvalidDataException("A board lettering document is invalid.");
 
     private sealed record FrozenLetteringSource(int SchemaVersion, Guid ApprovalId, BoardLetteringImportStatus Status,
-        IReadOnlyList<BoardLetteringBlock> Blocks, Dictionary<int, IReadOnlyList<BoardLetteringSpeaker>> Speakers);
+        IReadOnlyList<BoardLetteringBlock> Blocks, Dictionary<int, IReadOnlyList<BoardLetteringSpeaker>> Speakers,
+        Dictionary<int, ComicStoryboardTextArea>? TextSafeAreas = null);
 }

@@ -33,6 +33,9 @@ public partial class Home
         panelCommandError = null;
         isPanelCommandSubmitting = false;
         loadedBoardUri = null;
+        minimumLetteringRevision = 0;
+        letteringWarnings = [];
+        artworkReviewFlags.Clear();
     }
 
     private Task CreatePanelAttemptAsync(int number, bool retry, Guid? sourceVersionId = null)

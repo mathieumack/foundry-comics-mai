@@ -16,6 +16,7 @@ public partial class BoardLetteringEditor
     [Parameter] public bool IsArtworkBusy { get; set; }
     [Parameter] public Func<int, string?>? PanelImage { get; set; }
     [Parameter] public EventCallback<bool> DirtyChanged { get; set; }
+    [Parameter] public EventCallback<int> RevisionObserved { get; set; }
 
     private readonly CancellationTokenSource lifetime = new();
     private BoardLetteringWorkspace? workspace;
@@ -73,6 +74,7 @@ public partial class BoardLetteringEditor
             needsReload = false;
             SelectPanel(data.Panels.Any(panel => panel.Number == panelNumber) ? panelNumber : data.Panels[0].Number);
             await SetDirtyAsync(false);
+            await RevisionObserved.InvokeAsync(revision);
         }
         catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -98,6 +100,7 @@ public partial class BoardLetteringEditor
             revision = saved.Revision;
             blocks = saved.Blocks.ToList();
             await SetDirtyAsync(false);
+            await RevisionObserved.InvokeAsync(revision);
         }
         catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
         catch (GenerationApiException exception) when (exception.StatusCode == HttpStatusCode.Conflict)
