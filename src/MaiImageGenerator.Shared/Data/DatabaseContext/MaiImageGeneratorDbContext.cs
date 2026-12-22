@@ -118,6 +118,7 @@ public sealed class MaiImageGeneratorDbContext(
         project.Property(item => item.SourceIdea).ToJsonProperty("sourceIdea");
         project.Property(item => item.ComicScriptJson).ToJsonProperty("comicScriptJson");
         project.Property(item => item.ComicEditorialUndoJson).ToJsonProperty("comicEditorialUndoJson");
+        project.Property(item => item.ComicPacingUndoJson).ToJsonProperty("comicPacingUndoJson");
         project.Property(item => item.ComicScriptReviewsJson).ToJsonProperty("comicScriptReviewsJson");
         project.Property(item => item.ComicStoryboardJson).ToJsonProperty("comicStoryboardJson");
         project.Property(item => item.ComicContinuityJson).ToJsonProperty("comicContinuityJson");

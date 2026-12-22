@@ -8,12 +8,17 @@ public sealed record ComicPacingOption(ComicPacingKind Kind, [property: JsonRequ
     IReadOnlyList<Guid> PanelIds);
 
 public sealed record ComicPacingOptions(Guid ProjectId, int ScriptRevision, [property: JsonRequired] int StoryboardRevision,
-    [property: JsonRequired] ComicReadingDirection ReadingDirection, IReadOnlyList<ComicPacingOption> Options)
+    [property: JsonRequired] ComicReadingDirection ReadingDirection, IReadOnlyList<ComicPacingOption> Options, string? PreviewVersion = null)
 {
     public bool Matches(Guid projectId, ComicStoryboardWorkspace? workspace) =>
         workspace is not null && ProjectId == projectId && ScriptRevision > 0 && ScriptRevision == workspace.ScriptRevision &&
         StoryboardRevision == (workspace.Draft?.Revision ?? 0) && ReadingDirection == workspace.ReadingDirection;
 }
+
+public sealed record ComicPacingRevision(int ScriptRevision, int StoryboardRevision, string PreviewVersion);
+public sealed record ComicPacingRemap(Guid PanelId, int Slot);
+public sealed record ApplyComicPacingRequest(ComicPacingRevision Revision, ComicPacingOption Option,
+    IReadOnlyList<ComicPacingRemap> Remaps, IReadOnlyList<Guid> ConfirmedDiscardedPanelIds);
 
 internal sealed record ComicPacingComparison(
     ComicPacingOption Option, BoardTemplateDefinition Layout, bool FromStoryboard,
@@ -74,11 +79,12 @@ internal sealed record ComicPacingComparison(
                     ? BoardTemplate.Standard : BoardTemplate.Dynamic2
             };
             var layout = ValidatedLayout(workspace, option.Template);
-            if (option.Template != expectedTemplate || layout is null || option.PanelIds is not { Count: > 0 } ids ||
-                ids.Count != Math.Min(originalOrder.Length, layout.Slots.Count) || ids.Distinct().Count() != ids.Count ||
-                ids.Any(id => !originalSlots.ContainsKey(id)) ||
-                !ids.SequenceEqual(ids.OrderBy(id => originalSlots[id])) ||
-                ids[0] != originalOrder[0] || (ids.Count > 1 && ids[^1] != originalOrder[^1]))
+            if (option.Template != expectedTemplate || layout is null || option.PanelIds is not { Count: > 0 } ids)
+                return false;
+            var count = Math.Min(originalOrder.Length, layout.Slots.Count);
+            if (count == 1 ? ids.Count != 1 || ids[0] != originalOrder[0] :
+                !ids.SequenceEqual(Enumerable.Range(0, count)
+                    .Select(index => originalOrder[index * (originalOrder.Length - 1) / (count - 1)])))
                 return false;
 
             var assigned = ids.ToHashSet();

@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using MaiImageGenerator.Api.Services;
+using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Web.Models;
 using MaiImageGenerator.Web.Pages;
 using MaiImageGenerator.Web.Services;
@@ -10,6 +11,7 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.RenderTree;
 using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Components.WebAssembly.Authentication;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -72,6 +74,7 @@ public sealed class ComicPreparationWorkshopTests
             item => Assert.StartsWith("2 · Scène 1, case 3", item.Text),
             item => Assert.StartsWith("3 · Scène 1, case 6", item.Text));
         Assert.True(await workshop.HasInputAsync("Keep this unsaved edit"));
+        Assert.False(await workshop.IsButtonEnabledAsync("Appliquer cette variante de rythme"));
         Assert.Equal(2, api.StoryboardReads);
 
         await workshop.ClickAsync("Émotion · 6 case(s)");
@@ -93,6 +96,101 @@ public sealed class ComicPreparationWorkshopTests
         Assert.Equal(savedScript, project.ComicScriptJson);
         Assert.Equal(savedStoryboard, project.ComicStoryboardJson);
         Assert.Equal(original, ComicStoryboardService.Read(project)!.Draft!.Placements);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PacingWorkshopAppliesOnlyReviewedRemapsAndCanUndoWithoutTouchingTheBoard(bool concurrentSave)
+    {
+        using var api = new WorkshopApi();
+        var (project, original) = SetupPacing(api, ComicReadingDirection.RightToLeft);
+        var checkpoint = new ComicStoryboardTests.PacingCheckpoint();
+        await using var db = new MaiImageGeneratorDbContext(new DbContextOptionsBuilder<MaiImageGeneratorDbContext>()
+            .UseCosmos("https://localhost:8081", Convert.ToBase64String(new byte[64]), "workshop-pacing-tests")
+            .AddInterceptors(checkpoint).Options);
+        db.Attach(project);
+        var pacing = new ComicPacingService(db);
+        var savedScript = project.ComicScriptJson;
+        var savedStoryboard = project.ComicStoryboardJson;
+        var remap = original[0].PanelId;
+        var acceptedBoard = api.BoardId;
+        api.Lettering = new(1, 1, 3, [], new(1, 3, []), BoardLetteringImportStatus.Ready, []);
+        var savedLettering = api.Lettering;
+        api.Editorial = async (request, path, token) =>
+        {
+            if (request.Method == HttpMethod.Get)
+                return WorkshopApi.Json(ComicPacingService.Derive(project, 4, 2));
+            ContinuityApi.ComicStoryboardWorkspace result;
+            if (path.EndsWith("/apply", StringComparison.Ordinal))
+            {
+                var input = Assert.IsType<ContinuityApi.ApplyComicPacingRequest>(
+                    await request.Content!.ReadFromJsonAsync<ContinuityApi.ApplyComicPacingRequest>(token));
+                Assert.Equal(new ContinuityApi.ComicPacingRemap(remap, 2), Assert.Single(input.Remaps));
+                Assert.Contains(original[2].PanelId, input.ConfirmedDiscardedPanelIds);
+                Assert.DoesNotContain(remap, input.ConfirmedDiscardedPanelIds);
+                if (concurrentSave)
+                {
+                    project.ETag = "\"a concurrent save\"";
+                    await Assert.ThrowsAsync<ComicEditorialConflictException>(() => pacing.ApplyAsync(project, input, token));
+                    return WorkshopApi.Json(new { detail = "Reload the saved revisions." }, HttpStatusCode.Conflict);
+                }
+                result = await pacing.ApplyAsync(project, input, token);
+            }
+            else
+            {
+                Assert.EndsWith("/undo", path);
+                var revision = Assert.IsType<ContinuityApi.ComicPacingRevision>(
+                    await request.Content!.ReadFromJsonAsync<ContinuityApi.ComicPacingRevision>(token));
+                result = await pacing.UndoAsync(project, revision, token);
+            }
+            api.Script = api.Script! with { Revision = result.ScriptRevision };
+            return WorkshopApi.Json(result);
+        };
+
+        await using var workshop = await WorkshopRenderer.OpenAsync(api);
+        await workshop.ClickAsync("2. Storyboard");
+        await workshop.ClickAsync("Proposer des variantes de rythme");
+        await workshop.ClickAsync("Rapide · 3 case(s)");
+        const string apply = "Appliquer cette variante de rythme";
+        const string confirm = "Confirmer le retrait des cases sans correspondance";
+        await workshop.ClickAsync(apply, allowDisabled: true);
+        Assert.Empty(api.Commands);
+        await workshop.ChangeNamedAsync("input", confirm, true);
+        Assert.True(await workshop.IsButtonEnabledAsync(apply));
+        await workshop.ChangeNamedAsync("select", "Correspondance pour la case 2", remap.ToString());
+        Assert.StartsWith("2 · Scène 1, case 1", (await workshop.ListItemsAsync("Ordre de lecture proposé"))[1].Text);
+        Assert.False(await workshop.IsButtonEnabledAsync(apply));
+        await workshop.ChangeNamedAsync("input", confirm, true);
+        await workshop.ClickAsync(apply);
+        if (concurrentSave)
+        {
+            Assert.Contains("Reload the saved revisions.", await workshop.TextAsync());
+            Assert.Contains("scénario v4 approuvés", await workshop.TextAsync());
+            Assert.StartsWith("2 · Scène 1, case 1", (await workshop.ListItemsAsync("Ordre de lecture proposé"))[1].Text);
+            Assert.Equal(0, checkpoint.Writes);
+            Assert.Equal(savedScript, project.ComicScriptJson);
+            Assert.Equal(savedStoryboard, project.ComicStoryboardJson);
+            Assert.Equal(["POST /comic-script/editorial/pacing/apply"], api.Commands);
+        }
+        else
+        {
+            Assert.Contains("Storyboard v3", await workshop.TextAsync());
+            Assert.DoesNotContain("scénario v4 approuvés", await workshop.TextAsync());
+            await workshop.ClickAsync("1. Histoire");
+            Assert.Contains("Version 5 enregistrée", string.Join(' ', (await workshop.TextAsync())
+                .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)));
+            await workshop.ClickAsync("2. Storyboard");
+            await workshop.ClickAsync("Annuler la dernière variante de rythme");
+            Assert.Contains("Storyboard v4", await workshop.TextAsync());
+            Assert.Contains("Aucune approbation antérieure", await workshop.TextAsync());
+            Assert.Equal(original.OrderBy(panel => panel.Slot), ComicStoryboardService.Read(project)!.Draft!.Placements.OrderBy(panel => panel.Slot));
+            Assert.Equal(["POST /comic-script/editorial/pacing/apply", "POST /comic-script/editorial/pacing/undo"], api.Commands);
+            Assert.Equal(2, checkpoint.Writes);
+        }
+        Assert.Same(savedLettering, api.Lettering);
+        Assert.Equal(0, api.LetteringReads);
+        Assert.Equal(acceptedBoard, api.BoardId);
     }
 
     [Theory]
@@ -772,6 +870,16 @@ public sealed class ComicPreparationWorkshopTests
         public Task<bool> HasInputAsync(string value, string tag = "textarea", string eventName = "oninput") =>
             Dispatcher.InvokeAsync(() => Input(value, tag, eventName).Any());
         public Task<bool> HasButtonAsync(string label) => Dispatcher.InvokeAsync(() => Controls("button", label).Any());
+        public Task<bool> IsButtonEnabledAsync(string label) => Dispatcher.InvokeAsync(() =>
+            Controls("button", label).Any(attributes => attributes.All(field => field.AttributeName != "disabled")));
+        public Task ChangeNamedAsync(string tag, string label, object value) => Dispatcher.InvokeAsync(() =>
+        {
+            var attributes = Assert.Single(Controls(tag), fields =>
+                fields.Any(field => field.AttributeName == "aria-label" && Equals(field.AttributeValue, label)));
+            Assert.DoesNotContain(attributes, field => field.AttributeName == "disabled");
+            return DispatchEventAsync(attributes.Single(field => field.AttributeName == "onchange").AttributeEventHandlerId,
+                null, new ChangeEventArgs { Value = value });
+        });
         public Task<string> TextAsync() => Dispatcher.InvokeAsync(Text);
         public Task<(string Text, string? Style)[]> ListItemsAsync(string name) => Dispatcher.InvokeAsync(() =>
         {

@@ -48,6 +48,7 @@ public partial class Home : IAsyncDisposable
     private bool initialized, rewritePrompt = true, isGenerating, isSubmitting, isRefreshing, isScaffolding, isProjectLoading, isBoardLoading = true, isCharacterSaving;
     private bool refreshRequested, allowNavigation, viewerOpening;
     private bool isScriptDirty, isStoryboardDirty, isVisualBibleDirty, isContinuityDirty, isLetteringDirty;
+    private (Guid ProjectId, int Revision) pacingScriptVersion;
     private bool EditingLocked => isGenerating || isSubmitting || isScaffolding || isCharacterSaving || isBoardLoading || isPanelCommandSubmitting;
     private bool HasUnsavedChanges => HasUnsavedBoardChanges || !allowNavigation && initialized && (isContinuityDirty || isLetteringDirty);
     private bool HasUnsavedBoardChanges => !allowNavigation && initialized && (isScriptDirty || isStoryboardDirty || isVisualBibleDirty || isScaffolding || isCharacterSaving || !string.IsNullOrWhiteSpace(newCharacterName) || revisedPanelPrompts.Values.Any(value => !string.IsNullOrWhiteSpace(value)) || CaptureDraft() != baseline || CaptureCharacters() != characterBaseline);

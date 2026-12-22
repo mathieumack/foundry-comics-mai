@@ -288,6 +288,7 @@
     [Parameter, EditorRequired] public Guid ProjectId { get; set; }
     [Parameter] public bool Active { get; set; }
     [Parameter] public bool Locked { get; set; }
+    [Parameter] public int PacingScriptRevision { get; set; }
     [Parameter] public string? Idea { get; set; }
     [Parameter] public BoardTemplate Template { get; set; }
     [Parameter] public GenerationResponse? SourceBoard { get; set; }
@@ -301,6 +302,7 @@
     private IReadOnlyList<ComicScriptDraft> proposals = [];
     private string? error;
     private int proposalInputVersion;
+    private int attemptedPacingRevision;
     private bool loading, loaded, attempted, dirty, saving, generating, reloadRequired, editorialBusy;
     private bool DraftLocked => Locked || saving || generating || editorialBusy;
     private int PanelCount => draft?.Scenes.Sum(scene => scene.Panels.Count) ?? 0;
@@ -311,6 +313,12 @@
             ClearProposals();
         var activating = Active && !wasStoryActive;
         wasStoryActive = Active;
+        if (Active && !dirty && PacingScriptRevision > (draft?.Revision ?? 0) &&
+            (activating || attemptedPacingRevision != PacingScriptRevision))
+        {
+            attemptedPacingRevision = PacingScriptRevision;
+            return LoadAsync();
+        }
         if (!activating) return Task.CompletedTask;
         return !attempted ? LoadAsync() : loaded ? RefreshPreparationAsync() : Task.CompletedTask;
     }

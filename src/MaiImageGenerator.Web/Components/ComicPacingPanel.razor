@@ -14,9 +14,15 @@
     {
         <p role="status">Vérification des variantes de rythme…</p>
     }
+    @if (Workspace.CanUndoPacing)
+    {
+        <p class="hint">Annuler rétablit le storyboard précédent, sans rétablir son approbation.</p>
+        <button type="button" class="btn quiet" disabled="@(!CanWrite)"
+                @onclick="UndoAsync">Annuler la dernière variante de rythme</button>
+    }
     @if (options is null)
     {
-        <button type="button" class="btn" disabled="@(busy || !Active)" @ref="requestButton"
+        <button type="button" class="btn" disabled="@(busy || OtherBusy || !Active)" @ref="requestButton"
                 @onclick="RequestOptionsAsync">Proposer des variantes de rythme</button>
     }
     else
@@ -25,24 +31,27 @@
         <div class="row-actions" role="group" aria-label="Choisir une variante à prévisualiser">
             @foreach (var option in options.Options.OrderBy(option => option.Kind))
             {
-                <button type="button" class="btn" disabled="@(busy || !Active)"
+                <button type="button" class="btn" disabled="@(busy || OtherBusy || !Active)"
                         aria-pressed="@(comparison?.Option.Kind == option.Kind ? "true" : "false")"
                         @onclick="() => PreviewAsync(option.Kind)">@KindLabel(option.Kind) · @option.PanelIds.Count case(s)</button>
             }
-            <button type="button" class="btn quiet" disabled="@busy" @onclick="Decline">Écarter les variantes</button>
+            <button type="button" class="btn quiet" disabled="@(busy || OtherBusy)" @onclick="Decline">Écarter les variantes</button>
         </div>
     }
     @if (comparison is { } preview && comparisonSource is { } source)
     {
         var proposed = preview.Option.PanelIds;
         var layout = preview.Layout;
-        var silent = proposed.LastOrDefault(id => SourcePanel(source, id)?.Dialogue is { Count: 0 });
-        var reveal = preview.Option.Kind == ComicPacingKind.Emotion && proposed.Count > 1 ? proposed[^2] : proposed[^1];
+        var selectedIds = remaps.Values.ToHashSet();
+        var mapped = MappedPanels(preview);
+        var discard = UnmappedPanels(mapped, source);
+        var silent = mapped.LastOrDefault(id => SourcePanel(source, id)?.Dialogue is { Count: 0 });
+        var reveal = preview.Option.Kind == ComicPacingKind.Emotion && mapped.Length > 1 ? mapped[^2] : mapped[^1];
         <h4 tabindex="-1" @ref="previewHeading">Aperçu : @KindLabel(preview.Option.Kind) · @TemplateLabel(preview.Option.Template)</h4>
-        <p class="hint">Conseil uniquement. Rien n’est appliqué, approuvé, illustré ni enregistré.</p>
+        <p class="hint">Aperçu uniquement. Le texte, les images et le lettrage restent inchangés. L’application crée de nouvelles révisions sans approbation.</p>
         <dl>
             <dt>Nombre de cases</dt>
-            <dd>@preview.OriginalOrder.Count → @proposed.Count. @CountAdvice(preview.Option.Kind)</dd>
+            <dd>@preview.OriginalOrder.Count → @mapped.Length. @CountAdvice(preview.Option.Kind)</dd>
             <dt>Cadrage</dt>
             <dd>@ShotAdvice(preview.Option.Kind)</dd>
             <dt>Temps muet</dt>
@@ -57,7 +66,7 @@
                 }
             </dd>
             <dt>Révélation suggérée</dt>
-            <dd>@PanelLabel(source, reveal). @RevealAdvice(preview.Option.Kind, proposed.Count)</dd>
+            <dd>@PanelLabel(source, reveal). @RevealAdvice(preview.Option.Kind, mapped.Length)</dd>
         </dl>
         <div class="pacing-orders">
             <div>
@@ -82,19 +91,28 @@
                     @for (var index = 0; index < layout.Slots.Count; index++)
                     {
                         var slot = layout.Slots[index];
+                        var number = index + 1;
+                        var initial = index < proposed.Count ? proposed[index] : Guid.Empty;
+                        var id = remaps.GetValueOrDefault(number, initial);
                         <li style="@($"grid-column:{slot.Column + 1}/span {slot.ColumnSpan};grid-row:{slot.Row + 1}/span {slot.RowSpan};")">
-                            @if (index < proposed.Count)
+                            @if (id == Guid.Empty)
                             {
-                                var id = proposed[index];
-                                var before = preview.OriginalSlots[id];
-                                var change = preview.KeepsPosition(id, index + 1) ? "Conservée à sa place"
-                                    : before == index + 1 ? "Disposition modifiée, même numéro" : $"Déplacée depuis {before}";
-                                <span>@(index + 1) · @PanelLabel(source, id)</span>
-                                <small>@change</small>
+                                <span>@number · Vide</span>
                             }
                             else
                             {
-                                <span>@(index + 1) · Vide</span>
+                                <span>@number · @PanelLabel(source, id)</span>
+                                @if (id != initial)
+                                {
+                                    <small>Correspondance choisie</small>
+                                }
+                                else
+                                {
+                                    var before = preview.OriginalSlots[id];
+                                    var change = preview.KeepsPosition(id, number) ? "Conservée à sa place"
+                                        : before == number ? "Disposition modifiée, même numéro" : $"Déplacée depuis {before}";
+                                    <small>@change</small>
+                                }
                             }
                         </li>
                     }
@@ -102,15 +120,15 @@
             </div>
         </div>
         <h5>Cases sans correspondance</h5>
-        @if (preview.Unmapped.Count == 0)
+        @if (discard.Length == 0)
         {
             <p>Aucune.</p>
         }
         else
         {
-            <p>Ces cases nécessiteraient une correspondance ou un retrait explicite. Aucun contenu n’est retiré par cet aperçu.</p>
+            <p>Choisissez une destination ou confirmez le retrait des cases listées du storyboard et de leurs notes de disposition. Le scénario reste intact.</p>
             <ul>
-                @foreach (var id in preview.Unmapped)
+                @foreach (var id in discard)
                 {
                     var panel = SourcePanel(source, id);
                     var placement = source.Draft?.Placements.FirstOrDefault(item => item.PanelId == id);
@@ -147,6 +165,45 @@
                 }
             </ul>
         }
+        @if (!AllowChanges && !OtherBusy)
+        {
+            <p class="hint">Enregistrez vos modifications ou rechargez le storyboard avant d’appliquer ou d’annuler une variante.</p>
+        }
+        @if (preview.Unmapped.Any(id => SourcePanel(source, id) is not null))
+        {
+            <div class="row-actions" role="group" aria-label="Correspondances explicites">
+                @for (var index = 0; index < layout.Slots.Count; index++)
+                {
+                    var slot = index + 1;
+                    var replacement = remaps.GetValueOrDefault(slot);
+                    <label>
+                        Case @slot
+                        <select class="text" aria-label="@($"Correspondance pour la case {slot}")"
+                                disabled="@(!CanWrite)" value="@replacement"
+                                @onchange="args => SetRemap(slot, args.Value?.ToString())">
+                            <option value="@Guid.Empty">@(index < proposed.Count ? PanelLabel(source, proposed[index]) : "Vide")</option>
+                            @foreach (var candidate in preview.Unmapped.Where(id => SourcePanel(source, id) is not null &&
+                                (id == replacement || !selectedIds.Contains(id))))
+                            {
+                                <option value="@candidate">@PanelLabel(source, candidate)</option>
+                            }
+                        </select>
+                    </label>
+                }
+            </div>
+        }
+        @if (discard.Length > 0)
+        {
+            <label>
+                <input type="checkbox" aria-label="Confirmer le retrait des cases sans correspondance"
+                       disabled="@(!CanWrite)" @bind="confirmedDiscard" />
+                Je confirme le retrait du storyboard des cases sans correspondance listées.
+            </label>
+        }
+        <div class="row-actions">
+            <button type="button" class="btn primary" disabled="@(!CanWrite || discard.Length > 0 && !confirmedDiscard)"
+                    @onclick="ApplyAsync">Appliquer cette variante de rythme</button>
+        </div>
     }
 </section>
 
@@ -154,6 +211,10 @@
     [Parameter, EditorRequired] public Guid ProjectId { get; set; }
     [Parameter, EditorRequired] public ComicStoryboardWorkspace Workspace { get; set; } = null!;
     [Parameter] public bool Active { get; set; }
+    [Parameter] public bool OtherBusy { get; set; }
+    [Parameter] public bool AllowChanges { get; set; }
+    [Parameter] public EventCallback<ApplyComicPacingRequest> Apply { get; set; }
+    [Parameter] public EventCallback<ComicPacingRevision> Undo { get; set; }
 
     private const string Stale = "Ces variantes ne correspondent plus aux révisions enregistrées. Rechargez le storyboard et redemandez les variantes.";
     private const string Invalid = "Les variantes reçues ne correspondent pas aux cases ou aux modèles pris en charge.";
@@ -165,6 +226,9 @@
     private ComicStoryboardWorkspace? comparisonSource;
     private string? error;
     private bool busy;
+    private readonly Dictionary<int, Guid> remaps = [];
+    private bool confirmedDiscard;
+    private bool CanWrite => Active && AllowChanges && !busy && !OtherBusy && Workspace?.PacingVersion is not null;
     private ElementReference requestButton, optionsHeading, previewHeading;
 
     protected override void OnParametersSet()
@@ -211,7 +275,7 @@
         ReadAsync((projectId, _, token) => GenerationClient.GetComicStoryboardAsync(projectId, token),
             (projectId, _, live) =>
             {
-                if (live is null || !current.Matches(projectId, live))
+                if (live is null || !current.Matches(projectId, live) || current.PreviewVersion != live.PacingVersion)
                 {
                     Clear();
                     error = Stale;
@@ -232,9 +296,11 @@
     private async Task ReadAsync<T>(Func<Guid, ComicStoryboardWorkspace, CancellationToken, Task<T>> read,
         Action<Guid, ComicStoryboardWorkspace, T> show)
     {
-        if (!Active || busy) return;
+        if (!Active || busy || OtherBusy) return;
         busy = true;
         comparison = null;
+        remaps.Clear();
+        confirmedDiscard = false;
         error = null;
         var version = contextVersion;
         var (projectId, source, _) = context;
@@ -277,8 +343,51 @@
         options = null;
         comparison = null;
         comparisonSource = null;
+        remaps.Clear();
+        confirmedDiscard = false;
         focusTarget = null;
     }
+
+    private void SetRemap(int slot, string? value)
+    {
+        if (!CanWrite || comparison is not { } preview || comparisonSource is not { } source ||
+            !Guid.TryParse(value, out var panelId))
+            return;
+
+        if (panelId == Guid.Empty)
+            remaps.Remove(slot);
+        else if (preview.Unmapped.Contains(panelId) && SourcePanel(source, panelId) is not null &&
+            !remaps.Any(item => item.Key != slot && item.Value == panelId))
+            remaps[slot] = panelId;
+        confirmedDiscard = false;
+    }
+
+    private Guid[] MappedPanels(ComicPacingComparison preview) => Enumerable.Range(1, preview.Layout.Slots.Count)
+        .Select(slot => remaps.GetValueOrDefault(slot, slot <= preview.Option.PanelIds.Count ? preview.Option.PanelIds[slot - 1] : Guid.Empty))
+        .Where(id => id != Guid.Empty).ToArray();
+
+    private static Guid[] UnmappedPanels(Guid[] mapped, ComicStoryboardWorkspace source)
+    {
+        return source.SourcePanels.Select(panel => panel.PanelId)
+            .Union(source.Draft?.Placements.Select(panel => panel.PanelId) ?? [])
+            .Except(mapped).ToArray();
+    }
+
+    private Task ApplyAsync()
+    {
+        if (!CanWrite || comparison is not { } preview || comparisonSource is not { } source ||
+            source.PacingVersion is not { } version)
+            return Task.CompletedTask;
+
+        var discarded = UnmappedPanels(MappedPanels(preview), source);
+        return discarded.Length > 0 && !confirmedDiscard ? Task.CompletedTask :
+            Apply.InvokeAsync(new(new(source.ScriptRevision, source.Draft?.Revision ?? 0, version), preview.Option,
+                remaps.Select(item => new ComicPacingRemap(item.Value, item.Key)).ToArray(), discarded));
+    }
+
+    private Task UndoAsync() => CanWrite && Workspace.CanUndoPacing && Workspace.PacingVersion is { } version
+        ? Undo.InvokeAsync(new(Workspace.ScriptRevision, Workspace.Draft?.Revision ?? 0, version))
+        : Task.CompletedTask;
 
     private static ComicStoryboardSourcePanel? SourcePanel(ComicStoryboardWorkspace source, Guid id) =>
         source.SourcePanels.FirstOrDefault(panel => panel.PanelId == id);

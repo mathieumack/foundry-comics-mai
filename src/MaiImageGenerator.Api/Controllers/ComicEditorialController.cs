@@ -52,6 +52,18 @@ public sealed class ComicEditorialController(IHttpContextAccessor httpContext, P
         [FromQuery, BindRequired] int storyboardRevision, CancellationToken token) =>
         ExecuteAsync(projectId, project => Task.FromResult(ComicPacingService.Derive(project, scriptRevision, storyboardRevision)), token);
 
+    [HttpPost("pacing/apply")]
+    [RequestSizeLimit(8 * 1024)]
+    public Task<ActionResult<ComicStoryboardWorkspace>> ApplyPacing(Guid projectId, ApplyComicPacingRequest request,
+        [FromServices] ComicPacingService pacing, CancellationToken token) =>
+        ExecuteAsync(projectId, project => pacing.ApplyAsync(project, request, token), token);
+
+    [HttpPost("pacing/undo")]
+    [RequestSizeLimit(4 * 1024)]
+    public Task<ActionResult<ComicStoryboardWorkspace>> UndoPacing(Guid projectId, ComicPacingRevision revision,
+        [FromServices] ComicPacingService pacing, CancellationToken token) =>
+        ExecuteAsync(projectId, project => pacing.UndoAsync(project, revision, token), token);
+
     private async Task<ActionResult<T>> ExecuteAsync<T>(Guid projectId, Func<ProjectDocument, Task<T>> action,
         CancellationToken token)
     {

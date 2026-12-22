@@ -9,7 +9,9 @@ public sealed record ComicStoryboardWorkspace(
     IReadOnlyList<ComicStoryboardSourcePanel> SourcePanels,
     IReadOnlyDictionary<BoardTemplate, BoardTemplateDefinition> Layouts,
     IReadOnlyList<Guid> RetainedPanelIds,
-    ComicStoryboardDraft? Draft);
+    ComicStoryboardDraft? Draft,
+    string? PacingVersion = null,
+    bool CanUndoPacing = false);
 
 public sealed record ComicStoryboardSourcePanel(
     Guid SceneId, Guid PanelId, int SceneOrder, int PanelOrder, string? Framing, IReadOnlyList<ComicScriptLine>? Dialogue,

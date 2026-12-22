@@ -15,6 +15,10 @@
     {
         <p role="status">@busyMessage</p>
     }
+    @if (pacingStatus is not null)
+    {
+        <p role="status">@pacingStatus</p>
+    }
     @if (workspace is null)
     {
         @if (loaded)
@@ -44,7 +48,8 @@
         {
             <button type="button" class="btn primary" disabled="@busy" @onclick="() => ProposeAsync(workspace.DefaultTemplate)">Préparer le storyboard</button>
         }
-        <ComicPacingPanel ProjectId="ProjectId" Workspace="workspace" Active="@(Active && !busy)" />
+        <ComicPacingPanel ProjectId="ProjectId" Workspace="workspace" Active="Active" OtherBusy="busy"
+                          AllowChanges="CanChangePacing" Apply="ApplyPacingAsync" Undo="UndoPacingAsync" />
         @if (proposal is not null)
         {
             <div class="storyboard-mapping" aria-label="Correspondance proposée">
@@ -287,6 +292,7 @@
     [Parameter] public EventCallback<bool> DirtyChanged { get; set; }
     [Parameter] public EventCallback OpenScript { get; set; }
     [Parameter] public EventCallback<GenerationResponse> BoardSubmitted { get; set; }
+    [Parameter] public EventCallback<int> PacingSaved { get; set; }
 
     private readonly CancellationTokenSource lifetime = new();
     private ComicStoryboardWorkspace? workspace;
@@ -297,6 +303,7 @@
     private Guid? submittedBoard;
     private string? error;
     private string? busyMessage;
+    private string? pacingStatus;
     private bool wasActive, busy, loaded, needsReload, moveFocus;
     private VisualBible? visualBible;
     private readonly Dictionary<Guid, HashSet<Guid>> visualSelections = [];
@@ -341,6 +348,18 @@
 
     private Task ApproveAsync() => draft is { Revision: > 0 } current && CanUseApproval && CurrentApproval is null
         ? RequestAsync(async token => await GenerationClient.ApproveComicStoryboardAsync(ProjectId, current, token), "Approbation du storyboard…")
+        : Task.CompletedTask;
+
+    private bool CanChangePacing => Active && !busy && !needsReload && !Dirty && !ScriptDirty;
+
+    private Task ApplyPacingAsync(ApplyComicPacingRequest request) => CanChangePacing
+        ? RequestAsync(async token => await GenerationClient.ApplyPacingAsync(ProjectId, request, token), "Application de la variante…",
+            "Variante enregistrée. Une nouvelle approbation est nécessaire.")
+        : Task.CompletedTask;
+
+    private Task UndoPacingAsync(ComicPacingRevision revision) => CanChangePacing
+        ? RequestAsync(async token => await GenerationClient.UndoPacingAsync(ProjectId, revision, token), "Annulation de la variante…",
+            "Variante annulée. Aucune approbation antérieure n’a été rétablie.")
         : Task.CompletedTask;
 
     private Task SubmitAsync() => workspace is { } source && draft is { } current && CanSubmit && CurrentApproval is { } approval
@@ -399,12 +418,14 @@
         else if (ids.Count < VisualBible.MaxEntriesPerPanel) ids.Add(entryId);
     }
 
-    private async Task RequestAsync(Func<CancellationToken, Task<ComicStoryboardWorkspace?>> request, string message)
+    private async Task RequestAsync(Func<CancellationToken, Task<ComicStoryboardWorkspace?>> request, string message,
+        string? pacingSuccess = null)
     {
         if (busy) return;
         busy = true;
         busyMessage = message;
         error = null;
+        pacingStatus = null;
         var token = lifetime.Token;
         try
         {
@@ -424,6 +445,12 @@
             loaded = true;
             needsReload = false;
             await DirtyChanged.InvokeAsync(false);
+            if (pacingSuccess is not null && result is not null)
+            {
+                pacingStatus = pacingSuccess;
+                moveFocus = true;
+                await PacingSaved.InvokeAsync(result.ScriptRevision);
+            }
         }
         catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
         catch (GenerationApiException exception) when (exception.StatusCode == HttpStatusCode.Conflict)
