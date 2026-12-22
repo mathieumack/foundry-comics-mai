@@ -18,4 +18,11 @@ public sealed class ImageComposer(IOptions<FoundryOptions> options)
         BoardTemplate template,
         CancellationToken cancellationToken) =>
         _composer.BuildBoardAsync(title, panelBytes, template, cancellationToken);
+
+    public Task<byte[]> BuildBoardAsync(
+        string title,
+        IReadOnlyList<byte[]?> panelBytes,
+        BoardTemplateDefinition layout,
+        CancellationToken cancellationToken) =>
+        _composer.BuildBoardAsync(title, panelBytes, layout, cancellationToken);
 }

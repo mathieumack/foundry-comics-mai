@@ -3,6 +3,7 @@ using MaiImageGenerator.Api.Contracts;
 using MaiImageGenerator.Shared.Comics;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Data.Entities;
+using MaiImageGenerator.Shared.Services;
 using Microsoft.EntityFrameworkCore;
 
 namespace MaiImageGenerator.Api.Services;
@@ -24,7 +25,8 @@ public sealed class ComicStoryboardService(MaiImageGeneratorDbContext dbContext)
 
         var panels = script.Scenes.OrderBy(scene => scene.Order)
             .SelectMany(scene => scene.Panels.OrderBy(panel => panel.Order)
-                .Select(panel => new ComicStoryboardSourcePanel(scene.Id, panel.Id, scene.Order, panel.Order, panel.Framing, panel.Dialogue)))
+                .Select(panel => new ComicStoryboardSourcePanel(scene.Id, panel.Id, scene.Order, panel.Order, panel.Framing, panel.Dialogue,
+                    VisualDescription(panel))))
             .ToArray();
         var layouts = Enum.GetValues<BoardTemplate>().ToDictionary(template => template,
             template => ComicStoryboardLayouts.Resolve(template, panels.Length, script.Brief.ReadingDirection));
@@ -82,4 +84,105 @@ public sealed class ComicStoryboardService(MaiImageGeneratorDbContext dbContext)
         await dbContext.SaveChangesAsync(cancellationToken);
         return workspace with { Draft = saved, RetainedPanelIds = saved.Placements.Select(panel => panel.PanelId).ToArray() };
     }
+
+    public async Task<ComicStoryboardWorkspace> ApproveAsync(
+        ProjectDocument project, ApproveComicStoryboardRequest request, CancellationToken cancellationToken)
+    {
+        var (workspace, draft) = ReadCurrent(project, request.ScriptRevision, request.StoryboardRevision);
+        if (BoardSubmissionLease.IsActive(project, DateTimeOffset.UtcNow))
+            throw new DbUpdateConcurrencyException();
+        if (draft.Approval?.ApprovalId != request.PreviousApprovalId)
+            throw new DbUpdateConcurrencyException();
+        if (draft.Approval is { } current && draft.SubmittedApprovalId != current.ApprovalId)
+            return workspace;
+
+        var layout = workspace.Layouts[draft.Template];
+        var approval = new ApprovedComicStoryboard
+        {
+            ApprovalId = Guid.NewGuid(),
+            ApprovedAt = DateTimeOffset.UtcNow,
+            ScriptRevision = draft.ScriptRevision,
+            StoryboardRevision = draft.Revision,
+            Template = draft.Template,
+            ReadingDirection = workspace.ReadingDirection,
+            Columns = layout.Columns,
+            Rows = layout.Rows,
+            Placements = GetPlacements(workspace, draft, layout)
+        };
+        var approved = draft with { Approval = approval, SubmittedApprovalId = null };
+        Write(project, approved);
+        await dbContext.SaveChangesAsync(cancellationToken);
+        return workspace with { Draft = approved };
+    }
+
+    internal static (ComicStoryboardDraft Draft, PanelRequest[] Panels) ResolveSubmission(
+        ProjectDocument project, CreateGuidedBoardRequest request)
+    {
+        var (workspace, draft) = ReadCurrent(project, request.ScriptRevision, request.StoryboardRevision);
+        if (draft.Approval is not { } approval || request.ApprovalId == Guid.Empty ||
+            approval.ApprovalId != request.ApprovalId || draft.SubmittedApprovalId == approval.ApprovalId ||
+            approval.ScriptRevision != draft.ScriptRevision || approval.StoryboardRevision != draft.Revision ||
+            approval.Template != draft.Template || approval.ReadingDirection != workspace.ReadingDirection)
+            throw new DbUpdateConcurrencyException();
+
+        var layout = workspace.Layouts[draft.Template];
+        if (approval.Columns != layout.Columns || approval.Rows != layout.Rows ||
+            !approval.Placements.SequenceEqual(GetPlacements(workspace, draft, layout)))
+            throw new DbUpdateConcurrencyException();
+
+        var panels = ProjectService.ReadComicScript(project)!.Scenes.SelectMany(scene => scene.Panels)
+            .ToDictionary(panel => panel.Id);
+        var inputs = draft.Placements.OrderBy(panel => panel.Slot).Select(placement =>
+        {
+            var panel = panels[placement.PanelId];
+            var visual = VisualDescription(panel);
+            if (visual is null)
+                throw new ArgumentException($"Storyboard slot {placement.Slot} needs a visual prompt, visible action or depicted instant in the script.");
+            var prompt = string.Join("\n", new[] { visual, panel.Framing, placement.FramingNotes }
+                .Where(text => !string.IsNullOrWhiteSpace(text)).Select(text => text!.Trim()));
+            return new PanelRequest(prompt, panel.Characters.Select(character => character.CharacterId).Distinct().ToArray());
+        }).ToArray();
+        return (draft, inputs);
+    }
+
+    internal static void ConsumeApproval(ProjectDocument project, ComicStoryboardDraft approved) =>
+        Write(project, approved with { SubmittedApprovalId = approved.Approval!.ApprovalId });
+
+    private static void Write(ProjectDocument project, ComicStoryboardDraft draft)
+    {
+        project.ComicStoryboardJson = JsonSerializer.Serialize(draft, JsonSerializerOptions.Web);
+        project.UpdatedAt = DateTimeOffset.UtcNow;
+    }
+
+    private static (ComicStoryboardWorkspace Workspace, ComicStoryboardDraft Draft) ReadCurrent(
+        ProjectDocument project, int scriptRevision, int storyboardRevision)
+    {
+        var workspace = Read(project);
+        if (project.Type != ProjectType.Comic || project.DeletionRequestedAt is not null ||
+            workspace?.Draft is not { } draft || workspace.ScriptRevision != scriptRevision ||
+            draft.ScriptRevision != scriptRevision || draft.Revision != storyboardRevision || draft.Revision < 1)
+            throw new DbUpdateConcurrencyException();
+        return (workspace, draft);
+    }
+
+    private static List<ApprovedComicPanel> GetPlacements(
+        ComicStoryboardWorkspace workspace, ComicStoryboardDraft draft, BoardTemplateDefinition layout)
+    {
+        var sources = workspace.SourcePanels.ToDictionary(panel => panel.PanelId, panel => panel.SceneId);
+        if (draft.Placements.Count is < 1 or > 8 ||
+            draft.Placements.Select(panel => panel.Slot).Distinct().Count() != draft.Placements.Count ||
+            draft.Placements.Select(panel => panel.PanelId).Distinct().Count() != draft.Placements.Count ||
+            draft.Placements.Any(panel => panel.Slot < 1 || panel.Slot > layout.Slots.Count ||
+                !sources.TryGetValue(panel.PanelId, out var sceneId) || panel.SceneId != sceneId))
+            throw new DbUpdateConcurrencyException();
+
+        return draft.Placements.OrderBy(panel => panel.Slot).Select(panel =>
+        {
+            var slot = layout.Slots[panel.Slot - 1];
+            return new ApprovedComicPanel(panel.SceneId, panel.PanelId, panel.Slot, slot.Row, slot.Column, slot.ColumnSpan, slot.RowSpan);
+        }).ToList();
+    }
+
+    private static string? VisualDescription(ComicScriptPanel panel) =>
+        new[] { panel.ImagePrompt, panel.VisibleAction, panel.DepictedInstant }.FirstOrDefault(text => !string.IsNullOrWhiteSpace(text));
 }

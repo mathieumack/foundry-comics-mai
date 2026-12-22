@@ -38,14 +38,20 @@ internal sealed class SkiaImageComposer(int imageSize)
         return await EncodePngAsync(sheet, cancellationToken);
     }
 
-    public async Task<byte[]> BuildBoardAsync(
+    public Task<byte[]> BuildBoardAsync(
         string title,
         IReadOnlyList<byte[]?> panels,
         BoardTemplate template,
+        CancellationToken cancellationToken) =>
+        BuildBoardAsync(title, panels, BoardTemplateDefinitions.Resolve(template, panels.Count), cancellationToken);
+
+    public async Task<byte[]> BuildBoardAsync(
+        string title,
+        IReadOnlyList<byte[]?> panels,
+        BoardTemplateDefinition definition,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var definition = BoardTemplateDefinitions.Resolve(template, panels.Count);
         var width = definition.Columns * imageSize + (definition.Columns - 1) * Gutter + 2 * Margin;
         var height = TitleHeight + definition.Rows * imageSize + (definition.Rows - 1) * Gutter + 2 * Margin;
         using var board = CreateSurface(width, height);

@@ -1,6 +1,7 @@
 using Azure.Storage.Blobs;
 using Azure.Messaging.ServiceBus;
 using MaiImageGenerator.Api.Contracts;
+using MaiImageGenerator.Shared.Comics;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Messages;
@@ -22,20 +23,43 @@ public sealed partial class GenerationService(
 {
     private readonly BlobContainerClient _container = blobServiceClient.GetBlobContainerClient("generations");
 
-    public async Task<GenerationResponse> CreateBoardAsync(
+    public Task<GenerationResponse> CreateBoardAsync(
         string ownerId,
         ProjectDocument project,
         CreateBoardRequest request,
+        CancellationToken cancellationToken) =>
+        CreateBoardAsync(ownerId, project, request, null, cancellationToken);
+
+    public Task<GenerationResponse> CreateGuidedBoardAsync(
+        string ownerId,
+        ProjectDocument project,
+        CreateGuidedBoardRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (project.OwnerId != ownerId || BoardSubmissionLease.IsActive(project, DateTimeOffset.UtcNow))
+            throw new DbUpdateConcurrencyException();
+        var (draft, panels) = ComicStoryboardService.ResolveSubmission(project, request);
+        return CreateBoardAsync(ownerId, project, new CreateBoardRequest(
+            project.Title, null, false, draft.Template, panels), draft, cancellationToken);
+    }
+
+    private async Task<GenerationResponse> CreateBoardAsync(
+        string ownerId,
+        ProjectDocument project,
+        CreateBoardRequest request,
+        ComicStoryboardDraft? approvedDraft,
         CancellationToken cancellationToken)
     {
         var validationErrors = GenerationRequestValidator.Validate(
             request,
-            project.Characters.Select(character => character.Id).ToHashSet(StringComparer.Ordinal));
+            project.Characters.Select(character => character.Id).ToHashSet(StringComparer.Ordinal),
+            guided: approvedDraft is not null);
         if (validationErrors.Count > 0)
         {
             throw new ArgumentException(string.Join(" ", validationErrors.SelectMany(item => item.Value)));
         }
-        if (project.Context?.Length > BoardContextBuilder.MaxContextCharacters)
+        var context = approvedDraft is null ? project.Context : null;
+        if (context?.Length > BoardContextBuilder.MaxContextCharacters)
             throw new ArgumentException("Board context supports at most 16000 characters.");
         foreach (var panel in request.Panels)
         {
@@ -58,7 +82,7 @@ public sealed partial class GenerationService(
             ScaffoldTraces = scaffoldTraces,
             Title = request.Title.Trim(),
             Description = request.Description?.Trim(),
-            Context = project.Context,
+            Context = context,
             RewritePrompt = request.RewritePrompt,
             Template = request.Template ?? BoardTemplate.Standard,
             Status = GenerationStatus.Pending,
@@ -73,7 +97,7 @@ public sealed partial class GenerationService(
             }).ToList()
         };
 
-        await SubmitAsync(document, project, cancellationToken);
+        await SubmitAsync(document, project, cancellationToken, approvedDraft);
         return ToResponse(document, project);
     }
 
@@ -249,7 +273,8 @@ public sealed partial class GenerationService(
     private async Task SubmitAsync(
         GenerationDocument document,
         ProjectDocument project,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ComicStoryboardDraft? approvedDraft = null)
     {
         if (project.OwnerId != document.OwnerId)
         {
@@ -258,6 +283,9 @@ public sealed partial class GenerationService(
         using var operationScope = logger.BeginScope("OperationId:{OperationId} GenerationId:{GenerationId} ProjectId:{ProjectId}",
             OperationTelemetry.Id(document.Id), OperationTelemetry.Id(document.Id), OperationTelemetry.Id(project.Id));
         var submissionId = BoardSubmissionLease.Acquire(project, DateTimeOffset.UtcNow);
+        // The project ETag fences both the revision read and consumption of this approval.
+        if (approvedDraft is not null)
+            ComicStoryboardService.ConsumeApproval(project, approvedDraft);
         await OperationTelemetry.TrackAsync(logger, "SubmitBoard", "AcquireSubmissionLease", "Database",
             () => dbContext.SaveChangesAsync(cancellationToken), cancellationToken);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -277,7 +305,7 @@ public sealed partial class GenerationService(
                     ?? throw new ArgumentException("A selected reference was not found.");
             }
             document.InputSnapshot = await OperationTelemetry.TrackAsync(logger, "SubmitBoard", "RetainInputs", "Storage",
-                () => snapshotStore.CaptureAsync(document, project, references, timeout.Token), cancellationToken);
+                () => snapshotStore.CaptureAsync(document, project, references, timeout.Token, approvedDraft?.Approval), cancellationToken);
             CreativeExecutionControl.GetOrCreate(document, document.Id, "board", DateTimeOffset.UtcNow);
             await OperationTelemetry.TrackAsync(logger, "SubmitBoard", "PersistRetainedInputs", "Database",
                 () => dbContext.SaveChangesAsync(timeout.Token), cancellationToken);
@@ -382,7 +410,7 @@ public sealed partial class GenerationService(
             snapshot.Characters.SelectMany(character => character.References)
                 .DistinctBy(reference => reference.Id)
                 .Select(reference => new GenerationReferenceVersionResponse(reference.Id, reference.ContentSha256))
-                .ToArray()),
+                .ToArray(), snapshot.StoryboardApproval),
         document.Revision,
         snapshot is not null,
         document.PendingCommandId,

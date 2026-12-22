@@ -8,7 +8,9 @@ public sealed record ComicStoryboardDraft(
     int ScriptRevision,
     BoardTemplate Template,
     IReadOnlyList<ComicStoryboardPlacement> Placements,
-    IReadOnlyList<Guid> OmittedPanelIds)
+    IReadOnlyList<Guid> OmittedPanelIds,
+    ApprovedComicStoryboard? Approval = null,
+    Guid? SubmittedApprovalId = null)
 {
     public const int CurrentSchemaVersion = 1;
     public const int MaxFramingLength = 800;

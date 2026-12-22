@@ -1,4 +1,5 @@
 using MaiImageGenerator.Api.Configuration;
+using MaiImageGenerator.Shared.Comics;
 
 namespace MaiImageGenerator.Shared.Data.Entities;
 
@@ -14,6 +15,7 @@ public sealed class GenerationInputSnapshot
     public BoardTemplate Template { get; init; }
     public string PromptTemplateVersion { get; init; } = string.Empty;
     public string LayoutVersion { get; init; } = string.Empty;
+    public ApprovedComicStoryboard? StoryboardApproval { get; init; }
     public GenerationModelSettings Settings { get; init; } = new();
     public List<GenerationInputPanel> Panels { get; init; } = [];
     public List<GenerationInputCharacter> Characters { get; init; } = [];

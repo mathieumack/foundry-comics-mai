@@ -199,9 +199,70 @@ public sealed class ComicStoryboardTests
             null!, null!, null!, null!, null!);
         Assert.IsType<UnauthorizedResult>((await controller.GetComicStoryboard(projectId, default)).Result);
         Assert.IsType<UnauthorizedResult>((await controller.SaveComicStoryboard(projectId, null!, null!, default)).Result);
+        Assert.IsType<UnauthorizedResult>((await controller.ApproveComicStoryboard(projectId, null!, null!, default)).Result);
+        Assert.IsType<UnauthorizedResult>((await controller.CreateGuidedBoard(projectId, null!, default)).Result);
     }
 
-    private static async Task<string> RenderAsync(GenerationApiClient client, Guid projectId)
+    [Fact]
+    public async Task GuidedActions_UseSeparateRevisionOnlyRequests_AndRenderThePersistedApprovalState()
+    {
+        var project = Project(Script());
+        var projectId = Guid.Parse(project.Id);
+        var checkpoint = new Checkpoint();
+        await using var db = Context(project, checkpoint);
+        var service = new ComicStoryboardService(db);
+        var initial = ComicStoryboardService.Read(project)!;
+        var saved = await service.SaveAsync(project, Request(initial, BoardTemplate.Dynamic2, Placements(initial)), default);
+        var guid = Guid.NewGuid();
+        using var http = new HttpClient(new StoryboardHandler(async (message, token) =>
+        {
+            var path = message.RequestUri!.AbsolutePath;
+            if (message.Method == HttpMethod.Get)
+            {
+                Assert.Equal($"/api/projects/{projectId:D}/comic-storyboard", path);
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(ComicStoryboardService.Read(project)) };
+            }
+            Assert.Equal(HttpMethod.Post, message.Method);
+            if (path.EndsWith("/approval", StringComparison.Ordinal))
+            {
+                Assert.Equal($"/api/projects/{projectId:D}/comic-storyboard/approval", path);
+                var request = await message.Content!.ReadFromJsonAsync<ApproveComicStoryboardRequest>(token);
+                Assert.Equal(new ApproveComicStoryboardRequest(4, 1, null), request);
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(await service.ApproveAsync(project, request!, token)) };
+            }
+            Assert.Equal($"/api/projects/{projectId:D}/guided-boards", path);
+            var submission = await message.Content!.ReadFromJsonAsync<CreateGuidedBoardRequest>(token);
+            var current = ComicStoryboardService.Read(project)!.Draft!;
+            Assert.Equal(new CreateGuidedBoardRequest(4, 1, current.Approval!.ApprovalId), submission);
+            project.ComicStoryboardJson = JsonSerializer.Serialize(current with { SubmittedApprovalId = submission!.ApprovalId }, JsonSerializerOptions.Web);
+            return new(HttpStatusCode.Created) { Content = JsonContent.Create(new { GenerationId = guid }) };
+        })) { BaseAddress = new Uri("https://studio.test") };
+        var client = new GenerationApiClient(http);
+
+        var unapproved = WebUtility.HtmlDecode(await RenderAsync(client, projectId));
+        Assert.Contains("Approuver cette révision", unapproved);
+        Assert.DoesNotContain("Illustrer le storyboard approuvé", unapproved);
+        Assert.Equal(1, checkpoint.Writes);
+
+        var workspace = (await client.GetComicStoryboardAsync(projectId, default))!;
+        var approved = await client.ApproveComicStoryboardAsync(projectId, workspace.Draft!, default);
+        Assert.Equal(saved.Draft!.Revision, approved.Draft!.Revision);
+        Assert.Equal(2, checkpoint.Writes);
+        Assert.Empty(db.Generations.Local);
+        var approvedHtml = WebUtility.HtmlDecode(await RenderAsync(client, projectId));
+        Assert.Contains("Illustrer le storyboard approuvé", approvedHtml);
+        var dirtyHtml = WebUtility.HtmlDecode(await RenderAsync(client, projectId, scriptDirty: true));
+        Assert.Contains("Enregistrez le scénario modifié", dirtyHtml);
+        Assert.Matches("disabled[^>]*>Illustrer le storyboard approuvé", dirtyHtml);
+
+        var board = await client.CreateGuidedBoardAsync(projectId, new(4, 1, approved.Draft.Approval!.ApprovalId), default);
+        Assert.Equal(guid, board.GenerationId);
+        var consumed = WebUtility.HtmlDecode(await RenderAsync(client, projectId));
+        Assert.Contains("Approuver un nouvel envoi de cette révision", consumed);
+        Assert.DoesNotContain("Illustrer le storyboard approuvé", consumed);
+    }
+
+    private static async Task<string> RenderAsync(GenerationApiClient client, Guid projectId, bool scriptDirty = false)
     {
         using var services = new ServiceCollection().AddLogging().AddSingleton(client)
             .AddSingleton<Microsoft.JSInterop.IJSRuntime>(new UnusedJS()).BuildServiceProvider();
@@ -212,6 +273,7 @@ public sealed class ComicStoryboardTests
                 {
                     [nameof(ComicStoryboardEditor.ProjectId)] = projectId,
                     [nameof(ComicStoryboardEditor.Active)] = true,
+                    [nameof(ComicStoryboardEditor.ScriptDirty)] = scriptDirty,
                     [nameof(ComicStoryboardEditor.Characters)] = new[] { new WebModels.CharacterDraft { Id = "eli", Name = "Eli" } }
                 }))).ToHtmlString());
     }

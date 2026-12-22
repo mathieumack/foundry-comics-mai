@@ -78,6 +78,7 @@ public sealed class MaiImageGeneratorDbContext(
         {
             snapshot.ToJsonProperty("inputSnapshot");
             snapshot.OwnsOne(item => item.Settings);
+            snapshot.OwnsOne(item => item.StoryboardApproval, approval => approval.OwnsMany(item => item.Placements));
             snapshot.OwnsMany(item => item.Panels);
             snapshot.OwnsMany(item => item.Characters, character =>
             {

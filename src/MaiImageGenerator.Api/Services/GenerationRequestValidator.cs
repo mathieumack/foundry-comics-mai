@@ -51,7 +51,8 @@ public static class GenerationRequestValidator
 
     public static IReadOnlyDictionary<string, string[]> Validate(
         CreateBoardRequest request,
-        IReadOnlyCollection<string> projectCharacterIds)
+        IReadOnlyCollection<string> projectCharacterIds,
+        bool guided = false)
     {
         var errors = new Dictionary<string, string[]>();
         ValidatePanels(request.Panels, errors);
@@ -64,7 +65,7 @@ public static class GenerationRequestValidator
         {
             errors[nameof(request.Panels)] = ["A board requires between 1 and 8 panels with non-empty prompts."];
         }
-        else if (request.Template is BoardTemplate template &&
+        else if (!guided && request.Template is BoardTemplate template &&
                  !TemplateMatchesPanelCount(template, request.Panels.Count))
         {
             errors[nameof(request.Panels)] = ["The panel count must match the selected board template."];
