@@ -28,7 +28,7 @@ public sealed partial class GenerationService(
         ProjectDocument project,
         CreateBoardRequest request,
         CancellationToken cancellationToken) =>
-        CreateBoardAsync(ownerId, project, request, null, null, cancellationToken);
+        CreateBoardAsync(ownerId, project, request, null, null, null, cancellationToken);
 
     public Task<GenerationResponse> CreateGuidedBoardAsync(
         string ownerId,
@@ -40,8 +40,9 @@ public sealed partial class GenerationService(
             throw new DbUpdateConcurrencyException();
         var (draft, panels) = ComicStoryboardService.ResolveSubmission(project, request);
         var bible = VisualBibleService.Resolve(ownerId, project, request.VisualBible, draft.Approval!, panels);
+        var continuity = ComicContinuityService.ResolveSubmission(project, draft.Approval!);
         return CreateBoardAsync(ownerId, project, new CreateBoardRequest(
-            project.Title, null, false, draft.Template, panels), draft, bible, cancellationToken);
+            project.Title, null, false, draft.Template, panels), draft, bible, continuity, cancellationToken);
     }
 
     private async Task<GenerationResponse> CreateBoardAsync(
@@ -50,6 +51,7 @@ public sealed partial class GenerationService(
         CreateBoardRequest request,
         ComicStoryboardDraft? approvedDraft,
         ResolvedVisualBible? bible,
+        GenerationInputContinuity? continuity,
         CancellationToken cancellationToken)
     {
         var validationErrors = GenerationRequestValidator.Validate(
@@ -99,7 +101,7 @@ public sealed partial class GenerationService(
             }).ToList()
         };
 
-        await SubmitAsync(document, project, cancellationToken, approvedDraft, bible);
+        await SubmitAsync(document, project, cancellationToken, approvedDraft, bible, continuity);
         return ToResponse(document, project);
     }
 
@@ -277,7 +279,8 @@ public sealed partial class GenerationService(
         ProjectDocument project,
         CancellationToken cancellationToken,
         ComicStoryboardDraft? approvedDraft = null,
-        ResolvedVisualBible? bible = null)
+        ResolvedVisualBible? bible = null,
+        GenerationInputContinuity? continuity = null)
     {
         if (project.OwnerId != document.OwnerId)
         {
@@ -286,7 +289,7 @@ public sealed partial class GenerationService(
         using var operationScope = logger.BeginScope("OperationId:{OperationId} GenerationId:{GenerationId} ProjectId:{ProjectId}",
             OperationTelemetry.Id(document.Id), OperationTelemetry.Id(document.Id), OperationTelemetry.Id(project.Id));
         var submissionId = BoardSubmissionLease.Acquire(project, DateTimeOffset.UtcNow);
-        // The project ETag fences the script, storyboard and bible reads and consumption of the approval.
+        // The project ETag fences the script, storyboard, bible and continuity reads and consumption of the approval.
         if (approvedDraft is not null)
             ComicStoryboardService.ConsumeApproval(project, approvedDraft);
         await OperationTelemetry.TrackAsync(logger, "SubmitBoard", "AcquireSubmissionLease", "Database",
@@ -310,7 +313,7 @@ public sealed partial class GenerationService(
                     ?? throw ReferenceService.MissingVisualReference();
             }
             document.InputSnapshot = await OperationTelemetry.TrackAsync(logger, "SubmitBoard", "RetainInputs", "Storage",
-                () => snapshotStore.CaptureAsync(document, project, references, timeout.Token, approvedDraft?.Approval, bible), cancellationToken);
+                () => snapshotStore.CaptureAsync(document, project, references, timeout.Token, approvedDraft?.Approval, bible, continuity), cancellationToken);
             CreativeExecutionControl.GetOrCreate(document, document.Id, "board", DateTimeOffset.UtcNow);
             await OperationTelemetry.TrackAsync(logger, "SubmitBoard", "PersistRetainedInputs", "Database",
                 () => dbContext.SaveChangesAsync(timeout.Token), cancellationToken);

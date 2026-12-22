@@ -20,6 +20,7 @@ public sealed class GenerationInputSnapshot
     public List<GenerationInputPanel> Panels { get; init; } = [];
     public List<GenerationInputCharacter> Characters { get; init; } = [];
     public GenerationInputVisualBible? VisualBible { get; init; }
+    public GenerationInputContinuity? Continuity { get; init; }
 
     public IEnumerable<GenerationInputReference> GetReferences() =>
         Characters.SelectMany(character => character.References)
