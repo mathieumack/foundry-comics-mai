@@ -1,0 +1,374 @@
+@using System.Net
+@using System.Text.Json
+@implements IDisposable
+@inject GenerationApiClient GenerationClient
+@inject IJSRuntime JS
+
+<section class="surface" aria-label="Brouillon du storyboard">
+    <h2 tabindex="-1" @ref="heading">Brouillon du storyboard</h2>
+    <p class="hint">Préparez la mise en page sans générer d’image. Le dialogue se modifie uniquement dans le scénario.</p>
+    @if (error is not null)
+    {
+        <p class="error" role="alert">@error</p>
+    }
+    @if (busy)
+    {
+        <p role="status">@(loading ? "Ouverture du storyboard…" : "Enregistrement du storyboard…")</p>
+    }
+    @if (workspace is null)
+    {
+        @if (loaded)
+        {
+            <p>Enregistrez d’abord votre scénario pour ouvrir un storyboard.</p>
+            <button type="button" class="btn" @onclick="OpenScript">Ouvrir le scénario</button>
+        }
+        else if (!busy && error is not null)
+        {
+            <button type="button" class="btn" @onclick="ReloadAsync">Réessayer l’ouverture</button>
+        }
+    }
+    else
+    {
+        <p role="status">
+            @($"Scénario v{workspace.ScriptRevision}") · @(draft is { Revision: > 0 } ? $"Storyboard v{draft.Revision}" : "Aucun storyboard enregistré")
+        </p>
+        @if (IsStale)
+        {
+            <p>@($"Ce storyboard est lié au scénario v{draft!.ScriptRevision}.") Le brouillon enregistré est conservé jusqu’à votre prochain enregistrement.</p>
+            @if (proposal is null)
+            {
+                <button type="button" class="btn" disabled="@(busy || needsReload)" @onclick="() => ProposeAsync(draft.Template)">Proposer une mise à jour</button>
+            }
+        }
+        else if (draft is null && proposal is null)
+        {
+            <button type="button" class="btn primary" disabled="@busy" @onclick="() => ProposeAsync(workspace.DefaultTemplate)">Préparer le storyboard</button>
+        }
+        @if (proposal is not null)
+        {
+            <div class="storyboard-mapping" aria-label="Correspondance proposée">
+                <h3 tabindex="-1" @ref="mappingHeading">Correspondance proposée · @TemplateLabel(proposal.Draft.Template)</h3>
+                <ul>
+                    @foreach (var entry in proposal.Draft.Placements)
+                    {
+                        var before = draft?.Placements.FirstOrDefault(panel => panel.PanelId == entry.PanelId);
+                        <li>@PanelLabel(entry.PanelId) : @(before is null ? "non placée" : $"emplacement {before.Slot}") → emplacement @entry.Slot</li>
+                    }
+                </ul>
+                @if (proposal.DiscardedPanelIds.Count > 0)
+                {
+                    <p>Les cases suivantes et leurs éventuelles notes de cadrage et zones de texte seront retirées du storyboard, pas du scénario :</p>
+                    <ul>
+                        @foreach (var id in proposal.DiscardedPanelIds)
+                        {
+                            <li>@PanelLabel(id) @draft?.Placements.FirstOrDefault(panel => panel.PanelId == id)?.FramingNotes</li>
+                        }
+                    </ul>
+                }
+                <div class="row-actions">
+                    <button type="button" class="btn primary" @onclick="ApplyMappingAsync">@(proposal.DiscardedPanelIds.Count == 0 ? "Appliquer la correspondance" : "Appliquer et confirmer le retrait des cases listées")</button>
+                    <button type="button" class="btn quiet" @onclick="CancelMappingAsync">Annuler la proposition</button>
+                </div>
+            </div>
+        }
+        @if ((proposal?.Draft ?? (IsStale ? null : draft)) is { } preview)
+        {
+            var layout = workspace.Layouts[preview.Template];
+            var rtl = workspace.ReadingDirection == ComicReadingDirection.RightToLeft;
+            @if (proposal is null)
+            {
+                <label class="field" for="storyboard-template">Modèle du storyboard</label>
+                <select id="storyboard-template" class="text" disabled="@(busy || needsReload)"
+                        @bind:get="draft!.Template" @bind:set="ChangeTemplateAsync">
+                    @foreach (var template in workspace.Layouts.Keys.Order())
+                    {
+                        <option value="@template">@TemplateLabel(template)</option>
+                    }
+                </select>
+            }
+            <p>Ordre de lecture : @(rtl ? "de droite à gauche" : "de gauche à droite"), de haut en bas.</p>
+            <ol class="storyboard-grid" aria-label="Aperçu des cases dans l’ordre de lecture"
+                style="@($"grid-template-columns:repeat({layout.Columns}, minmax(0, 1fr));grid-template-rows:repeat({layout.Rows}, minmax(4rem, 1fr));")">
+                @foreach (var (slot, index) in layout.Slots.Select((slot, index) => (slot, index)))
+                {
+                    var number = index + 1;
+                    var placement = preview.Placements.FirstOrDefault(panel => panel.Slot == number);
+                    var label = $"{number} · {(placement is null ? "Vide" : PanelLabel(placement.PanelId))}";
+                    <li style="@($"grid-column:{slot.Column + 1}/span {slot.ColumnSpan};grid-row:{slot.Row + 1}/span {slot.RowSpan};")">
+                        @if (placement?.TextSafeArea is { } area && area.FitsPanel())
+                        {
+                            <span class="storyboard-safe-area" aria-hidden="true"
+                                  style="@($"left:{area.X}%;top:{area.Y}%;width:{area.Width}%;height:{area.Height}%;")"></span>
+                        }
+                        @if (placement is not null && proposal is null)
+                        {
+                            <button type="button" aria-pressed="@(placement.PanelId == selected ? "true" : "false")"
+                                    @onclick="() => selected = placement.PanelId">@label</button>
+                        }
+                        else
+                        {
+                            <span class="storyboard-slot-label">@label</span>
+                        }
+                    </li>
+                }
+            </ol>
+            @if (proposal is null && draft is not null)
+            {
+                var nextSlot = Enumerable.Range(1, layout.Slots.Count).FirstOrDefault(slot => draft.Placements.All(panel => panel.Slot != slot));
+                @if (draft.OmittedPanelIds.Count > 0)
+                {
+                    <p>Cases du scénario non placées :</p>
+                    <ul>
+                        @foreach (var source in workspace.SourcePanels.Where(panel => draft.OmittedPanelIds.Contains(panel.PanelId)))
+                        {
+                            <li>@PanelLabel(source.PanelId)
+                                @if (nextSlot > 0)
+                                {
+                                    <button type="button" class="btn quiet" disabled="@(busy || needsReload)"
+                                            @onclick="() => RestoreAsync(source, nextSlot)">Placer dans l’emplacement @nextSlot</button>
+                                }
+                            </li>
+                        }
+                    </ul>
+                }
+                @if (Selected is { } panel && workspace.SourcePanels.FirstOrDefault(source => source.PanelId == panel.PanelId) is { } scriptPanel)
+                {
+                    <h3>@PanelLabel(panel.PanelId)</h3>
+                    <p>Dialogue du scénario</p>
+                    @if (scriptPanel.Dialogue is null)
+                    {
+                        <p class="hint">Dialogue non précisé.</p>
+                    }
+                    else if (scriptPanel.Dialogue.Count == 0)
+                    {
+                        <p class="hint">Case volontairement muette.</p>
+                    }
+                    else
+                    {
+                        <ol>
+                            @foreach (var line in scriptPanel.Dialogue.OrderBy(line => line.Order))
+                            {
+                                <li><strong>@SpeakerName(line.SpeakerId) :</strong> @line.Text</li>
+                            }
+                        </ol>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(scriptPanel.Framing))
+                    {
+                        <p>Cadrage du scénario : @scriptPanel.Framing</p>
+                    }
+                    <fieldset disabled="@(busy || needsReload)">
+                        <div class="row-actions">
+                            <button type="button" class="btn quiet" disabled="@(!draft.Placements.Any(other => other.Slot < panel.Slot))" @onclick="() => MoveAsync(panel, -1)">Plus tôt dans la lecture</button>
+                            <button type="button" class="btn quiet" disabled="@(!draft.Placements.Any(other => other.Slot > panel.Slot))" @onclick="() => MoveAsync(panel, 1)">Plus tard dans la lecture</button>
+                        </div>
+                        <label class="field" for="storyboard-framing">Notes de cadrage</label>
+                        <textarea id="storyboard-framing" class="text" rows="3" maxlength="@ComicStoryboardDraft.MaxFramingLength"
+                                  @bind:get="panel.FramingNotes" @bind:set="value => EditAsync(panel with { FramingNotes = value })" @bind:event="oninput"></textarea>
+                        @if (panel.TextSafeArea is { } safe)
+                        {
+                            <p>Zone de texte provisoire · pourcentage de la case, depuis le coin supérieur gauche</p>
+                            <div class="storyboard-area-fields">
+                                <label>Gauche (%) <input class="text" type="number" min="0" max="99" @bind:get="safe.X" @bind:set="value => EditAsync(panel with { TextSafeArea = safe with { X = value } })" /></label>
+                                <label>Haut (%) <input class="text" type="number" min="0" max="99" @bind:get="safe.Y" @bind:set="value => EditAsync(panel with { TextSafeArea = safe with { Y = value } })" /></label>
+                                <label>Largeur (%) <input class="text" type="number" min="1" max="100" @bind:get="safe.Width" @bind:set="value => EditAsync(panel with { TextSafeArea = safe with { Width = value } })" /></label>
+                                <label>Hauteur (%) <input class="text" type="number" min="1" max="100" @bind:get="safe.Height" @bind:set="value => EditAsync(panel with { TextSafeArea = safe with { Height = value } })" /></label>
+                            </div>
+                            <button type="button" class="btn quiet" @onclick="() => EditAsync(panel with { TextSafeArea = null })">Retirer la zone de texte</button>
+                        }
+                        else
+                        {
+                            <button type="button" class="btn quiet" @onclick="() => EditAsync(panel with { TextSafeArea = new(8, 8, 40, 25) })">Ajouter une zone de texte provisoire</button>
+                        }
+                    </fieldset>
+                }
+            }
+        }
+        @if (HasInvalidArea)
+        {
+            <p class="error" role="alert">Chaque zone de texte doit avoir une taille positive et rester à l’intérieur de sa case.</p>
+        }
+        <div class="row-actions">
+            @if (draft is not null && !IsStale && proposal is null)
+            {
+                <button type="button" class="btn primary"
+                        disabled="@(busy || needsReload || !Dirty || HasInvalidArea || draft.Placements.Count == 0)"
+                        @onclick="SaveAsync">Enregistrer le storyboard</button>
+            }
+            <button type="button" class="btn quiet" disabled="@busy" @onclick="ReloadAsync">Recharger le storyboard</button>
+            <button type="button" class="btn quiet" @onclick="OpenScript">Ouvrir le scénario</button>
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public Guid ProjectId { get; set; }
+    [Parameter] public bool Active { get; set; }
+    [Parameter] public IReadOnlyList<CharacterDraft> Characters { get; set; } = [];
+    [Parameter] public EventCallback<bool> DirtyChanged { get; set; }
+    [Parameter] public EventCallback OpenScript { get; set; }
+
+    private readonly CancellationTokenSource lifetime = new();
+    private ComicStoryboardWorkspace? workspace;
+    private ComicStoryboardDraft? draft;
+    private ComicStoryboardMapping? proposal;
+    private ElementReference heading, mappingHeading;
+    private Guid selected;
+    private string? error;
+    private bool wasActive, busy, loading, loaded, needsReload, moveFocus;
+    private bool Dirty => proposal is not null || draft != workspace?.Draft;
+    private bool IsStale => draft is not null && draft.ScriptRevision != workspace?.ScriptRevision;
+    private ComicStoryboardPlacement? Selected => draft?.Placements.FirstOrDefault(panel => panel.PanelId == selected);
+    private bool HasInvalidArea => draft?.Placements.Any(panel => panel.TextSafeArea?.FitsPanel() == false) == true;
+
+    protected override Task OnParametersSetAsync()
+    {
+        var activating = Active && !wasActive;
+        wasActive = Active;
+        return activating && !Dirty ? LoadAsync() : Task.CompletedTask;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (moveFocus && Active)
+        {
+            moveFocus = false;
+            await (proposal is null ? heading : mappingHeading).FocusAsync();
+        }
+    }
+
+    private async Task ReloadAsync()
+    {
+        if (!Dirty || await JS.InvokeAsync<bool>("confirm", "Abandonner les modifications non enregistrées du storyboard ?"))
+            await LoadAsync();
+    }
+
+    private Task LoadAsync() => RequestAsync(token => GenerationClient.GetComicStoryboardAsync(ProjectId, token), load: true);
+
+    private Task SaveAsync() => draft is { } current && workspace is { } source && Dirty &&
+        !IsStale && !needsReload && proposal is null && !HasInvalidArea && current.Placements.Count > 0
+        ? RequestAsync(async token => await GenerationClient.SaveComicStoryboardAsync(ProjectId, source, current, token), load: false)
+        : Task.CompletedTask;
+
+    private async Task RequestAsync(Func<CancellationToken, Task<ComicStoryboardWorkspace?>> request, bool load)
+    {
+        if (busy) return;
+        busy = true;
+        loading = load;
+        error = null;
+        var token = lifetime.Token;
+        try
+        {
+            var result = await request(token);
+            token.ThrowIfCancellationRequested();
+            workspace = result;
+            draft = result?.Draft;
+            proposal = null;
+            SelectFirstIfMissing();
+            loaded = true;
+            needsReload = false;
+            await DirtyChanged.InvokeAsync(false);
+        }
+        catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
+        catch (GenerationApiException exception) when (exception.StatusCode == HttpStatusCode.Conflict)
+        {
+            needsReload = true;
+            error = exception.Message;
+        }
+        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or JsonException)
+        { error = exception.Message; }
+        catch (OperationCanceledException)
+        {
+            if (!token.IsCancellationRequested)
+                error = load ? "L’ouverture du storyboard a expiré." : "L’enregistrement n’a pas été confirmé. Rechargez le storyboard en cas de conflit.";
+        }
+        finally { busy = false; }
+    }
+
+    private async Task ChangeTemplateAsync(BoardTemplate template)
+    {
+        if (workspace?.Layouts.ContainsKey(template) != true)
+        {
+            error = "Ce modèle de storyboard n’est pas pris en charge.";
+            return;
+        }
+        if (template != draft?.Template)
+            await ProposeAsync(template);
+    }
+
+    private Task ProposeAsync(BoardTemplate template)
+    {
+        error = null;
+        proposal = ComicStoryboardMapping.Propose(workspace!, draft, template);
+        moveFocus = true;
+        return DirtyChanged.InvokeAsync(true);
+    }
+
+    private Task ApplyMappingAsync()
+    {
+        draft = proposal!.Draft;
+        proposal = null;
+        SelectFirstIfMissing();
+        moveFocus = true;
+        return DirtyChanged.InvokeAsync(true);
+    }
+
+    private Task CancelMappingAsync()
+    {
+        proposal = null;
+        moveFocus = true;
+        return DirtyChanged.InvokeAsync(Dirty);
+    }
+
+    private Task EditAsync(ComicStoryboardPlacement placement)
+    {
+        draft = draft! with { Placements = draft.Placements.Select(panel => panel.PanelId == placement.PanelId ? placement : panel).ToArray() };
+        return DirtyChanged.InvokeAsync(true);
+    }
+
+    private Task MoveAsync(ComicStoryboardPlacement placement, int delta)
+    {
+        var placements = draft!.Placements.OrderBy(panel => panel.Slot).ToArray();
+        var from = Array.FindIndex(placements, panel => panel.PanelId == placement.PanelId);
+        var to = from + delta;
+        if (from < 0 || to < 0 || to >= placements.Length)
+            return Task.CompletedTask;
+        (placements[from], placements[to]) = (placements[to] with { Slot = placement.Slot }, placement with { Slot = placements[to].Slot });
+        draft = draft with { Placements = placements };
+        return DirtyChanged.InvokeAsync(true);
+    }
+
+    private Task RestoreAsync(ComicStoryboardSourcePanel panel, int slot)
+    {
+        draft = ComicStoryboardMapping.Restore(draft!, panel, slot);
+        selected = panel.PanelId;
+        return DirtyChanged.InvokeAsync(true);
+    }
+
+    private void SelectFirstIfMissing()
+    {
+        if (Selected is null)
+            selected = draft?.Placements.OrderBy(panel => panel.Slot).FirstOrDefault()?.PanelId ?? Guid.Empty;
+    }
+
+    private string PanelLabel(Guid id) =>
+        workspace?.SourcePanels.FirstOrDefault(panel => panel.PanelId == id) is { } panel
+            ? $"Scène {panel.SceneOrder}, case {panel.PanelOrder}"
+            : $"Case absente du nouveau scénario ({id:D})";
+
+    private string SpeakerName(string id) => Characters.FirstOrDefault(character => character.Id == id)?.Name ?? id;
+
+    private static string TemplateLabel(BoardTemplate template) => template switch
+    {
+        BoardTemplate.Standard => "Classique",
+        BoardTemplate.Storyline => "Strip",
+        BoardTemplate.Dynamic1 => "Dynamique 1",
+        BoardTemplate.Dynamic2 => "Dynamique 2",
+        _ => throw new ArgumentOutOfRangeException(nameof(template))
+    };
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
+}

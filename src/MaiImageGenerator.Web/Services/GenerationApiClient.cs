@@ -51,6 +51,34 @@ public sealed class GenerationApiClient(HttpClient httpClient)
             ?? throw new GenerationApiException("The API returned no saved comic script.");
     }
 
+    public async Task<ComicStoryboardWorkspace?> GetComicStoryboardAsync(Guid projectId, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.GetAsync($"api/projects/{projectId:D}/comic-storyboard", cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
+        return response.StatusCode == System.Net.HttpStatusCode.NoContent
+            ? null
+            : await ReadComicStoryboardAsync(response, cancellationToken);
+    }
+
+    public async Task<ComicStoryboardWorkspace> SaveComicStoryboardAsync(
+        Guid projectId, ComicStoryboardWorkspace workspace, ComicStoryboardDraft draft, CancellationToken cancellationToken)
+    {
+        var assigned = draft.Placements.Select(panel => panel.PanelId).ToHashSet();
+        using var response = await httpClient.PutAsJsonAsync($"api/projects/{projectId:D}/comic-storyboard",
+            new
+            {
+                draft.SchemaVersion, draft.Revision, draft.ScriptRevision, draft.Template, draft.Placements,
+                ConfirmedDiscardedPanelIds = workspace.RetainedPanelIds.Where(id => !assigned.Contains(id)).ToArray()
+            }, cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
+        return await ReadComicStoryboardAsync(response, cancellationToken);
+    }
+
+    private static async Task<ComicStoryboardWorkspace> ReadComicStoryboardAsync(
+        HttpResponseMessage response, CancellationToken cancellationToken) =>
+        await response.Content.ReadFromJsonAsync<ComicStoryboardWorkspace>(cancellationToken)
+            ?? throw new GenerationApiException("The API returned no comic storyboard workspace.");
+
     public async Task<ComicScriptDraft[]> CreateComicScriptProposalsAsync(
         Guid projectId, ComicScriptProposalRequest request, CancellationToken cancellationToken)
     {

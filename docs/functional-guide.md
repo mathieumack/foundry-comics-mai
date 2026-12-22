@@ -34,10 +34,10 @@ The [editable Excalidraw source](images/functional-workflow.excalidraw) accompan
 1. Start a new story, enter the idea, and select the comic format.
 2. Choose **Open my script** (`Ouvrir mon scénario`) to write before generating artwork, or ask MAI to prepare scene prompts. These prompt suggestions are an in-memory draft until you submit a board.
 3. In **Story** (`Histoire`), write and save the script independently of artwork. Under **Characters** (`Personnages`), add named project characters and optionally upload PNG/JPEG reference images.
-4. Continue to **Storyboard** to prepare visual prompts and select the characters appearing in each panel. The script does not write or update those prompts automatically.
+4. Continue to **Storyboard** to [draft the layout](#draft-a-storyboard) from the saved script, or open **Board to illustrate** (`Planche à illustrer`) to prepare visual prompts and select the characters appearing in each panel. Neither the script nor the draft storyboard updates these prompts automatically.
 5. Choose a layout and edit or reorder panel prompts. Changing the layout rebuilds the panel slots; review the editor before submitting.
 6. Choose whether to rewrite prompts, then generate a new board version.
-7. In **Storyboard**, follow per-panel progress: the selected illustration and layout thumbnails update as each image becomes available, without waiting for the composed board. Changing the selected panel remains your choice.
+7. In **Board to illustrate**, follow per-panel progress: the selected illustration and layout thumbnails update as each image becomes available, without waiting for the composed board. Changing the selected panel remains your choice.
 8. Inspect effective prompts and any panel errors. **Result** (`Résultat`) shows the assembled PNG after composition; download available panel PNGs and the composed board PNG.
 
 Character references guide identity but do not guarantee visual consistency. New submissions freeze the reviewed prompts, context, layout, selected character names/descriptions, reference bytes, and generation settings before queueing. Later character edits or reference replacement/deletion apply only to future submissions. Saved versions display their accepted character selections. Legacy versions without a snapshot keep historical live-metadata behavior and do not claim frozen inputs.
@@ -67,6 +67,14 @@ Save your script, then open **Optional editorial review** (`Relecture éditorial
 Up to eight located findings can address redundant panels, scenes without change, skipped action, premature reveals, explanatory dialogue, or ambiguous reading order. Each gives a rationale, optional local edit, severity, and indicative confidence. Confidence is an uncalibrated model judgment, not a measured probability. Intentional silence, repetition, ambiguity, flashbacks, and delayed information are not automatically defects; unspecified fields are unknown.
 
 Accepting or rejecting advice records your decision without applying edits, approving the story, or generating images. Make any desired changes yourself and save. No findings does not certify quality; an unavailable/failed review is not an empty successful review. You can continue without advice. A saved review is reused for the same script revision and exception notes; changed notes or stale script/review revisions can return a conflict. The project keeps at most 20 reviews; reaching that limit does not block editing or generation. This advisory history is separate from the harness's explicit panel-candidate selection and is outside the board budget/ledger. No automatic correction or autonomous quality approval is implemented.
+
+### Draft a storyboard
+
+Save the script, then open **Storyboard → Storyboard draft** (`Brouillon du storyboard`). The preview shows relative panel sizes and numbers slots top to bottom, following the saved left-to-right or right-to-left reading direction within each row. Select a panel to view its dialogue, move it earlier or later in the layout, add framing notes, or mark a provisional text-safe rectangle. Dialogue, script framing, and reading direction are still edited in **Story**. Text-safe rectangles are not rendered lettering.
+
+When switching templates, review the proposed mapping before applying it. Panels keep their relative reading order; smaller templates may leave panels unplaced. The editor names the panels that will be removed and asks you to confirm explicitly. Cancel to leave the draft unchanged. Confirmed removals affect the storyboard, not the script; unplaced script panels can be added to empty slots later. For seven- or eight-panel scripts, the Standard draft layout uses the existing two-column fallback. Save explicitly to persist the draft.
+
+The storyboard shows its own revision and the saved script revision it uses. If the script changes, review a proposed mapping to the new revision before saving again. Surviving panel IDs retain their storyboard notes and text-safe areas. A stale save never replaces a newer draft; reload to open the saved version. Preparing, previewing, editing and saving the storyboard makes no model requests and queues nothing. It does not approve any work or supply inputs to **Board to illustrate**, which remains usable without a storyboard.
 
 ### Layouts and limits
 
