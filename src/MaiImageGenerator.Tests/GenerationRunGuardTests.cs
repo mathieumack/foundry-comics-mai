@@ -2,7 +2,10 @@ using System.Text.Json;
 using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace MaiImageGenerator.Tests;
 
@@ -766,6 +769,28 @@ public sealed class GenerationRunGuardTests
         Assert.Equal(0, guard.Budget.ReservedModelCalls);
         Assert.Empty(document.ScaffoldTraces);
         Assert.Null(store.Json);
+    }
+
+    [Theory]
+    [InlineData(false, 64, 3)]
+    [InlineData(true, 7, 0)]
+    public void BudgetOptions_UseDefaultsWithoutASectionAndRespectPartialOverrides(
+        bool configureOverrides, int expectedCalls, int expectedRetries)
+    {
+        var configuration = new ConfigurationManager();
+        if (configureOverrides)
+        {
+            configuration["GenerationBudget:MaxModelCalls"] = "7";
+            configuration["GenerationBudget:MaxRetriesPerStage"] = "0";
+        }
+
+        using var services = new ServiceCollection().AddGenerationBudgetOptions(configuration).BuildServiceProvider();
+        var now = new ManualTimeProvider().GetUtcNow();
+        var budget = services.GetRequiredService<IOptions<GenerationBudgetOptions>>().Value.Create(now);
+
+        Assert.Equal(expectedCalls, budget.MaxModelCalls);
+        Assert.Equal(expectedRetries, budget.MaxRetriesPerStage);
+        Assert.Equal(now.AddMinutes(30), budget.Deadline);
     }
 
     [Fact]

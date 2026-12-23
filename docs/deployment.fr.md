@@ -86,6 +86,10 @@ Le fichier appsettings de production versionné n’est qu’un modèle neutre. 
 
 ## 5. Vérifier
 
+Après un déploiement, vérifiez que la nouvelle révision de l’API reçoit le trafic dans Container Apps et qu’Application Insights affiche des requêtes traitées par cette révision. `azd deploy` peut se terminer alors que la révision précédente traite encore les requêtes. Connectez-vous, ouvrez une bande dessinée et vérifiez les onglets Story et Visual Bible avant de lancer une nouvelle génération.
+
+Dapr peut recevoir un `404` lors de son appel de démarrage facultatif à `/dapr/config` ; ce n’est pas une erreur d’appel API du navigateur. Le conteneur de l’API définit `COSMOS_DISABLE_IMDS_ACCESS=true` pour ignorer la sonde facultative de métadonnées de machine virtuelle du SDK Cosmos DB, sans modifier l’authentification par identité managée.
+
 Utilisez `azd env get-values` localement pour examiner les sorties de déploiement. Ouvrez `SERVICE_WEB_URI` et connectez-vous. Soumettez une petite planche et confirmez que la file Service Bus `generation-jobs` déclenche uniquement le job de génération de planches, que les notifications des cases arrivent, que le job se termine et que les artefacts sont téléchargeables. Générez ensuite un plan de livre et confirmez que `book-plan-jobs` déclenche uniquement le job de génération de plans de livres et que la page passe de l’état en attente à l’état terminé. Vérifiez que le navigateur obtient l’étendue d’API, que l’API accepte le jeton, que les jobs utilisent l’identité managée et que la télémétrie parvient à Application Insights.
 
 Pour la préparation de BD, confirmez que `comic-preparation-jobs` possède son propre job Container Apps et que `ServiceBus__ComicPreparationWorker` est à `true` sur ce job, et non sur celui de planification de livres. Une lecture authentifiée du statut ne doit rien mettre en file. Un test réel approuvé peut ensuite soumettre un brief synthétique par l’[API de préparation](architecture.fr.md#préparation-de-bd-en-arrière-plan) et vérifier que la proposition persiste sans création de planche ni appel au modèle d’image.
@@ -114,6 +118,8 @@ Le compte de stockage désactive volontairement la suppression réversible des b
 ## Redéployer
 
 Utilisez `azd deploy` pour les modifications purement applicatives et `azd provision` lorsque l’infrastructure change. `azd up` effectue les deux.
+
+Pour passer à `MAI-Image-2.7`, exécutez `azd provision` avant `azd deploy` afin que Foundry crée le nouveau déploiement et que les paramètres des services soient mis à jour. Le provisionnement incrémentiel conserve le déploiement nommé `MAI-Image-2.5-Pro` dans les environnements existants. Ne le supprimez pas tant que des planches peuvent encore avoir besoin de générer ou de retenter des cases à partir d’instantanés qui le référencent.
 
 Lors de la mise à niveau d’un déploiement existant vers les [instantanés de bible visuelle](architecture.fr.md#entrées-de-bd-immuables-et-corrélation), déployez d’abord le consommateur de planches avec `azd deploy generationjob`, puis les nouveaux services `api` et `web`. Le workflow GitHub de déploiement respecte cet ordre. Le nouveau job lit toujours les instantanés et les messages existants. Ne rétablissez pas un worker sans prise en charge de la v3 tant que des planches v3 peuvent être soumises, livrées ou relancées.
 

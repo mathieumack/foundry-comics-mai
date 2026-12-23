@@ -40,7 +40,7 @@ Les politiques de votre organisation peuvent exiger qu’un administrateur accor
 La région principale par défaut est `swedencentral`. Static Web Apps est explicitement provisionné dans `westeurope`, et non dans la région principale. Avant le provisionnement, confirmez que l’abonnement et la région cibles prennent en charge :
 
 - `MAI-Thinking-1`, version `2026-06-01`, avec une capacité `GlobalStandard` de 500.
-- `MAI-Image-2.5-Pro`, version `2026-06-19`, avec une capacité `GlobalStandard` de 2.
+- [`MAI-Image-2.7` (préversion)](https://learn.microsoft.com/fr-fr/azure/foundry/foundry-models/how-to/use-foundry-models-mai-image), version `2026-11-02`, avec une capacité `GlobalStandard` de 2.
 - Azure AI Search Standard, Azure SignalR Service Standard, Azure Service Bus Premium, Cosmos DB, Container Apps, Container Registry Premium et les types de points de terminaison privés requis. Service Bus Premium est nécessaire, car ce déploiement désactive l’accès public et utilise un point de terminaison privé.
 
 La disponibilité au catalogue ne réserve pas de capacité. Confirmez séparément les quotas des modèles dans Microsoft Foundry ou au moyen de votre procédure de gestion des quotas Azure. Si une version de modèle ou une capacité n’est pas disponible, modifiez et validez les définitions de modèles Bicep avant le provisionnement.

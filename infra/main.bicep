@@ -464,6 +464,7 @@ module apiContainerApp 'modules/hosting/container-app.bicep' = {
     bookPlanJobsQueueName: bookPlanJobsQueueName
     comicPreparationQueueName: comicPreparationQueueName
     azureFoundryEndpoint: foundry.outputs.foundryEndpoint
+    foundryImageDeploymentName: foundry.outputs.imageDeploymentName
     maxParallelImages: imageGenerationMaxParallelism
     azureAISearchEndpoint: aiSearch.outputs.searchServiceEndpoint
     azureContentUnderstandingEndpoint: 'https://${foundry.outputs.foundryName}.services.ai.azure.com'
@@ -498,6 +499,7 @@ module boardGenerationJob 'modules/hosting/container-app-job.bicep' = {
     serviceBusFullyQualifiedNamespace: serviceBus.outputs.fullyQualifiedNamespace
     jobsQueueName: generationJobsQueueName
     foundryEndpoint: foundry.outputs.foundryEndpoint
+    foundryImageDeploymentName: foundry.outputs.imageDeploymentName
     maxParallelImages: imageGenerationMaxParallelism
     maxExecutions: generationJobMaxExecutions
     serviceName: 'generationjob'
@@ -526,6 +528,7 @@ module bookPlanGenerationJob 'modules/hosting/container-app-job.bicep' = {
     serviceBusFullyQualifiedNamespace: serviceBus.outputs.fullyQualifiedNamespace
     jobsQueueName: bookPlanJobsQueueName
     foundryEndpoint: foundry.outputs.foundryEndpoint
+    foundryImageDeploymentName: foundry.outputs.imageDeploymentName
     maxExecutions: generationJobMaxExecutions
     serviceName: 'bookplanjob'
   }
@@ -553,6 +556,7 @@ module comicPreparationJob 'modules/hosting/container-app-job.bicep' = {
     serviceBusFullyQualifiedNamespace: serviceBus.outputs.fullyQualifiedNamespace
     jobsQueueName: comicPreparationQueueName
     foundryEndpoint: foundry.outputs.foundryEndpoint
+    foundryImageDeploymentName: foundry.outputs.imageDeploymentName
     maxExecutions: generationJobMaxExecutions
     serviceName: 'comicpreparationjob'
     comicPreparationWorker: true

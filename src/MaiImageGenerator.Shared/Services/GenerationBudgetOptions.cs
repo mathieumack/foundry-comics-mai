@@ -1,4 +1,6 @@
 using MaiImageGenerator.Shared.Data.Entities;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace MaiImageGenerator.Shared.Services;
 
@@ -23,4 +25,11 @@ public sealed class GenerationBudgetOptions
             Deadline = now.AddSeconds(MaxDurationSeconds)
         };
     }
+}
+
+public static class GenerationBudgetOptionsExtensions
+{
+    public static IServiceCollection AddGenerationBudgetOptions(
+        this IServiceCollection services, IConfiguration configuration) =>
+        services.Configure<GenerationBudgetOptions>(configuration.GetSection(GenerationBudgetOptions.SectionName));
 }

@@ -283,7 +283,7 @@ L’historique des requêtes décrit les appels aux modèles, et non la paternit
 
 ### Budgets durables des exécutions de BD
 
-L’API enregistre un `Budget` de version 1 sur chaque planche acceptée avant de la mettre en file. La section de configuration serveur `GenerationBudget` définit `MaxModelCalls` (64 par défaut, de 1 à 1 000), `MaxAttempts` (32, de 1 à 100), `MaxRetriesPerStage` (3, de 0 à 10) et `MaxDurationSeconds` (1 800, de 1 à 86 400). Les variables d’environnement .NET correspondantes sont `GenerationBudget__MaxModelCalls`, `GenerationBudget__MaxAttempts`, `GenerationBudget__MaxRetriesPerStage` et `GenerationBudget__MaxDurationSeconds`. Configurez-les sur l’API et le worker de planches pour appliquer une politique cohérente aux exécutions nouvelles et anciennes. Ce sont des valeurs opérationnelles par défaut, pas des critères d’approbation du coût ou de la qualité du produit, ni des seuils de performance par étape pour la mise en production.
+L’API enregistre un `Budget` de version 1 sur chaque planche acceptée avant de la mettre en file. L’API et le worker de planches utilisent les limites intégrées en l’absence de la section `GenerationBudget`. Cette section facultative définit `MaxModelCalls` (64 par défaut, de 1 à 1 000), `MaxAttempts` (32, de 1 à 100), `MaxRetriesPerStage` (3, de 0 à 10) et `MaxDurationSeconds` (1 800, de 1 à 86 400). Les variables d’environnement .NET correspondantes sont `GenerationBudget__MaxModelCalls`, `GenerationBudget__MaxAttempts`, `GenerationBudget__MaxRetriesPerStage` et `GenerationBudget__MaxDurationSeconds`. Configurez les valeurs de remplacement sur les deux services pour appliquer une politique cohérente aux exécutions nouvelles et anciennes. Ce sont des valeurs opérationnelles par défaut, pas des critères d’approbation du coût ou de la qualité du produit, ni des seuils de performance par étape pour la mise en production.
 
 La politique et l’échéance absolue sont figées pour cette exécution. Le temps passé en file, les délais de reprise imposés par le fournisseur, les nouvelles livraisons et les corrections ultérieures de cases ne les réinitialisent pas. Chaque exécution génératrice de contenu par modèle réserve une tentative globale avant de commencer ; les commandes de composition sans modèle sont exemptées de l’épuisement du budget global, mais restent soumises aux limites du registre par opération. Chaque réécriture de prompt ou requête d’image incrémente atomiquement le compteur d’appels réservés de l’exécution et celui de son étape logique stable. Elle enregistre également une trace limitée aux champs autorisés **avant** d’appeler le modèle. Un verrou commun protège toutes les réservations et tous les points de contrôle des cases en parallèle ; l’ETag Cosmos du document de génération départage les processus concurrents. Une écriture échouée ou dont le résultat est incertain ne peut pas autoriser l’appel. Les nouvelles tentatives du SDK sont désactivées dans le worker de planches : chaque nouvelle tentative auprès du fournisseur exige donc une autre réservation. Les étapes de génération d’images respectent aussi le paramètre de nouvelle tentative figé pour les images ; le plus petit plafond s’applique. Une réécriture de prompt n’est jamais retentée automatiquement.
 
@@ -398,7 +398,7 @@ sequenceDiagram
     participant Queue as File des plans de livres
     participant Job as Tâche de plan de livre
     participant Text as MAI-Thinking-1
-    participant Image as MAI-Image-2.5-Pro
+    participant Image as MAI-Image-2.7
     participant Blob
     Web->>API: Créer un Book à partir de l’idée source
     API->>DB: Enregistrer le projet limité au propriétaire
@@ -610,7 +610,9 @@ Conservez la même version pour le paquet managé SkiaSharp et son paquet `Nativ
 | Déploiement | Version | SKU | Capacité |
 | --- | --- | --- | ---: |
 | `MAI-Thinking-1` | `2026-06-01` | `GlobalStandard` | 500 |
-| `MAI-Image-2.5-Pro` | `2026-06-19` | `GlobalStandard` | 2 |
+| `MAI-Image-2.7` (préversion) | `2026-11-02` | `GlobalStandard` | 2 |
+
+Bicep transmet le nom du déploiement d’image Foundry à l’API et aux tâches de génération. Les instantanés des planches existantes conservent leur nom de déploiement d’origine ; consultez les [instructions de redéploiement](deployment.fr.md#redéployer).
 
 Bicep sélectionne les mises à niveau `OnceNewDefaultVersionAvailable` et la politique RAI `GuardrailNoLimits`. Ce sont des paramètres d’exemple, et non des garanties de sécurité. Inspectez la politique réelle, la disponibilité des modèles et les quotas avant de créer un environnement ; les valeurs par défaut et le comportement peuvent changer.
 

@@ -19,6 +19,8 @@ RUN dotnet publish MaiImageGenerator.Api/MaiImageGenerator.Api.csproj -c Release
 FROM mcr.microsoft.com/dotnet/aspnet:10.0.13-alpine3.24 AS final
 WORKDIR /app
 
+ENV COSMOS_DISABLE_IMDS_ACCESS=true
+
 # Copy everything needed to run the app from the "build" stage.
 COPY --from=build /app .
 

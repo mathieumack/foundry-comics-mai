@@ -40,7 +40,7 @@ Organization policies may require an administrator to grant these capabilities. 
 The default primary location is `swedencentral`. Static Web Apps is explicitly provisioned in `westeurope`, not in the primary location. Before provisioning, confirm that the target subscription and region support:
 
 - `MAI-Thinking-1`, version `2026-06-01`, with `GlobalStandard` capacity 500.
-- `MAI-Image-2.5-Pro`, version `2026-06-19`, with `GlobalStandard` capacity 2.
+- [`MAI-Image-2.7` (preview)](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/how-to/use-foundry-models-mai-image), version `2026-11-02`, with `GlobalStandard` capacity 2.
 - Azure AI Search Standard, Azure SignalR Service Standard, Azure Service Bus Premium, Cosmos DB, Container Apps, Container Registry Premium, and the required private endpoint types. Service Bus Premium is required because this deployment disables public access and uses a private endpoint.
 
 Catalog availability does not reserve capacity. Confirm model quota separately in Microsoft Foundry or through your Azure quota process. If a model version or capacity is unavailable, update and validate the Bicep model definitions before provisioning.

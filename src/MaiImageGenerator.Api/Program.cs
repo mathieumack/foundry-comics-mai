@@ -46,9 +46,9 @@ builder.RegisterConfiguration()
         .RegisterOpenApi(forceHttpsServers: true, includeServerUrls: false)
         .RegisterAzureStorage(credential)
         .RegisterCosmosDb<MaiImageGeneratorDbContext>(credential)
-        .BindConfiguration<FoundryOptions>(FoundryOptions.SectionName)
-        .BindConfiguration<GenerationBudgetOptions>(GenerationBudgetOptions.SectionName);
+        .BindConfiguration<FoundryOptions>(FoundryOptions.SectionName);
 
+builder.Services.AddGenerationBudgetOptions(builder.Configuration);
 builder.Services.AddOpenTelemetry().WithTracing(tracing => tracing.AddSource(OperationTelemetry.SourceName));
 builder.Services.Configure<OpenTelemetryLoggerOptions>(options => options.IncludeScopes = true);
 

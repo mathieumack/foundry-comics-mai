@@ -46,6 +46,9 @@ param jobsQueueName string
 @description('Microsoft Foundry account endpoint')
 param foundryEndpoint string
 
+@description('Microsoft Foundry image deployment name')
+param foundryImageDeploymentName string
+
 @description('Maximum number of concurrent image provider requests')
 @minValue(1)
 @maxValue(16)
@@ -160,7 +163,7 @@ resource job 'Microsoft.App/jobs@2025-07-01' = {
             }
             {
               name: 'Foundry__ImageModel'
-              value: 'MAI-Image-2.5-Pro'
+              value: foundryImageDeploymentName
             }
             {
               name: 'Foundry__ImageSize'

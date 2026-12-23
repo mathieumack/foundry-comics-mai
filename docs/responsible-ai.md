@@ -10,7 +10,7 @@ It is not intended for consequential decisions, processing sensitive information
 
 ## Which models generate content?
 
-`MAI-Thinking-1` prepares comic scaffolds, rewrites panel prompts, creates book plans, and writes chapter prose. `MAI-Image-2.5-Pro` creates comic panels and chapter illustrations. See [architecture](architecture.md#foundry-models) for the configured model versions and upgrade policy.
+`MAI-Thinking-1` prepares comic scaffolds, rewrites panel prompts, creates book plans, and writes chapter prose. `MAI-Image-2.7` creates comic panels and chapter illustrations. See [architecture](architecture.md#foundry-models) for the configured model versions and upgrade policy.
 
 The application invokes models through explicit service operations. It does not perform web research, verify facts, or retrieve grounding documents from AI Search in these flows.
 

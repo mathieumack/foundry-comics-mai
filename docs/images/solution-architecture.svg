@@ -36,7 +36,7 @@
   <g font-family="Segoe UI, Arial, sans-serif" font-size="16" fill="#000000" text-anchor="middle">
     <text x="160" y="165"><tspan font-weight="600">Blazor WebAssembly</tspan><tspan x="160" dy="28">Static Web Apps</tspan><tspan x="160" dy="28">Entra sign-in</tspan></text>
     <text x="540" y="165"><tspan font-weight="600">.NET API</tspan><tspan x="540" dy="28">Owner validation / persistence</tspan><tspan x="540" dy="28">Foreground chapter stages</tspan></text>
-    <text x="960" y="165"><tspan font-weight="600">Microsoft Foundry</tspan><tspan x="960" dy="28">MAI-Thinking-1</tspan><tspan x="960" dy="28">MAI-Image-2.5-Pro</tspan></text>
+    <text x="960" y="165"><tspan font-weight="600">Microsoft Foundry</tspan><tspan x="960" dy="28">MAI-Thinking-1</tspan><tspan x="960" dy="28">MAI-Image-2.7</tspan></text>
     <text x="160" y="445"><tspan font-weight="600">Dapr + Azure SignalR</tspan><tspan x="160" dy="28">Service Bus input bindings</tspan><tspan x="160" dy="28">Owner-targeted progress</tspan></text>
     <text x="540" y="445"><tspan font-weight="600">Board generation job</tspan><tspan x="540" dy="28">Queue: generation-jobs</tspan><tspan x="540" dy="28">Panels + board composition</tspan></text>
     <text x="960" y="445"><tspan font-weight="600">Book plan generation job</tspan><tspan x="960" dy="28">Queue: book-plan-jobs</tspan><tspan x="960" dy="28">Structured chapter plan</tspan></text>

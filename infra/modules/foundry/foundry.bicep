@@ -46,6 +46,8 @@ param openaiPrivateDnsZoneId string = ''
 @description('Private DNS Zone ID for AI Services')
 param aiServicesPrivateDnsZoneId string = ''
 
+var imageModelName = 'MAI-Image-2.7'
+
 resource foundry 'Microsoft.CognitiveServices/accounts@2026-03-01' = {
   name: name
   location: location
@@ -203,7 +205,7 @@ resource thinkingDeployment 'Microsoft.CognitiveServices/accounts/deployments@20
 
 resource imageDeployment 'Microsoft.CognitiveServices/accounts/deployments@2026-05-01' = {
   parent: foundry
-  name: 'MAI-Image-2.5-Pro'
+  name: imageModelName
   sku: {
     name: 'GlobalStandard'
     capacity: 2
@@ -211,8 +213,8 @@ resource imageDeployment 'Microsoft.CognitiveServices/accounts/deployments@2026-
   properties: {
     model: {
       format: 'Microsoft'
-      name: 'MAI-Image-2.5-Pro'
-      version: '2026-06-19'
+      name: imageModelName
+      version: '2026-11-02'
     }
     versionUpgradeOption: 'OnceNewDefaultVersionAvailable'
     raiPolicyName: 'GuardrailNoLimits'
@@ -362,6 +364,7 @@ output aiSearchConnection string = aiSearchName
 
 output foundryId string = foundry.id
 output foundryEndpoint string = foundry.properties.endpoint
+output imageDeploymentName string = imageDeployment.name
 output foundryPrincipalId string = foundry.identity.principalId
 output foundryName string = foundry.name
 output foundryProjectId string = project.id

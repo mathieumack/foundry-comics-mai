@@ -10,7 +10,7 @@ Il n’est pas destiné à des décisions à fort enjeu, au traitement d’infor
 
 ## Quels modèles génèrent les contenus ?
 
-`MAI-Thinking-1` prépare les ébauches structurées de bandes dessinées, réécrit les prompts des cases, crée les plans de livres et rédige la prose des chapitres. `MAI-Image-2.5-Pro` crée les cases de bande dessinée et les illustrations des chapitres. Consultez l’[architecture](architecture.fr.md#modèles-foundry) pour les versions de modèles configurées et la politique de mise à niveau.
+`MAI-Thinking-1` prépare les ébauches structurées de bandes dessinées, réécrit les prompts des cases, crée les plans de livres et rédige la prose des chapitres. `MAI-Image-2.7` crée les cases de bande dessinée et les illustrations des chapitres. Consultez l’[architecture](architecture.fr.md#modèles-foundry) pour les versions de modèles configurées et la politique de mise à niveau.
 
 L’application invoque les modèles au moyen d’opérations de service explicites. Elle n’effectue aucune recherche web, ne vérifie pas les faits et ne récupère pas de documents d’ancrage depuis AI Search dans ces flux.
 

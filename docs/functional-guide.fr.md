@@ -273,7 +273,7 @@ flowchart TD
     References -->|Oui| Sheet[Construire une planche de références et des indications d’identité]
     References -->|Non| TextImage[Demander une image à partir du texte]
     Sheet --> EditImage[Demander une image guidée par les références]
-    TextImage --> MAI[MAI-Image-2.5-Pro]
+    TextImage --> MAI[MAI-Image-2.7]
     EditImage --> MAI
     MAI --> Outcome{Résultat}
     Outcome -->|Image| Store[Enregistrer le PNG privé et l’état Completed]
@@ -311,7 +311,7 @@ flowchart TD
     Save --> Choose{Choisir une action pour le chapitre}
     Choose -->|Rédiger| Text[L’API appelle MAI-Thinking-1 avec le plan et le texte précédent]
     Choose -->|Illustrer| Prompt[Utiliser le prompt enregistré ou en construire un pour le chapitre]
-    Prompt --> Image[L’API appelle MAI-Image-2.5-Pro sans références]
+    Prompt --> Image[L’API appelle MAI-Image-2.7 sans références]
     Text --> ProseState[Enregistrer l’état du texte, le contenu ou l’erreur]
     Image --> ImageState[Enregistrer l’état de l’image et le PNG privé, ou l’erreur]
     ProseState --> Continue[Relire et relancer séparément les étapes inachevées]

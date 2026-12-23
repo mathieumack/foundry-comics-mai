@@ -86,6 +86,10 @@ The checked-in production appsettings is only a neutral template. Never replace 
 
 ## 5. Verify
 
+After a deploy, confirm that the new API revision is serving traffic in Container Apps and that Application Insights shows requests handled by that revision. `azd deploy` can complete even if the previous revision is still serving requests. Sign in, open a comic, and check the Story and Visual Bible tabs before starting a new generation.
+
+Dapr can receive a `404` from its optional `/dapr/config` startup probe; this is not a browser API failure. The API container sets `COSMOS_DISABLE_IMDS_ACCESS=true` to skip the Cosmos DB SDK's optional VM metadata probe without changing managed-identity authentication.
+
 Use `azd env get-values` locally to inspect deployment outputs. Open `SERVICE_WEB_URI` and sign in. Submit a small board and confirm that the Service Bus `generation-jobs` queue triggers only the board-generation job, panel notifications arrive, the job completes, and artifacts are downloadable. Then generate a book plan and confirm that `book-plan-jobs` triggers only the book-plan-generation job and that the page progresses from pending to completed. Verify that the browser acquires the API scope, the API accepts the token, jobs use the managed identity, and telemetry reaches Application Insights.
 
 For comic preparation, confirm that `comic-preparation-jobs` has its own Container Apps job and that `ServiceBus__ComicPreparationWorker` is `true` there, not on the book-plan job. An authenticated preparation status read should not enqueue anything. An approved live smoke test can then use a synthetic brief with the [preparation API](architecture.md#background-comic-preparation) and verify that the persisted proposal arrives without creating a board or calling the image model.
@@ -114,6 +118,8 @@ The storage account intentionally disables blob soft delete so confirmed project
 ## Redeploy
 
 Use `azd deploy` for application-only changes and `azd provision` when infrastructure changes. `azd up` performs both.
+
+For the upgrade to `MAI-Image-2.7`, run `azd provision` before `azd deploy` so Foundry creates the new deployment and updates the workload settings. Incremental provisioning leaves the old `MAI-Image-2.5-Pro` deployment name in existing environments. Do not remove that deployment while boards may still need to generate or retry panels using snapshots that reference it.
 
 When upgrading an existing deployment to [visual-bible snapshots](architecture.md#immutable-comic-inputs-and-correlation), deploy the board consumer first with `azd deploy generationjob`, then deploy the new `api` and `web` services. The GitHub deployment workflow uses this ordering. The new job still reads existing snapshots and queue messages. Do not roll back the board worker to a build without v3 support while v3 boards can still be submitted, delivered, or retried.
 

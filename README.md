@@ -19,7 +19,7 @@ An educational creative AI application and harness foundation built with Azure s
 
 MAI Comic Studio turns a story idea into editable comic scenes or a chapter plan. Users sign in with Microsoft Entra ID, refine their content, generate images, and reopen saved projects in a Blazor WebAssembly workshop.
 
-The application uses `MAI-Thinking-1` for story scaffolding, prompt rewriting, book planning, and prose, and `MAI-Image-2.5-Pro` for illustrations. Cosmos DB stores owner-scoped metadata; private Blob Storage holds reference images and generated PNGs.
+The application uses `MAI-Thinking-1` for story scaffolding, prompt rewriting, book planning, and prose, and `MAI-Image-2.7` for illustrations. Cosmos DB stores owner-scoped metadata; private Blob Storage holds reference images and generated PNGs.
 
 The comic harness surrounds those calls with frozen versioned inputs, bounded task context, persisted execution/call limits, recovery checkpoints, and explicit selection of new panel versions. Agents produce content; deterministic application code controls execution and acceptance. Read [how the harness is constructed](docs/creative-harness.md) and the [engineering rationale](docs/harness-design-rationale.md) for a grounded explanation of why this goes beyond LLM calls, including implemented-versus-future capabilities.
 

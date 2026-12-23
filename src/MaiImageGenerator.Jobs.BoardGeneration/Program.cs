@@ -36,9 +36,9 @@ var customMeters = new List<string>
 builder.RegisterConfiguration()
         .RegisterCosmosDb<MaiImageGeneratorDbContext>(credential)
         .RegisterAzureStorage(credential)
-        .BindConfiguration<FoundryOptions>(FoundryOptions.SectionName)
-        .BindConfiguration<GenerationBudgetOptions>(GenerationBudgetOptions.SectionName);
+        .BindConfiguration<FoundryOptions>(FoundryOptions.SectionName);
 
+builder.Services.AddGenerationBudgetOptions(builder.Configuration);
 builder.Services.AddLogging(builder.Configuration, "BoardGenerationJob");
 
 builder.Services.AddSingleton<TokenCredential>(credential);

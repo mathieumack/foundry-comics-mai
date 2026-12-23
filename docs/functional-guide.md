@@ -273,7 +273,7 @@ flowchart TD
     References -->|Yes| Sheet[Build a reference sheet and identity guidance]
     References -->|No| TextImage[Text-to-image request]
     Sheet --> EditImage[Reference-guided image edit request]
-    TextImage --> MAI[MAI-Image-2.5-Pro]
+    TextImage --> MAI[MAI-Image-2.7]
     EditImage --> MAI
     MAI --> Outcome{Outcome}
     Outcome -->|Image| Store[Store private panel PNG and Completed status]
@@ -311,7 +311,7 @@ flowchart TD
     Save --> Choose{Select a chapter action}
     Choose -->|Write prose| Text[API calls MAI-Thinking-1 with plan and prior prose]
     Choose -->|Illustrate| Prompt[Use saved image prompt or construct chapter prompt]
-    Prompt --> Image[API calls MAI-Image-2.5-Pro without references]
+    Prompt --> Image[API calls MAI-Image-2.7 without references]
     Text --> ProseState[Save prose status, content or error]
     Image --> ImageState[Save image status and private PNG, or error]
     ProseState --> Continue[Review and independently retry unfinished stages]

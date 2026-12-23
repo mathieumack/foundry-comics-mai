@@ -283,7 +283,7 @@ Request history describes the model calls, not authorship of subsequent manual e
 
 ### Durable comic run budgets
 
-The API persists a version-1 `Budget` on each accepted board before queue submission. Server configuration under `GenerationBudget` controls `MaxModelCalls` (default 64, range 1–1000), `MaxAttempts` (32, range 1–100), `MaxRetriesPerStage` (3, range 0–10), and `MaxDurationSeconds` (1800, range 1–86400). Standard .NET environment overrides are `GenerationBudget__MaxModelCalls`, `GenerationBudget__MaxAttempts`, `GenerationBudget__MaxRetriesPerStage`, and `GenerationBudget__MaxDurationSeconds`. Set these on the API and board worker for consistent new/legacy policy. These are operational defaults, not product quality/cost approval or per-stage performance release gates.
+The API persists a version-1 `Budget` on each accepted board before queue submission. The API and board worker use built-in limits when the `GenerationBudget` section is absent. This optional section controls `MaxModelCalls` (default 64, range 1–1000), `MaxAttempts` (32, range 1–100), `MaxRetriesPerStage` (3, range 0–10), and `MaxDurationSeconds` (1800, range 1–86400). Standard .NET environment overrides are `GenerationBudget__MaxModelCalls`, `GenerationBudget__MaxAttempts`, `GenerationBudget__MaxRetriesPerStage`, and `GenerationBudget__MaxDurationSeconds`. Set overrides on both workloads for consistent new/legacy policy. These are operational defaults, not product quality/cost approval or per-stage performance release gates.
 
 The policy and absolute deadline are frozen for that run; queue time, provider backoff, redelivery, and later panel correction rounds do not reset them. Each model-generating execution reserves a run attempt before work; model-free composition commands are exempt from run-budget exhaustion but retain their operation-ledger limits. Each prompt rewrite or image request atomically increments the run's reserved-call count and its stable logical stage's count, and saves an allowlisted trace **before** invoking the model. All parallel panel reservations and checkpoints share one gate; the generation document's Cosmos ETag arbitrates competing processes. Failed or uncertain writes cannot authorize that call. SDK retries are disabled in the board worker so each provider retry must obtain another reservation. Image stages also respect the frozen image retry setting; the smaller retry ceiling applies. A prompt rewrite has no automatic retries.
 
@@ -396,7 +396,7 @@ sequenceDiagram
     participant Queue as Book plan queue
     participant Job as Book plan job
     participant Text as MAI-Thinking-1
-    participant Image as MAI-Image-2.5-Pro
+    participant Image as MAI-Image-2.7
     participant Blob
     Web->>API: Create Book from source idea
     API->>DB: Save owner-scoped project
@@ -608,7 +608,9 @@ Keep the managed SkiaSharp package and its `NativeAssets.Linux.NoDependencies` p
 | Deployment | Version | SKU | Capacity |
 | --- | --- | --- | ---: |
 | `MAI-Thinking-1` | `2026-06-01` | `GlobalStandard` | 500 |
-| `MAI-Image-2.5-Pro` | `2026-06-19` | `GlobalStandard` | 2 |
+| `MAI-Image-2.7` (preview) | `2026-11-02` | `GlobalStandard` | 2 |
+
+Bicep passes the Foundry image deployment name to the API and generation jobs. Existing board snapshots keep their original deployment name; see [redeployment guidance](deployment.md#redeploy).
 
 Bicep selects `OnceNewDefaultVersionAvailable` upgrades and the `GuardrailNoLimits` RAI policy. These are sample settings, not safety guarantees. Inspect the actual policy, model availability, and quota before a new environment; defaults and behavior can change.
 
