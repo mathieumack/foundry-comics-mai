@@ -39,6 +39,8 @@ public sealed class ComicScriptCreatorTests
         Assert.Empty(scene.Panels[1].Dialogue!);
 
         using var wire = JsonDocument.Parse(Assert.Single(model.Requests));
+        Assert.False(wire.RootElement.TryGetProperty("response_format", out _));
+        Assert.Equal(6000, wire.RootElement.GetProperty("max_completion_tokens").GetInt32());
         using var brief = JsonDocument.Parse(wire.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!);
         Assert.Equal(1, brief.RootElement.GetProperty("proposalCount").GetInt32());
         Assert.Equal(3, brief.RootElement.GetProperty("targetPanelCount").GetInt32());

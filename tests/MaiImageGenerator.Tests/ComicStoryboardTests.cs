@@ -416,7 +416,10 @@ public sealed class ComicStoryboardTests
     [Fact]
     public async Task GuidedActions_UseSeparateRevisionOnlyRequests_AndRenderThePersistedApprovalState()
     {
-        var project = Project(Script());
+        var script = Script();
+        foreach (var panel in script.Scenes.SelectMany(scene => scene.Panels))
+            panel.VisibleAction = "A visible action.";
+        var project = Project(script);
         var projectId = Guid.Parse(project.Id);
         var checkpoint = new Checkpoint();
         await using var db = Context(project, checkpoint);
@@ -461,6 +464,7 @@ public sealed class ComicStoryboardTests
         Assert.Empty(db.Generations.Local);
         var approvedHtml = WebUtility.HtmlDecode(await RenderAsync(client, projectId));
         Assert.Contains("Illustrer le storyboard approuvé", approvedHtml);
+        Assert.DoesNotMatch("disabled[^>]*>Illustrer le storyboard approuvé", approvedHtml);
         var dirtyHtml = WebUtility.HtmlDecode(await RenderAsync(client, projectId, scriptDirty: true));
         Assert.Contains("Enregistrez le scénario modifié", dirtyHtml);
         Assert.Matches("disabled[^>]*>Illustrer le storyboard approuvé", dirtyHtml);
@@ -470,6 +474,37 @@ public sealed class ComicStoryboardTests
         var consumed = WebUtility.HtmlDecode(await RenderAsync(client, projectId));
         Assert.Contains("Approuver un nouvel envoi de cette révision", consumed);
         Assert.DoesNotContain("Illustrer le storyboard approuvé", consumed);
+    }
+
+    [Fact]
+    public async Task GuidedIllustration_ListsOnlyPlacedPanelsWithoutVisualsAndDisablesSubmission()
+    {
+        var script = Script();
+        script.Scenes[0].Panels[0].VisibleAction = "A kite rises.";
+        script.Scenes[0].Panels[1].DepictedInstant = "  ";
+        script.Scenes[0].Panels[2].ImagePrompt = "A child waves.";
+        var project = Project(script);
+        var projectId = Guid.Parse(project.Id);
+        await using var db = Context(project, new Checkpoint());
+        var service = new ComicStoryboardService(db);
+        var initial = ComicStoryboardService.Read(project)!;
+        var placements = Placements(initial).Take(3).ToArray();
+        var saved = await service.SaveAsync(project, Request(initial, BoardTemplate.Dynamic2, placements,
+            initial.SourcePanels.Skip(3).Select(panel => panel.PanelId).ToArray()), default);
+        await service.ApproveAsync(project, new(saved.ScriptRevision, saved.Draft!.Revision, null), default);
+        using var http = new HttpClient(new StoryboardHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = JsonContent.Create(ComicStoryboardService.Read(project)) })))
+            { BaseAddress = new Uri("https://studio.test") };
+
+        var html = WebUtility.HtmlDecode(await RenderAsync(new GenerationApiClient(http), projectId));
+
+        Assert.Contains("Avant d’illustrer, ajoutez une consigne visuelle", html);
+        Assert.Contains("Emplacement 2 · Scène 1, case 2", html);
+        Assert.DoesNotContain("Emplacement 1 · Scène 1, case 1", html);
+        Assert.DoesNotContain("Emplacement 3 · Scène 1, case 3", html);
+        Assert.DoesNotContain("Emplacement 4 ·", html);
+        Assert.Matches("disabled[^>]*>Illustrer le storyboard approuvé", html);
     }
 
     private static async Task<string> RenderAsync(GenerationApiClient client, Guid projectId, bool scriptDirty = false)

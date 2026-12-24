@@ -236,6 +236,9 @@ public sealed class ComicEditorialTests
         var service = new ComicEditorialService(db);
         await Assert.ThrowsAsync<FoundryGenerationException>(() => service.ProposeAsync(fixture.Project, expected.Scope, proposer, default));
         var prompt = Assert.Single(model.Requests);
+        using var wire = JsonDocument.Parse(prompt);
+        Assert.False(wire.RootElement.TryGetProperty("response_format", out _));
+        Assert.Equal(4096, wire.RootElement.GetProperty("max_completion_tokens").GetInt32());
         Assert.Contains(fixture.Source.First.ToString(), prompt);
         Assert.DoesNotContain(fixture.Source.Second.ToString(), prompt);
         Assert.DoesNotContain(fixture.Source.Fourth.ToString(), prompt);

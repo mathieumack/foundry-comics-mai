@@ -56,6 +56,8 @@ public sealed class ComicScriptReviewTests
         Assert.Null(review.Trace.TotalTokens);
         Assert.All(review.Findings, finding => Assert.Null(finding.Decision));
         using var wire = JsonDocument.Parse(Assert.Single(model.Requests));
+        Assert.False(wire.RootElement.TryGetProperty("response_format", out _));
+        Assert.Equal(4096, wire.RootElement.GetProperty("max_completion_tokens").GetInt32());
         var messages = wire.RootElement.GetProperty("messages");
         Assert.Equal(2, messages.GetArrayLength());
         Assert.Equal("system", messages[0].GetProperty("role").GetString());

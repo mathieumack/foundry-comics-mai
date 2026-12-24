@@ -44,8 +44,7 @@ public sealed class ComicEditorialProposer(ChatClient client, string model)
             ChatCompletion completion = await tracedClient.CompleteChatAsync(
                 [new SystemChatMessage(Instructions), new UserChatMessage(input)], new ChatCompletionOptions
                 {
-                    MaxOutputTokenCount = 4096,
-                    ResponseFormat = ChatResponseFormat.CreateJsonObjectFormat()
+                    MaxOutputTokenCount = 4096
                 }, timeout.Token);
 
             if (completion.FinishReason == ChatFinishReason.ContentFilter || !string.IsNullOrWhiteSpace(completion.Refusal))

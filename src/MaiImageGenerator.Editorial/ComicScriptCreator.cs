@@ -121,8 +121,7 @@ public sealed class ComicScriptCreator(ChatClient client, string model)
             var tracedClient = new FoundryChatTraceClient(client, trace);
             ChatCompletion completion = await tracedClient.CompleteChatAsync(messages, new ChatCompletionOptions
             {
-                MaxOutputTokenCount = 6000,
-                ResponseFormat = ChatResponseFormat.CreateJsonObjectFormat()
+                MaxOutputTokenCount = 6000
             }, cancellationToken);
 
             if (completion.FinishReason == ChatFinishReason.ContentFilter || !string.IsNullOrWhiteSpace(completion.Refusal))

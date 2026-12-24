@@ -102,6 +102,8 @@ To save a variant, first save any edits in the script and storyboard. Use the sl
 
 Choose **Approve this revision** (`Approuver cette révision`) to approve the saved script, mapping and layout. Resolving editorial findings is not approval. Saving changes to the script or storyboard requires approving the current pair again. Approval makes no model calls. **Illustrate the approved storyboard** (`Illustrer le storyboard approuvé`) is a separate action that queues only the placed panels, preserving their reading direction and leaving unused slots blank. Each placed panel needs a saved visual prompt, visible action or depicted instant (used in that order). The API adds saved script framing and storyboard framing notes and uses the characters selected in the script. It does not rewrite prompts or use structured dialogue or free-form context. Where the prompt limit allows, it requests artwork without text and an uncluttered area in the planned text-safe rectangle, if present. The image model may still include unwanted text or ignore the area.
 
+The guided illustration section lists placed slots missing a visual description and disables submission until they are fixed. Open the script, fill one of those fields for each listed panel and save it; update and save the storyboard for the new script revision, then approve it again.
+
 An approval authorizes one submission. If the request is stale or already used, reload the storyboard. If an upload or queue attempt failed or the response was lost, check the project’s boards before explicitly approving another submission. Open the saved board to monitor images and see its original script/storyboard revisions; later edits do not change its accepted layout or inputs.
 
 ### Record panel continuity

@@ -209,6 +209,16 @@
             <section aria-label="Approbation et illustration guidée">
                 <h3>Illustration guidée</h3>
                 <p class="hint">L’approbation ne lance aucun modèle. Seule l’illustration utilise les consignes visuelles, le cadrage et les personnages sauvegardés, sans réécriture automatique ni lettrage.</p>
+                @if (MissingVisuals is { Length: > 0 } missingVisuals)
+                {
+                    <p class="error" role="alert">Avant d’illustrer, ajoutez une consigne visuelle, une action visible ou un instant représenté au scénario pour chaque case ci-dessous, puis enregistrez le scénario et mettez à jour le storyboard :</p>
+                    <ul>
+                        @foreach (var placement in missingVisuals)
+                        {
+                            <li>Emplacement @placement.Slot · @PanelLabel(placement.PanelId)</li>
+                        }
+                    </ul>
+                }
                 @if (ScriptDirty)
                 {
                     <p class="hint">Enregistrez le scénario modifié avant d’approuver ou d’illustrer.</p>
@@ -316,6 +326,10 @@
         ? approval : null;
     private ComicStoryboardPlacement? Selected => draft?.Placements.FirstOrDefault(panel => panel.PanelId == selected);
     private bool HasInvalidArea => draft?.Placements.Any(panel => panel.TextSafeArea?.FitsPanel() == false) == true;
+    private ComicStoryboardPlacement[] MissingVisuals => draft?.Placements
+        .Where(placement => string.IsNullOrWhiteSpace(workspace?.SourcePanels
+            .FirstOrDefault(panel => panel.PanelId == placement.PanelId)?.VisualDescription))
+        .OrderBy(placement => placement.Slot).ToArray() ?? [];
 
     protected override Task OnParametersSetAsync()
     {
@@ -378,7 +392,8 @@
         : Task.CompletedTask;
 
     private bool CanUseApproval => !busy && !needsReload && !Dirty && !IsStale && !ScriptDirty;
-    private bool CanSubmit => CanUseApproval && !visualLoading && !(HasVisualSelections && VisualBibleDirty);
+    private bool CanSubmit => CanUseApproval && MissingVisuals.Length == 0 &&
+        !visualLoading && !(HasVisualSelections && VisualBibleDirty);
 
     private async Task LoadVisualBibleAsync()
     {
