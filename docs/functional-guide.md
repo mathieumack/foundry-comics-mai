@@ -32,7 +32,7 @@ The [editable Excalidraw source](images/functional-workflow.excalidraw) accompan
 ## Create a comic
 
 1. Start a new story, enter the idea, and select the comic format.
-2. Choose **Open my script** (`Ouvrir mon scénario`) to write before generating artwork, or ask MAI to prepare scene prompts. These prompt suggestions are an in-memory draft until you submit a board.
+2. Choose [**Prepare everything with MAI** (`Tout préparer avec MAI`)](#prepare-everything-with-mai) for a background script, cast and initial storyboard, or **Open my script** (`Ouvrir mon scénario`) to write manually without a model call. The wizard's context remains art direction (style and optional visual notes), not a legacy prompt scaffold.
 3. In **Story** (`Histoire`), write and save the script independently of artwork, or [prepare a proposal in the background](#prepare-my-comic-in-the-background). Under **Characters** (`Personnages`), add named project characters and optionally upload PNG/JPEG reference images.
 4. For a guided board, continue to **Storyboard** to [draft the layout](#draft-a-storyboard) from the saved script, then explicitly approve and illustrate that revision.
 5. To work free-form instead, open **Board to illustrate** (`Planche à illustrer`), choose a layout, edit or reorder panel prompts, and select the characters. Changing the layout rebuilds the slots. Neither the script nor the editorial storyboard updates these prompts automatically.
@@ -44,6 +44,25 @@ Character references guide identity but do not guarantee visual consistency. New
 
 Accepted runs retain private copies of their references until permanent project deletion; removing a source character/reference does not erase those copies. Generation detail responses expose run/attempt IDs, deployment/template versions, settings, and reference content hashes for correlation, without private blob paths. Unknown actual model versions remain unknown. Reproducible inputs do not promise identical model output; provider upgrades and model nondeterminism still apply.
 
+### Prepare everything with MAI
+
+At the comic wizard's final step, **Tout préparer avec MAI** creates the project and starts one durable, text-only `Kickoff` preparation on the existing preparation queue. You can leave and reopen the project: the same stage is retrieved, with automatic refresh while it is pending and **Refresh status** (`Actualiser l’état`) when needed. No photos are sent to preparation. It requests one creator proposal and at most one format repair, not alternatives or optional review. Text calls may be billed; **no image request is made before the final illustration action**.
+
+The worker prepares named characters and a script proposal. When the stage completes and there are no unsaved local edits or conflicting operations, the workshop automatically asks the API to apply it atomically: new characters, script revision 1 and **unapproved** storyboard revision 1. This only succeeds while no script or storyboard has been saved and the saved context and full existing character ID/name set still match. No partial cast is left after failure. The initial storyboard follows the wizard's template and saved reading order, includes framing and provisional text areas only where dialogue exists, and creates neither a visual bible nor continuity facts. It is an editable starting point, not a quality-approved story.
+
+Before any board exists, a card **above the workshop tabs** shows preparation progress, then **Your comic is ready to illustrate** (`Votre BD est prête à être illustrée`). From that card:
+
+1. Choose **Read the script** (`Relire le scénario`) or **Adjust the storyboard** (`Ajuster le storyboard`) to inspect the saved text and layout.
+2. Edit character names and choose **Save name** (`Enregistrer le nom`). Each character lists the panels where they appear or speak.
+3. Optionally upload PNG/JPEG references through the existing upload control (up to four files per upload, 10 MiB per image). These photos are used only as references for the later illustration, not for text preparation.
+4. Choose **Illustrate the board** (`Illustrer la planche`). This explicitly approves the displayed script/storyboard revisions, then submits the existing guided illustration flow. Missing photos are not a blocker: an inline confirmation names the characters without photos and warns that their appearance may vary; choose **Illustrate anyway** (`Illustrer quand même`) or add photos first. Without missing photos, one click performs approval and submission; approval itself calls no model.
+
+Unsaved names or editor changes, running operations and stale revisions disable illustration with visible reasons. Save or discard edits, ensure the storyboard matches the saved script, and **Reload revisions** (`Recharger les révisions`) when requested. An unconfirmed submission requires checking existing boards before another approval/submission. Once a board exists, the card disappears and the submitted board opens the existing **Result** tab, with its normal progress, completeness alerts and downloads; that result experience is unchanged.
+
+Failed, refused, expired, unknown and stale preparations preserve the project's cast, script and storyboard. Unconfirmed/delayed dispatch can explicitly resend the **same** eligible stage; it is not a new text attempt. **Retry** (`Réessayer`) after an unapplied terminal stage can start a **new bounded stage** only while no script or storyboard is saved (revision 0). An `Unknown` attempt may already have been billed; retrying can incur further text calls. A completed apply is remembered and is not reapplied over later edits. If unsaved work prevents application, preserve or discard it deliberately before **Apply preparation** (`Appliquer la préparation`); saved work is never overwritten. See the [creator contract](comic-script-creator.md#wizard-kickoff-preparation) and [recovery/budget limits](architecture.md#background-comic-preparation).
+
+The manual creator, manual storyboard, free-form editor and legacy prompt-scaffold path remain separate and available; Kickoff does not synchronize their prompts or request automatic review.
+
 ### Save an editable script
 
 The brief starts with a general audience, adventure tone, the chosen length (six panels by default), and left-to-right reading. Edit the story promise and ending, then open each scene to describe the character's goal, obstacle, and what changes. In each panel, describe a single instant, the visible action, and what the reader should understand. Framing, character positions, continuity, transitions, and separate visual notes are optional. Add dialogue as ordered lines with speakers selected from the project's characters. An unspecified dialogue is distinct from a panel explicitly marked silent.
@@ -54,7 +73,7 @@ Older prompt-only boards open as before. If the project has no saved script, ope
 
 ### Prepare my comic in the background
 
-In **Story**, choose **Prepare my comic** (`Préparer ma BD`) to request one text-only proposal from your brief and selected project characters. If there is no draft yet, it uses the project's starting idea and format. To change the brief or enter a missing idea, open the script editor first.
+This manual Creator-stage action is distinct from the wizard's [Kickoff](#prepare-everything-with-mai). In **Story**, choose **Prepare my comic** (`Préparer ma BD`) to request one text-only proposal from your brief and selected project characters. If there is no draft yet, it uses the project's starting idea and format. To change the brief or enter a missing idea, open the script editor first.
 
 You can leave and return to **Story**: it retrieves the same pending or finished preparation without submitting another request. Progress refreshes automatically while the page is open on **Story**; choose **Refresh preparation** (`Actualiser la préparation`) if needed. If dispatch is unconfirmed or delayed and retry becomes available, **Retry dispatch of this preparation** sends only the same stage. Failed, expired, unknown and stale stages are shown explicitly. A terminal stage is not restarted on that revision; continue editing or save a newer revision before preparing again.
 
@@ -141,8 +160,16 @@ For free-form submissions the API supports 1 to 8 non-empty panel prompts when n
 
 ```mermaid
 flowchart TD
+    Wizard[Tout préparer avec MAI] --> PrepQueue[Existing text preparation queue - Kickoff]
+    PrepQueue --> Proposal[Worker checkpoints cast and one script proposal]
+    Proposal --> Apply[Clean workshop requests atomic application]
+    Apply --> Ready[Saved cast, script and unapproved storyboard - no images]
+    Ready --> Review[Read, edit and save text, layout and optional photos]
+    Review --> Final[Illustrer la planche - confirm named missing photos if needed]
+    Final --> Approve[Approve displayed revisions and submit guided board]
+    Approve --> Validate
     Idea[Describe and review the story] --> Edit[Edit layout, panels and characters]
-    Edit --> Submit[Submit a new board version]
+    Edit --> Submit[Submit a free-form board version]
     Submit --> Validate{API validation succeeds?}
     Validate -->|No| Correct[Show error and correct inputs]
     Correct --> Edit

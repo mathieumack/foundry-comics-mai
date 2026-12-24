@@ -51,7 +51,10 @@ public partial class Home : IAsyncDisposable
     private bool letteringDisclosureOpen;
     private bool isScriptDirty, isStoryboardDirty, isVisualBibleDirty, isContinuityDirty, isLetteringDirty;
     private (Guid ProjectId, int Revision) pacingScriptVersion;
-    private bool EditingLocked => isGenerating || isSubmitting || isScaffolding || isCharacterSaving || isBoardLoading || isPanelCommandSubmitting;
+    private bool isKickoffBusy;
+    private int kickoffVersion;
+    private bool OtherEditingLocked => isGenerating || isSubmitting || isScaffolding || isCharacterSaving || isBoardLoading || isPanelCommandSubmitting;
+    private bool EditingLocked => OtherEditingLocked || isKickoffBusy;
     private bool HasUnsavedChanges => HasUnsavedBoardChanges || !allowNavigation && initialized && (isContinuityDirty || isLetteringDirty);
     private bool HasUnsavedBoardChanges => !allowNavigation && initialized && (isScriptDirty || isStoryboardDirty || isVisualBibleDirty || isScaffolding || isCharacterSaving || !string.IsNullOrWhiteSpace(newCharacterName) || revisedPanelPrompts.Values.Any(value => !string.IsNullOrWhiteSpace(value)) || CaptureDraft() != baseline || CaptureCharacters() != characterBaseline);
     private ComicStoryboardApproval? AcceptedStoryboard => generationResult?.Run?.StoryboardApproval;
@@ -356,6 +359,32 @@ public partial class Home : IAsyncDisposable
 
     private void AddGuidedBoard(GenerationResponse board) =>
         projectBoards.Insert(0, new(board.GenerationId, board.Title, board.CreatedAt, board.Status, null));
+
+    private void OpenKickoffBoard(GenerationResponse board)
+    {
+        AddGuidedBoard(board);
+        allowNavigation = true;
+        Navigation.NavigateTo($"/projects/{ProjectId:D}/boards/{board.GenerationId:D}");
+    }
+
+    private async Task ReloadKickoffProjectAsync()
+    {
+        if (ProjectId is not Guid id) return;
+        var saved = await GenerationClient.GetProjectAsync(id, lifetime.Token);
+        var savedBoards = await GenerationClient.ListBoardsAsync(id, lifetime.Token);
+        if (isScriptDirty || isStoryboardDirty || isVisualBibleDirty || isContinuityDirty ||
+            CaptureCharacters() != characterBaseline || !string.IsNullOrWhiteSpace(newCharacterName))
+            throw new GenerationApiException("Le brouillon a changé. Rechargez le projet avant de continuer.");
+        project = saved;
+        projectBoards.Clear();
+        projectBoards.AddRange(savedBoards);
+        characters.Clear();
+        characters.AddRange(saved.Characters.Select(character => ToDraft(character.CharacterId, character.Name, character.References)));
+        savedCharacterNames.Clear();
+        foreach (var character in characters) savedCharacterNames[character.Id] = character.Name;
+        characterBaseline = CaptureCharacters();
+        kickoffVersion++;
+    }
 
     private static CharacterDraft ToDraft(string id, string name, IReadOnlyList<CharacterReferenceResponse> references)
     {

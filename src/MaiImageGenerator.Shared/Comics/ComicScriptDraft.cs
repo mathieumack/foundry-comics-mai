@@ -1,3 +1,5 @@
+using MaiImageGenerator.Shared.Data.Entities;
+
 namespace MaiImageGenerator.Shared.Comics;
 
 public sealed record ComicScriptDraft
@@ -14,6 +16,19 @@ public sealed record ComicScriptDraft
 
 public sealed class ComicScriptBrief
 {
+    public static ComicScriptBrief FromTemplate(string? idea, BoardTemplate template) => new()
+    {
+        Idea = idea?.Trim(),
+        Format = template switch
+        {
+            BoardTemplate.Storyline => ComicScriptFormat.Strip,
+            BoardTemplate.Dynamic1 or BoardTemplate.Dynamic2 => ComicScriptFormat.DynamicPage,
+            BoardTemplate.Standard => ComicScriptFormat.Page,
+            _ => throw new ArgumentOutOfRangeException(nameof(template))
+        },
+        TargetPanelCount = BoardTemplateDefinitions.Get(template).Slots.Count
+    };
+
     public string? Idea { get; set; }
     public string Audience { get; set; } = "General audience";
     public string GenreTone { get; set; } = "Adventure";

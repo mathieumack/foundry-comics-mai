@@ -383,8 +383,7 @@
                 ? new VisualBibleSelection(bible.Revision, visualSelections.Where(item => item.Value.Count > 0)
                     .Select(item => new VisualBiblePanelSelection(item.Key, item.Value.Order().ToArray())).ToArray())
                 : null;
-            var board = await GenerationClient.CreateGuidedBoardAsync(ProjectId,
-                new(current.ScriptRevision, current.Revision, approval.ApprovalId, selection), token);
+            var board = await GenerationClient.ApproveAndIllustrateAsync(ProjectId, current, token, selection);
             submittedBoard = board.GenerationId;
             await BoardSubmitted.InvokeAsync(board);
             return source with { Draft = current with { SubmittedApprovalId = approval.ApprovalId } };

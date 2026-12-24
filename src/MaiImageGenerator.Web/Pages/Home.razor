@@ -57,6 +57,19 @@
                 else { <p class="hint">Composez une planche libre ou <a href="/new">créez une histoire</a> pour partager vos personnages entre plusieurs planches.</p> }
             </aside>
             <div class="studio-workspace">
+                @if (project is not null && projectBoards.Count == 0)
+                {
+                    <ComicReadinessCard @key="project.ProjectId" ProjectId="project.ProjectId" Idea="@project.SourceIdea"
+                                        Template="selectedTemplate" Characters="characters"
+                                        Locked="OtherEditingLocked" Generating="isGenerating"
+                                        UnsavedNames="@(CaptureCharacters() != characterBaseline || !string.IsNullOrWhiteSpace(newCharacterName))"
+                                        EditorsDirty="@(isScriptDirty || isStoryboardDirty || isVisualBibleDirty || isContinuityDirty)"
+                                        SaveCharacter="SaveCharacterAsync" Upload="args => UploadReferencesAsync(args.Character, args.Args)"
+                                        NamesChanged="() => { }"
+                                        Applied="ReloadKickoffProjectAsync" BusyChanged="value => isKickoffBusy = value"
+                                        OpenStory="() => activeTab = StudioTab.Story" OpenStoryboard="() => activeTab = StudioTab.StoryboardDraft"
+                                        BoardSubmitted="OpenKickoffBoard" />
+                }
                 <div class="segments studio-tabs" role="group" aria-label="Étapes de la planche">
                     @if (project is not null)
                     {
@@ -86,9 +99,9 @@
                         </div>
                     }
                     <div hidden="@(activeTab != StudioTab.Story)">
-                        <ComicScriptEditor @key="project.ProjectId" ProjectId="project.ProjectId" Active="@(activeTab == StudioTab.Story)"
+                        <ComicScriptEditor @key="(project.ProjectId, kickoffVersion)" ProjectId="project.ProjectId" Active="@(activeTab == StudioTab.Story)"
                                            PacingScriptRevision="@(pacingScriptVersion.ProjectId == project.ProjectId ? pacingScriptVersion.Revision : 0)"
-                                           Locked="isSubmitting" Idea="@project.SourceIdea" Template="selectedTemplate" Characters="characters"
+                                           Locked="@(isSubmitting || isKickoffBusy)" Idea="@project.SourceIdea" Template="selectedTemplate" Characters="characters"
                                            SourceBoard="generationResult" DirtyChanged="dirty => isScriptDirty = dirty"
                                            ContinueToStoryboard="() => activeTab = StudioTab.StoryboardDraft" />
                     </div>
@@ -101,7 +114,7 @@
                         </div>
                     }
                     <div hidden="@(activeTab != StudioTab.StoryboardDraft)">
-                        <ComicStoryboardEditor @key="project.ProjectId" ProjectId="project.ProjectId" Active="@(activeTab == StudioTab.StoryboardDraft)"
+                        <ComicStoryboardEditor @key="(project.ProjectId, kickoffVersion)" ProjectId="project.ProjectId" Active="@(activeTab == StudioTab.StoryboardDraft)"
                                                Characters="characters" ScriptDirty="isScriptDirty" DirtyChanged="dirty => isStoryboardDirty = dirty"
                                                VisualBibleDirty="isVisualBibleDirty"
                                                PacingSaved="revision => pacingScriptVersion = (project.ProjectId, revision)"

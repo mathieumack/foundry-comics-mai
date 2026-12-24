@@ -12,7 +12,8 @@ using Microsoft.EntityFrameworkCore;
 namespace MaiImageGenerator.Api.Services;
 
 public sealed record ComicPreparationStatus(
-    int SchemaVersion, ComicPreparationStageStatus? Creator, ComicPreparationStageStatus? Review);
+    int SchemaVersion, ComicPreparationStageStatus? Creator, ComicPreparationStageStatus? Review,
+    ComicPreparationStageStatus? Kickoff = null);
 
 public interface IComicPreparationQueue
 {
@@ -40,7 +41,85 @@ public sealed class ComicPreparationService(
         var now = clock.GetUtcNow();
         return new(ComicPreparationCheckpoint.CurrentSchemaVersion,
             checkpoint.Creator is { } creator ? ComicPreparationStageStatus.From(project, creator, now) : null,
-            checkpoint.Review is { } review ? ComicPreparationStageStatus.From(project, review, now) : null);
+            checkpoint.Review is { } review ? ComicPreparationStageStatus.From(project, review, now) : null,
+            checkpoint.Kickoff is { } kickoff ? ComicPreparationStageStatus.From(project, kickoff, now) : null);
+    }
+
+    public async Task<ComicPreparationStageStatus?> StartKickoffAsync(
+        string ownerId, Guid projectId, ComicKickoffRequest request, CancellationToken token)
+    {
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            if (await store.FindAsync(ownerId, projectId, token) is not { DeletionRequestedAt: null, Type: ProjectType.Comic } project)
+                return null;
+            if (!ComicPreparationCheckpoint.IsPristine(project))
+                throw new ComicPreparationConflictException("Preparation requires a project without a saved script or storyboard.");
+            var input = ComicScriptCreator.ValidateKickoffRequest(project, request);
+            var checkpoint = ComicPreparationCheckpoint.Read(project);
+            var now = clock.GetUtcNow();
+            if (checkpoint.Kickoff is { } existing)
+            {
+                var status = ComicPreparationStageStatus.From(project, existing, now);
+                // Only an explicit start after a terminal, unapplied attempt grants a new stage and budget.
+                if (existing.AppliedAt is not null || status.State is not (ComicPreparationState.Failed or
+                    ComicPreparationState.Expired or ComicPreparationState.Unknown or ComicPreparationState.Stale))
+                    return status;
+            }
+            var stage = new ComicPreparationStage(Guid.NewGuid(), ComicPreparationKind.Kickoff, 0,
+                now + ComicPreparationCheckpoint.StageDuration) { KickoffInput = input }.BeginDispatch(now);
+            if (await store.TrySaveAsync(project, checkpoint.With(stage), token))
+                return await DispatchAsync(ownerId, projectId, stage, token);
+        }
+        throw new ComicPreparationConflictException("The project changed while submitting preparation.");
+    }
+
+    public async Task<ComicKickoffApplied?> ApplyKickoffAsync(
+        string ownerId, Guid projectId, Guid stageId, CancellationToken token)
+    {
+        if (await store.FindAsync(ownerId, projectId, token) is not { DeletionRequestedAt: null, Type: ProjectType.Comic } project)
+            return null;
+        var checkpoint = ComicPreparationCheckpoint.Read(project);
+        if (checkpoint.Kickoff is not { } stage || stage.Id != stageId)
+            return null;
+        if (stage.AppliedAt is not null)
+            return stage.AppliedResult ?? throw new ComicPreparationConflictException("The applied result is unavailable.");
+        if (stage.State != ComicPreparationState.Completed || stage.Proposal is not { Revision: 0 } proposal ||
+            stage.Cast is not { } cast || stage.KickoffInput is not { } input ||
+            !ComicPreparationCheckpoint.IsCurrent(project, stage))
+            throw new ComicPreparationConflictException("This preparation can no longer be applied to the project.");
+
+        var additions = cast.Where(member => member.IsNew)
+            .Select(member => new ProjectCharacter { Id = member.Id, Name = member.Name }).ToArray();
+        var characters = project.Characters.Concat(additions).ToArray();
+        if (additions.Length > 6 || characters.Select(character => character.Id).Distinct(StringComparer.Ordinal).Count() != characters.Length ||
+            cast.Any(member => !member.IsNew && !project.Characters.Any(character => character.Id == member.Id && character.Name == member.Name)))
+            throw new ComicPreparationConflictException("The prepared cast no longer matches the project.");
+        var script = proposal with { Revision = 1 };
+        if (ComicScriptValidator.FindError(script, characters.Select(character => character.Id)) is { } error)
+            throw new ComicPreparationConflictException(error);
+        var scriptJson = ComicScriptStorage.Serialize(script);
+        var storyboard = ComicStoryboardInitializer.Create(script, input.Request.Template);
+        var workspace = ComicStoryboardService.Read(new ProjectDocument { ComicScriptJson = scriptJson })!;
+        ComicStoryboardService.ValidatePlacements(workspace, workspace.Layouts[storyboard.Template], storyboard.Placements);
+        var storyboardJson = JsonSerializer.Serialize(storyboard, JsonSerializerOptions.Web);
+        var applied = new ComicKickoffApplied(script.Revision, storyboard.Revision,
+            cast.Select(member => new ComicKickoffAppliedCharacter(member.Id, member.Name)).ToArray());
+        var now = clock.GetUtcNow();
+
+        project.Characters.AddRange(additions);
+        project.ComicScriptJson = scriptJson;
+        project.ComicEditorialUndoJson = null;
+        project.ComicStoryboardJson = storyboardJson;
+        project.UpdatedAt = now;
+        if (await store.TrySaveAsync(project, checkpoint.With(stage with { AppliedAt = now, AppliedResult = applied }), token))
+            return applied;
+
+        // Do not rebase an application over a concurrent edit. Only an identical committed apply may replay.
+        if (await store.FindAsync(ownerId, projectId, token) is { DeletionRequestedAt: null } latest &&
+            ComicPreparationCheckpoint.Read(latest).Kickoff is { AppliedAt: not null, AppliedResult: { } replay } committed &&
+            committed.Id == stageId)
+            return replay;
+        throw new ComicPreparationConflictException("The project changed while applying the preparation.");
     }
 
     public Task<ComicPreparationStageStatus?> StartCreatorAsync(
@@ -87,7 +166,13 @@ public sealed class ComicPreparationService(
                 throw new ComicPreparationConflictException("Reload the current saved script before preparing it.");
             var (input, notes) = validate(project);
             var checkpoint = ComicPreparationCheckpoint.Read(project);
-            var existing = kind == ComicPreparationKind.Creator ? checkpoint.Creator : checkpoint.Review;
+            var existing = kind switch
+            {
+                ComicPreparationKind.Creator => checkpoint.Creator,
+                ComicPreparationKind.Review => checkpoint.Review,
+                ComicPreparationKind.Kickoff => checkpoint.Kickoff,
+                _ => throw new ArgumentException("Unsupported preparation kind.")
+            };
             var now = clock.GetUtcNow();
             if (existing?.ScriptRevision == revision)
             {
