@@ -28,7 +28,7 @@
                         <p>@UsageLabel(character.Id)</p>
                         <p class="hint">@(character.References.Count == 0 ? "Aucune photo" : $"{character.References.Count} photo(s)")</p>
                         <label class="field" for="@($"kickoff-photo-{character.Id}")">Importer une photo (PNG ou JPEG)</label>
-                        <InputFile id="@($"kickoff-photo-{character.Id}")" accept="image/png,image/jpeg" multiple
+                        <InputFile @ref="photoInputs[character.Id]" id="@($"kickoff-photo-{character.Id}")" accept="image/png,image/jpeg" multiple
                                    disabled="@(busy || Locked)" OnChange="args => Upload.InvokeAsync((character, args))" />
                         <p class="hint">4 fichiers par envoi · 10 Mo maximum par image.</p>
                     </div>
@@ -37,17 +37,17 @@
             <p class="hint">En cliquant, vous approuvez ce storyboard (révision @storyboard.Revision) et lancez l’illustration.</p>
             @if (confirmMissing is not null)
             {
-                <div class="readiness-confirmation" role="status">
-                    <p>@MissingPhotoMessage</p>
+                <div class="readiness-confirmation" role="group" aria-labelledby="kickoff-photo-confirmation-message" tabindex="-1" @ref="confirmation">
+                    <p id="kickoff-photo-confirmation-message">@MissingPhotoMessage</p>
                     <div class="row-actions">
                         <button type="button" class="btn primary" disabled="@(!CanIllustrate)" @onclick="() => IllustrateAsync(true)">Illustrer quand même</button>
-                        <button type="button" class="btn quiet" @onclick="() => confirmMissing = null">Ajouter les photos d’abord</button>
+                        <button type="button" class="btn quiet" @onclick="DismissPhotoConfirmation">Ajouter les photos d’abord</button>
                     </div>
                 </div>
             }
             else
             {
-                <button type="button" class="btn primary" disabled="@(!CanIllustrate)" @onclick="() => IllustrateAsync(false)">Illustrer la planche</button>
+                <button type="button" class="btn primary" disabled="@(!CanIllustrate)" @ref="illustrateButton" @onclick="() => IllustrateAsync(false)">Illustrer la planche</button>
             }
             @foreach (var reason in DisabledReasons) { <p class="hint" role="note">@reason</p> }
             @if (needsReload)

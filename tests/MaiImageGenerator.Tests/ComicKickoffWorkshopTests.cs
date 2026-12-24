@@ -69,10 +69,23 @@ public sealed partial class ComicPreparationWorkshopTests
         Assert.Equal(["POST /comic-preparation/kickoff"], api.Commands);
     }
 
-    [Fact]
-    public async Task KickoffWizardFailureRetainsTheCreatedProjectAndManualPath()
+    [Theory]
+    [InlineData("server")]
+    [InlineData("network")]
+    [InlineData("timeout")]
+    public async Task UnconfirmedKickoffRetainsTheCreatedProjectAndManualPath(string failure)
     {
-        using var api = new WorkshopApi { HasBoards = false, FailKickoffStart = true };
+        using var api = new WorkshopApi
+        {
+            HasBoards = false,
+            KickoffStartError = failure == "server" ? HttpStatusCode.InternalServerError : null,
+            KickoffStartException = failure switch
+            {
+                "network" => new HttpRequestException("Connection lost."),
+                "timeout" => new TaskCanceledException("Request timed out."),
+                _ => null
+            }
+        };
         await using var wizard = await WorkshopRenderer.OpenAsync(api, wizard: true);
         await wizard.EditAsync("", "A lantern guide.");
         await wizard.ClickAsync("Choisir mon univers", startsWith: true);
@@ -82,10 +95,35 @@ public sealed partial class ComicPreparationWorkshopTests
         Assert.Contains("La préparation n’a pas été confirmée.", await wizard.TextAsync());
         Assert.Contains("ouvrez votre scénario", await wizard.TextAsync());
         Assert.Equal(1, api.ProjectCreates);
-        api.FailKickoffStart = false;
+        api.KickoffStartError = null;
+        api.KickoffStartException = null;
         await wizard.ClickAsync("Tout préparer avec MAI");
         Assert.Equal(1, api.ProjectCreates);
         Assert.EndsWith($"/projects/{api.ProjectId:D}", await wizard.NavigateUriAsync());
+    }
+
+    [Theory]
+    [InlineData(true, "The project could not be created.")]
+    [InlineData(false, "The preparation brief and project context are too long.")]
+    public async Task DefinitiveWizardErrorsShowTheApiMessage(bool creatingProject, string message)
+    {
+        using var api = new WorkshopApi
+        {
+            HasBoards = false,
+            CreateProjectError = creatingProject ? HttpStatusCode.InternalServerError : null,
+            KickoffStartError = creatingProject ? null : HttpStatusCode.BadRequest
+        };
+        await using var wizard = await WorkshopRenderer.OpenAsync(api, wizard: true);
+        await wizard.EditAsync("", "A lantern guide.");
+        await wizard.ClickAsync("Choisir mon univers", startsWith: true);
+        await wizard.EditAsync("", "Lantern", "input");
+        await wizard.ClickAsync("Voir mon récapitulatif", startsWith: true);
+        await wizard.ClickAsync("Tout préparer avec MAI");
+        var text = await wizard.TextAsync();
+        Assert.Contains(message, text);
+        Assert.DoesNotContain("La préparation n’a pas été confirmée.", text);
+        Assert.Equal(!creatingProject, text.Contains("ouvrez votre scénario"));
+        Assert.Equal(creatingProject ? [] : new[] { "POST /comic-preparation/kickoff" }, api.Commands);
     }
 
     [Theory]
@@ -130,13 +168,29 @@ public sealed partial class ComicPreparationWorkshopTests
         Assert.Equal([$"POST /comic-preparation/kickoff/{api.StageId:D}/apply"], api.Commands);
         Assert.Null(api.KickoffStoryboard!.Draft!.Approval);
         await workshop.ClickAsync("Illustrer la planche");
-        Assert.Contains("Léa n’a pas de photo", await workshop.TextAsync());
+        Assert.Contains("Léa n’a pas de photo : son apparence pourra varier", await workshop.TextAsync());
         Assert.Single(api.Commands);
         await workshop.ClickAsync("Illustrer quand même");
         Assert.Equal([$"POST /comic-preparation/kickoff/{api.StageId:D}/apply",
             "POST /comic-storyboard/approval", "POST /guided-boards"], api.Commands);
         Assert.EndsWith($"/projects/{api.ProjectId:D}/boards/{api.BoardId:D}", await workshop.NavigateUriAsync());
         Assert.DoesNotContain("Votre BD est prête à être illustrée", await workshop.TextAsync());
+    }
+
+    [Fact]
+    public async Task MissingPhotoConfirmationNamesMultipleCharactersAndCanBeDismissed()
+    {
+        using var api = new WorkshopApi { HasBoards = false, KickoffState = "Completed" };
+        await using (var first = await WorkshopRenderer.OpenAsync(api))
+            Assert.Contains("Votre BD est prête", await first.TextAsync());
+        api.ProjectCharacters.Add(new("sam", "Sam", []));
+        await using var workshop = await WorkshopRenderer.OpenAsync(api);
+        await workshop.ClickAsync("Illustrer la planche");
+        Assert.Contains("Léa et Sam n’ont pas de photo : leur apparence pourra varier", await workshop.TextAsync());
+        await workshop.ClickAsync("Ajouter les photos d’abord");
+        Assert.DoesNotContain("Illustrer quand même", await workshop.TextAsync());
+        Assert.True(await workshop.IsButtonEnabledAsync("Illustrer la planche"));
+        Assert.Single(api.Commands);
     }
 
     [Fact]

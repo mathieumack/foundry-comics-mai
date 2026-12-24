@@ -663,7 +663,8 @@ public sealed partial class ComicPreparationWorkshopTests
         public string? KickoffState;
         public string? KickoffReason;
         public bool KickoffApplied, HasBoards = true, FailGuidedSubmission;
-        public bool FailKickoffStart;
+        public HttpStatusCode? CreateProjectError, KickoffStartError;
+        public Exception? KickoffStartException;
         public int ProjectCreates;
         public bool ConflictOnApply;
         public List<ProjectCharacterResponse> ProjectCharacters = [];
@@ -717,6 +718,8 @@ public sealed partial class ComicPreparationWorkshopTests
             if (request.Method == HttpMethod.Post && path == "/api/projects")
             {
                 ProjectCreates++;
+                if (CreateProjectError is { } createError)
+                    return new(createError) { Content = new StringContent("The project could not be created.") };
                 return Json(new ProjectResponse(ProjectId, "Lantern", "Ligne claire.", ProjectType.Comic, "A lantern guide.",
                     DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, []));
             }
@@ -779,7 +782,9 @@ public sealed partial class ComicPreparationWorkshopTests
                     var kickoff = await request.Content!.ReadFromJsonAsync<JsonElement>(token);
                     Assert.Equal(1, kickoff.GetProperty("schemaVersion").GetInt32());
                     Assert.Equal("A lantern guide.", kickoff.GetProperty("idea").GetString());
-                    if (FailKickoffStart) return new(HttpStatusCode.InternalServerError);
+                    if (KickoffStartException is not null) throw KickoffStartException;
+                    if (KickoffStartError is { } kickoffError)
+                        return new(kickoffError) { Content = new StringContent("The preparation brief and project context are too long.") };
                     KickoffState = "Queued";
                     if (KickoffSubmissionGate is not null) await KickoffSubmissionGate.Task.WaitAsync(token);
                     return Json(KickoffStage(), HttpStatusCode.Accepted);

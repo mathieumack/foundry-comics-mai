@@ -62,7 +62,7 @@
         @if (error is not null) { <div class="error" role="alert">@error</div> }
         @if (createdProject is not null && error is not null)
         {
-            <p class="hint">Le projet est déjà créé. Réessayez la préparation sans créer de doublon, ou <a href="@(type == ProjectType.Comic ? $"/projects/{createdProject.ProjectId:D}" : $"/projects/{createdProject.ProjectId:D}/book")">@(type == ProjectType.Comic ? "ouvrez votre scénario" : "ouvrez le livre")</a>.</p>
+            <p class="hint">@(type == ProjectType.Comic ? "Le projet est déjà créé : " : "Le projet est déjà créé. Réessayez la préparation sans créer de doublon, ou ")<a href="@(type == ProjectType.Comic ? $"/projects/{createdProject.ProjectId:D}" : $"/projects/{createdProject.ProjectId:D}/book")">@(type == ProjectType.Comic ? "ouvrez votre scénario" : "ouvrez le livre")</a>.</p>
         }
         @if (isBusy) { <div class="loading-state" role="status"><RadzenProgressBarCircular ShowValue="false" /><span>@(type == ProjectType.Comic ? "Préparation du projet…" : "Préparation du livre…")</span></div> }
         <div class="wizard-footer">
@@ -96,6 +96,7 @@
     private string? error;
     private bool isBusy, allowNavigation;
     private ProjectResponse? createdProject;
+    private const string UnconfirmedPreparation = "La préparation n’a pas été confirmée. Réessayez ou ouvrez le scénario pour vérifier son état.";
     private bool HasUnsavedChanges => !allowNavigation && (isBusy || !string.IsNullOrWhiteSpace(idea) || !string.IsNullOrWhiteSpace(title));
 
     protected override void OnInitialized() { if (Inspired) Inspire(); }
@@ -150,11 +151,16 @@
         }
         catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
         catch (Exception exception) when (exception is GenerationApiException or HttpRequestException)
-        { error = type == ProjectType.Comic ? "La préparation n’a pas été confirmée. Réessayez ou ouvrez le scénario pour vérifier son état." : exception.Message; }
-        catch (OperationCanceledException)
+        {
+            var status = exception is GenerationApiException apiError ? apiError.StatusCode : ((HttpRequestException)exception).StatusCode;
+            error = prepareComic && createdProject is not null &&
+                ((int?)status is >= 500 and <= 599 || status is null && exception is HttpRequestException)
+                ? UnconfirmedPreparation : exception.Message;
+        }
+        catch (OperationCanceledException exception)
         {
             if (!cancellation.IsCancellationRequested)
-                error = "La préparation n’a pas été confirmée. Votre projet reste disponible ; vérifiez son état avant de réessayer.";
+                error = prepareComic && createdProject is not null ? UnconfirmedPreparation : exception.Message;
         }
         finally { isBusy = false; }
     }

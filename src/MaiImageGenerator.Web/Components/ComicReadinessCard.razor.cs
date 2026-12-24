@@ -31,11 +31,14 @@ public partial class ComicReadinessCard
     private ComicPreparationStageStatus? stage;
     private ComicScriptDraft? script;
     private ComicStoryboardWorkspace? workspace;
-    private ElementReference heading;
+    private readonly Dictionary<string, InputFile> photoInputs = [];
+    private ElementReference heading, confirmation, illustrateButton;
     private string? error, confirmMissing;
-    private bool busy, initialized, needsReload, moveFocus;
+    private bool busy, initialized, needsReload;
+    private FocusTarget? moveFocus;
     private Guid? loadedStage;
-    private string MissingPhotoMessage => $"{confirmMissing} {(Characters.Count(character => character.References.Count == 0) == 1 ? "n’a pas" : "n’ont pas")} de photo : leur apparence pourra varier d’une case à l’autre. Illustrer quand même ?";
+    private enum FocusTarget { Heading, Confirmation, Photos }
+    private string MissingPhotoMessage => $"{confirmMissing} {(Characters.Count(character => character.References.Count == 0) == 1 ? "n’a pas de photo : son" : "n’ont pas de photo : leur")} apparence pourra varier d’une case à l’autre. Illustrer quand même ?";
     private IEnumerable<string> DisabledReasons
     {
         get
@@ -77,9 +80,25 @@ public partial class ComicReadinessCard
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!moveFocus) return;
-        moveFocus = false;
-        await heading.FocusAsync();
+        if (moveFocus is not { } target) return;
+        moveFocus = null;
+        var element = target switch
+        {
+            FocusTarget.Confirmation => confirmation,
+            FocusTarget.Photos => FirstMissingPhotoInput() ?? (CanIllustrate ? illustrateButton : heading),
+            _ => heading
+        };
+        await element.FocusAsync();
+    }
+
+    private ElementReference? FirstMissingPhotoInput() =>
+        Characters.FirstOrDefault(character => character.References.Count == 0) is { } missing &&
+        photoInputs.TryGetValue(missing.Id, out var input) && !busy && !Locked ? input.Element : null;
+
+    private void DismissPhotoConfirmation()
+    {
+        confirmMissing = null;
+        moveFocus = FocusTarget.Photos;
     }
 
     private async Task RefreshAsync()
@@ -126,7 +145,7 @@ public partial class ComicReadinessCard
         if (loadedStage != stage?.Id)
         {
             loadedStage = stage?.Id;
-            moveFocus = true;
+            moveFocus = FocusTarget.Heading;
         }
     }
 
@@ -162,9 +181,11 @@ public partial class ComicReadinessCard
         if (missing.Length > 0 && (!confirmed || confirmMissing != missingNames))
         {
             confirmMissing = missingNames;
+            moveFocus = FocusTarget.Confirmation;
             return;
         }
         confirmMissing = null;
+        if (confirmed) moveFocus = FocusTarget.Heading;
         await RunAsync(async token =>
         {
             var board = await GenerationClient.ApproveAndIllustrateAsync(ProjectId, displayed, token,
