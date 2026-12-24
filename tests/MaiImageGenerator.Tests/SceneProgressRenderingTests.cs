@@ -101,6 +101,44 @@ public sealed class SceneProgressRenderingTests
     }
 
     [Fact]
+    public async Task ResultTab_StoppedPartialBoardShowsSavedCountWithoutZeroFailureCount()
+    {
+        var id = Guid.NewGuid();
+        var result = Progress(id, 4) with
+        {
+            Status = GenerationStatus.Failed,
+            BoardUri = new($"api/generations/{id}/board", UriKind.Relative),
+            Completeness = GenerationCompleteness.Partial
+        };
+        using var client = Client((request, _) => Task.FromResult(
+            request.RequestUri!.AbsolutePath.EndsWith("/board", StringComparison.Ordinal) ||
+            request.RequestUri.AbsolutePath.Contains("/panels/", StringComparison.Ordinal)
+                ? ImageResponse(1)
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(result) }));
+        using var services = Services(client);
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        TestHome? component = null;
+        var root = await renderer.Dispatcher.InvokeAsync(() => renderer.RenderComponentAsync<TestHome>(
+            ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                [nameof(TestHome.Prepare)] = (Action<TestHome>)(home =>
+                {
+                    component = home;
+                    home.PrepareBoard(id);
+                })
+            })));
+
+        await renderer.Dispatcher.InvokeAsync(() => component!.RefreshAsync());
+        await renderer.Dispatcher.InvokeAsync(() => component!.ShowResult());
+        var html = WebUtility.HtmlDecode(await renderer.Dispatcher.InvokeAsync(root.ToHtmlString));
+
+        Assert.Contains("Génération arrêtée", html);
+        Assert.Contains("<span class=\"result-status-detail\">4 cases illustrées</span>", html);
+        Assert.Contains("board-image-composite", html);
+        Assert.False(component!.IsGenerating);
+    }
+
+    [Fact]
     public async Task PanelCompletion_RendersSceneWhileBoardIsStillProcessing()
     {
         var id = Guid.NewGuid();

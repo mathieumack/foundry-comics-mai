@@ -302,6 +302,7 @@ summary { cursor: pointer; font-weight: 650; }
 .result-empty-state .btn { margin: 16px 4px 0; }
 .result-board-caption { text-align: center; margin-top: 0; }
 .result-more { display: grid; gap: 12px; min-width: 0; }
+.result-more[hidden] { display: none; }
 .result-more h2 { margin-bottom: 0; }
 .result-disclosure { margin: 0; padding: 16px 20px; border: 1px solid var(--cp-border); border-radius: 12px; background: var(--cp-surface); font-size: 14px; }
 .result-disclosure summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }

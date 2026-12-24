@@ -118,10 +118,10 @@ public partial class Home : IAsyncDisposable
         ? null
         : isGenerating && CurrentBoardImage is not null ? "Nouvelle version de case en cours"
         : isGenerating ? progressMessage ?? $"{FormatIllustratedCount(generatedPanelCount)} · En attente d'un atelier de génération disponible…"
-        : ResultCompleteness == GenerationCompleteness.Partial
-            ? $"{FormatIllustratedCount(result.CompletedPanelCount)} · {ResultFailedPanelCount} en échec"
         : result.Status is GenerationStatus.Failed or GenerationStatus.Canceled
             ? FormatIllustratedCount(result.CompletedPanelCount)
+        : ResultCompleteness == GenerationCompleteness.Partial
+            ? $"{FormatIllustratedCount(result.CompletedPanelCount)} · {ResultFailedPanelCount} en échec"
         : ResultCompleteness == GenerationCompleteness.Complete
             ? FormatIllustratedCount(result.CompletedPanelCount)
         : null;
