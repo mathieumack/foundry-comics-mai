@@ -32,7 +32,7 @@ La [source Excalidraw modifiable](images/functional-workflow.excalidraw) accompa
 ## Créer une BD
 
 1. Commencez une nouvelle histoire, saisissez l’idée et choisissez le format BD.
-2. Choisissez **Ouvrir mon scénario** pour écrire avant de produire les images, ou demandez à MAI de proposer des prompts. Ces suggestions restent en mémoire jusqu’à la soumission d’une planche.
+2. Choisissez [**Tout préparer avec MAI**](#tout-préparer-avec-mai) pour préparer en arrière-plan le scénario, la distribution et un premier storyboard, ou **Ouvrir mon scénario** pour écrire manuellement sans appel de modèle. Le contexte de l’assistant reste la direction artistique (style et notes visuelles facultatives), pas une ancienne ébauche de prompts.
 3. Dans **Histoire**, écrivez et enregistrez le scénario indépendamment des images, ou [préparez une proposition en arrière-plan](#préparer-ma-bd-en-arrière-plan). Dans **Personnages**, ajoutez des personnages nommés au projet et, si vous le souhaitez, téléversez des références PNG ou JPEG.
 4. Pour une planche guidée, passez à **Storyboard** pour [préparer le brouillon de mise en page](#préparer-un-brouillon-de-storyboard) à partir du scénario sauvegardé, puis approuvez et illustrez explicitement cette révision.
 5. Pour travailler en mode libre, ouvrez **Planche à illustrer**, choisissez une mise en page, modifiez ou réordonnez les prompts et sélectionnez les personnages. Une autre mise en page reconstruit les emplacements. Ni le scénario ni le storyboard éditorial ne modifient ces prompts automatiquement.
@@ -44,6 +44,25 @@ Les références guident l’identité visuelle sans garantir la cohérence. Ava
 
 Les exécutions acceptées conservent leurs copies privées des références jusqu’à la suppression définitive du projet. Supprimer le personnage ou la référence source n’efface pas ces copies. Les détails de génération fournissent les identifiants d’exécution et de tentative, les versions du déploiement et du modèle de mise en page, les paramètres et les empreintes des références, sans exposer de chemins de blobs privés. Une version réelle de modèle inconnue reste inconnue. Des entrées reproductibles ne garantissent pas des résultats identiques : les modèles peuvent évoluer et leurs sorties ne sont pas déterministes.
 
+### Tout préparer avec MAI
+
+À la dernière étape de l’assistant BD, **Tout préparer avec MAI** crée le projet et lance une préparation `Kickoff` durable et uniquement textuelle sur la file de préparation existante. Vous pouvez quitter puis rouvrir le projet : la même étape est retrouvée, avec une actualisation automatique tant qu’elle est en cours et **Actualiser l’état** au besoin. Aucune photo n’est envoyée à la préparation. Celle-ci demande une proposition au créateur et au plus une réparation de format, sans variantes ni relecture facultative. Les appels textuels peuvent être facturés ; **aucune image n’est demandée avant l’action finale d’illustration**.
+
+Le worker prépare des personnages nommés et une proposition de scénario. À la fin de l’étape, en l’absence de modifications locales non enregistrées ou d’opérations incompatibles, l’atelier demande automatiquement à l’API de l’appliquer atomiquement : nouveaux personnages, scénario en révision 1 et storyboard **non approuvé** en révision 1. Cela ne réussit que si aucun scénario ni storyboard n’a été enregistré et si le contexte enregistré et l’ensemble complet des identifiants/noms des personnages existants correspondent encore. Aucun ajout partiel de personnages ne subsiste en cas d’échec. Le storyboard initial suit le modèle de l’assistant et le sens de lecture enregistré, comprend le cadrage et des zones de texte provisoires uniquement en présence de dialogue, et ne crée ni bible visuelle ni faits de continuité. C’est un point de départ modifiable, pas un récit dont la qualité aurait été approuvée.
+
+Avant qu’une planche existe, une carte **au-dessus des onglets de l’atelier** affiche la préparation, puis **Votre BD est prête à être illustrée**. Depuis cette carte :
+
+1. Choisissez **Relire le scénario** ou **Ajuster le storyboard** pour inspecter les textes et la disposition enregistrés.
+2. Modifiez les noms des personnages puis choisissez **Enregistrer le nom**. Chaque personnage indique les cases où il apparaît ou parle.
+3. Téléversez facultativement des références PNG/JPEG via le contrôle existant (jusqu’à quatre fichiers par envoi, 10 Mio par image). Ces photos servent uniquement de références à l’illustration ultérieure, pas à la préparation textuelle.
+4. Choisissez **Illustrer la planche**. Cette action approuve explicitement les révisions affichées du scénario/storyboard, puis soumet le parcours d’illustration guidée existant. L’absence de photos n’est pas bloquante : une confirmation intégrée nomme les personnages concernés et prévient que leur apparence peut varier ; choisissez **Illustrer quand même** ou ajoutez d’abord des photos. Sans photo manquante, un clic effectue l’approbation et la soumission ; l’approbation elle-même n’appelle aucun modèle.
+
+Les noms ou modifications d’éditeur non enregistrés, les opérations en cours et les révisions obsolètes désactivent l’illustration avec des raisons visibles. Enregistrez ou écartez vos modifications, assurez-vous que le storyboard correspond au scénario enregistré et choisissez **Recharger les révisions** si demandé. Une soumission non confirmée exige de vérifier les planches existantes avant une nouvelle approbation/soumission. Dès qu’une planche existe, la carte disparaît et la planche soumise s’ouvre dans l’onglet **Résultat** existant, avec la progression, les alertes de complétude et les téléchargements habituels ; cette expérience de résultat ne change pas.
+
+Les préparations en échec, refusées, expirées, inconnues ou obsolètes conservent les personnages, le scénario et le storyboard du projet. Un envoi non confirmé ou retardé permet de renvoyer explicitement la **même** étape admissible ; ce n’est pas une nouvelle tentative textuelle. **Réessayer** après une étape terminale non appliquée peut lancer une **nouvelle étape bornée** uniquement si aucun scénario ni storyboard n’est enregistré (révision 0). Une tentative `Unknown` peut déjà avoir été facturée ; réessayer peut occasionner d’autres appels textuels. Une application terminée est mémorisée et n’est pas rejouée sur des modifications ultérieures. Si des modifications non enregistrées empêchent l’application, conservez-les ou écartez-les délibérément avant **Appliquer la préparation** ; le travail enregistré n’est jamais écrasé. Consultez le [contrat du créateur](comic-script-creator.fr.md#préparation-kickoff-de-lassistant) et les [limites de reprise et de budget](architecture.fr.md#préparation-de-bd-en-arrière-plan).
+
+Le créateur manuel, le storyboard manuel, l’éditeur libre et l’ancien parcours d’ébauche de prompts restent distincts et disponibles ; Kickoff ne synchronise pas leurs prompts et ne demande aucune relecture automatique.
+
 ### Enregistrer un scénario modifiable
 
 Le brief propose un public général, un ton d’aventure, le nombre de cases choisi (six par défaut) et une lecture de gauche à droite. Définissez la promesse narrative et la fin. Pour chaque scène, décrivez l’objectif du personnage, l’obstacle et ce qui change. Pour chaque case, décrivez un instant unique, l’action visible et ce que le lecteur doit comprendre. Le cadrage, les positions des personnages, la continuité, les transitions et les notes visuelles séparées sont facultatifs. Ajoutez le dialogue sous forme de répliques ordonnées et choisissez les locuteurs parmi les personnages du projet. Un dialogue non renseigné est distinct d’une case déclarée muette.
@@ -54,7 +73,7 @@ Les anciennes planches composées uniquement de prompts s’ouvrent comme aupara
 
 ### Préparer ma BD en arrière-plan
 
-Dans **Histoire**, choisissez **Préparer ma BD** pour demander une proposition textuelle à partir du brief et des personnages sélectionnés dans le projet. Si aucun brouillon n’existe, l’idée et le format initiaux du projet sont utilisés. Pour modifier le brief ou saisir une idée manquante, ouvrez d’abord l’éditeur de scénario.
+Cette action manuelle de l’étape Creator est distincte de [Kickoff](#tout-préparer-avec-mai) dans l’assistant. Dans **Histoire**, choisissez **Préparer ma BD** pour demander une proposition textuelle à partir du brief et des personnages sélectionnés dans le projet. Si aucun brouillon n’existe, l’idée et le format initiaux du projet sont utilisés. Pour modifier le brief ou saisir une idée manquante, ouvrez d’abord l’éditeur de scénario.
 
 Vous pouvez quitter l’atelier et revenir dans **Histoire** : la même préparation, en cours ou terminée, est retrouvée sans nouvelle demande. La progression s’actualise automatiquement tant que la page reste ouverte sur **Histoire** ; au besoin, choisissez **Actualiser la préparation**. Si l’envoi n’est pas confirmé ou tarde et qu’une nouvelle tentative est disponible, **Réessayer l’envoi de cette préparation** ne remet en file que la même étape. Les échecs, expirations, résultats inconnus et étapes obsolètes sont signalés explicitement. Une étape terminée ne redémarre pas sur cette révision ; continuez à écrire ou enregistrez une révision plus récente avant de préparer à nouveau.
 
@@ -141,8 +160,16 @@ En mode libre, sans modèle de mise en page explicite, l’API accepte de un à 
 
 ```mermaid
 flowchart TD
+    Wizard[Tout préparer avec MAI] --> PrepQueue[File textuelle existante - Kickoff]
+    PrepQueue --> Proposal[Le worker enregistre la distribution et une proposition de scénario]
+    Proposal --> Apply[Atelier sans modifications locales - demande d’application atomique]
+    Apply --> Ready[Distribution, scénario et storyboard non approuvé enregistrés - aucune image]
+    Ready --> Review[Relire, modifier et enregistrer textes, disposition et photos facultatives]
+    Review --> Final[Illustrer la planche - confirmer les noms sans photo si nécessaire]
+    Final --> Approve[Approuver les révisions affichées et soumettre la planche guidée]
+    Approve --> Validate
     Idea[Décrire et relire le récit] --> Edit[Modifier la mise en page, les cases et les personnages]
-    Edit --> Submit[Soumettre une nouvelle version]
+    Edit --> Submit[Soumettre une version de planche libre]
     Submit --> Validate{Entrées valides pour l’API ?}
     Validate -->|Non| Correct[Afficher l’erreur et corriger]
     Correct --> Edit

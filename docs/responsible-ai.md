@@ -10,7 +10,7 @@ It is not intended for consequential decisions, processing sensitive information
 
 ## Which models generate content?
 
-`MAI-Thinking-1` prepares comic scaffolds, rewrites panel prompts, creates book plans, and writes chapter prose. `MAI-Image-2.7` creates comic panels and chapter illustrations. See [architecture](architecture.md#foundry-models) for the configured model versions and upgrade policy.
+`MAI-Thinking-1` prepares comic scripts/cast and legacy scaffolds, provides explicitly requested editorial advice, rewrites panel prompts, creates book plans, and writes chapter prose. `MAI-Image-2.7` creates comic panels and chapter illustrations. Kickoff reuses the configured text deployment; it adds no model. See [architecture](architecture.md#foundry-models) for the configured model versions and upgrade policy.
 
 The application invokes models through explicit service operations. It does not perform web research, verify facts, or retrieve grounding documents from AI Search in these flows.
 
@@ -31,11 +31,21 @@ The Bicep model deployments select the `GuardrailNoLimits` RAI policy. The prese
 
 The board worker recognizes image content-safety rejections, records a panel-level error, and composes a placeholder rather than silently replacing the rejected image. Technical errors use a different failure/retry path. Chapter generation records separate prose/image errors.
 
-There is no application-level human approval service, comprehensive moderation pipeline, rights verification, or abuse-management system. Do not bypass service safeguards. These sample behaviors must not be treated as production safety controls.
+The author's storyboard approval records permission to illustrate specified revisions; it is not a moderation decision. There is no separate human moderation/approval service, comprehensive moderation pipeline, rights verification, or abuse-management system. Do not bypass service safeguards. These sample behaviors must not be treated as production safety controls.
+
+## What does “Prepare everything with MAI” authorize?
+
+The wizard's **Tout préparer avec MAI** starts durable text preparation: one creator proposal with at most one format repair, followed by automatic atomic saving of characters, script and an **unapproved** initial storyboard when the workshop has no unsaved edits and the saved inputs still match. It does not authorize paid image calls, request optional review/alternatives, certify quality, or create a visual bible or continuity facts. Structural cast/name/reference checks and deterministic layout are not calibrated evaluations of story quality, identity fidelity or safety.
+
+Before any board exists, the readiness card lets the author read the script, adjust the storyboard, save cast names and add references. **Illustrer la planche** explicitly approves the displayed script/storyboard revisions and submits guided illustration. An inline confirmation names characters without photos and lets the author proceed despite possible visual variation; photos are optional, not a quality guarantee. Dirty edits, running operations and stale revisions block submission with visible reasons. See the [functional workflow](functional-guide.md#prepare-everything-with-mai).
+
+Preparation can incur text-model charges even if no images are requested or no usable result is saved. A failed, expired, refused, stale or unknown attempt does not partially apply cast/script/storyboard. `Unknown` can mean a provider call was accepted or billed before its response/checkpoint was lost. Explicit retry of an unapplied terminal Kickoff at revision 0 grants a new bounded stage and may incur more calls; redispatch of the same reserved stage does not replay a model call. The preparation call reservations are separate from the board budget/execution ledger and are not prices, cost savings or an exactly-once billing promise. These are implementation limits, not live verification of billing or output quality.
 
 ## What data is sent and stored?
 
 Story ideas, prompts, creative context, and selected references are sent to the configured Azure model services as needed. Book prose requests include the saved global plan and previous chapter prose. Chapter illustrations currently use text prompts, not reference sheets.
+
+Kickoff text preparation sends only the idea/brief, saved art-direction context and existing character IDs/names, without photos, reference bytes or owner/project identifiers. Its cast/proposal and call checkpoints remain owner-scoped in the project. Uploaded PNG/JPEG references enter the later illustration flow only after the author's explicit final action; they are not sent back to text preparation. Upload only images you are authorized to process.
 
 Cosmos DB stores owner-scoped projects, characters, plans, prose, prompts, statuses, errors, and artifact references. Blob Storage holds uploaded references and generated PNGs. Queues carry generation identifiers and ownership/routing metadata. Telemetry and exceptions may contain operational identifiers; review logging and access before using any real data.
 

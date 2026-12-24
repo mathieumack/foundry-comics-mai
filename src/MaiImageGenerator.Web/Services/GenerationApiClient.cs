@@ -204,6 +204,25 @@ public sealed class GenerationApiClient(HttpClient httpClient)
             ?? throw new GenerationApiException("The API returned no guided board.");
     }
 
+    public async Task<GenerationResponse> ApproveAndIllustrateAsync(
+        Guid projectId, ComicStoryboardDraft draft, CancellationToken token,
+        VisualBibleSelection? selection = null, Action<ComicStoryboardWorkspace>? approved = null)
+    {
+        var current = draft;
+        if (current.Approval is null || current.SubmittedApprovalId == current.Approval.ApprovalId)
+        {
+            var workspace = await ApproveComicStoryboardAsync(projectId, current, token);
+            approved?.Invoke(workspace);
+            current = workspace.Draft
+                ?? throw new GenerationApiException("Le storyboard approuvé est absent.");
+        }
+        if (current.Approval is not { } approval || approval.ScriptRevision != draft.ScriptRevision ||
+            approval.StoryboardRevision != draft.Revision)
+            throw new GenerationApiException("L’approbation ne correspond plus au storyboard affiché.", HttpStatusCode.Conflict);
+        return await CreateGuidedBoardAsync(projectId,
+            new(draft.ScriptRevision, draft.Revision, approval.ApprovalId, selection), token);
+    }
+
     public async Task<ComicScriptDraft[]> CreateComicScriptProposalsAsync(
         Guid projectId, ComicScriptProposalRequest request, CancellationToken cancellationToken)
     {
@@ -219,13 +238,37 @@ public sealed class GenerationApiClient(HttpClient httpClient)
     }
 
     internal async Task<ComicPreparationStageStatus?> GetComicPreparationAsync(Guid projectId, CancellationToken token)
+        => (await ReadComicPreparationAsync(projectId, token)).Creator;
+
+    internal async Task<ComicPreparationStageStatus?> GetComicKickoffAsync(Guid projectId, CancellationToken token)
+        => (await ReadComicPreparationAsync(projectId, token)).Kickoff;
+
+    private async Task<ComicPreparationStatus> ReadComicPreparationAsync(Guid projectId, CancellationToken token)
     {
         using var response = await httpClient.GetAsync(ComicPreparationPath(projectId), token);
         await EnsureSuccessAsync(response, token);
         var status = await response.Content.ReadFromJsonAsync<ComicPreparationStatus>(token);
         if (status is not { SchemaVersion: 1 })
             throw new GenerationApiException("The API returned an unsupported comic preparation status.");
-        return status.Creator is { } stage ? ValidatePreparationStage(stage) : null;
+        if (status.Creator is { } creator) ValidatePreparationStage(creator);
+        if (status.Kickoff is { } kickoff) ValidatePreparationStage(kickoff);
+        return status;
+    }
+
+    internal async Task<ComicPreparationStageStatus> StartComicKickoffAsync(
+        Guid projectId, ComicKickoffRequest request, CancellationToken token)
+    {
+        using var response = await httpClient.PostAsJsonAsync($"{ComicPreparationPath(projectId)}/kickoff", request, token);
+        return await ReadPreparationCommandAsync(response, token);
+    }
+
+    internal async Task<ComicKickoffApplied> ApplyComicKickoffAsync(Guid projectId, Guid stageId, CancellationToken token)
+    {
+        using var response = await httpClient.PostAsync($"{ComicPreparationPath(projectId)}/kickoff/{stageId:D}/apply", null, token);
+        await EnsureSuccessAsync(response, token);
+        var result = await response.Content.ReadFromJsonAsync<ComicKickoffApplied>(token);
+        return result is { ScriptRevision: 1, StoryboardRevision: 1, Characters: not null } ? result
+            : throw new GenerationApiException("La préparation appliquée n’a pas été confirmée.");
     }
 
     internal async Task<ComicPreparationStageStatus> StartComicPreparationAsync(

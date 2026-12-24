@@ -1,0 +1,14 @@
+.readiness-card { margin-bottom: 20px; min-width: 0; }
+.readiness-card h3 { margin-top: 20px; }
+.readiness-list { display: grid; gap: 12px; padding-left: 20px; }
+.readiness-list .link-btn { margin-left: 8px; }
+.readiness-character { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; border-top: 1px solid var(--cp-border); padding-block: 16px; }
+.readiness-character > div { min-width: 0; }
+.readiness-character input[type=file] { max-width: 100%; }
+.readiness-character .btn { margin-top: 8px; }
+.readiness-confirmation { border-left: 3px solid var(--cp-accent); padding-left: 16px; margin-block: 16px; }
+.readiness-card p, .readiness-card li { overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+    .readiness-character { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+    .readiness-list .link-btn { display: block; margin-left: 0; text-align: left; }
+}

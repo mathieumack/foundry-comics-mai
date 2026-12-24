@@ -20,7 +20,7 @@ using OpenAI;
 
 namespace MaiImageGenerator.Tests;
 
-public sealed class ComicPreparationTests
+public sealed partial class ComicPreparationTests
 {
     private const string Owner = "owner";
     private const string Foreign = "foreign";
@@ -300,9 +300,10 @@ public sealed class ComicPreparationTests
         public ComicScriptProposalRequest Request { get; } = new(1, 0,
             new() { Idea = "A harbor loses power.", Format = ComicScriptFormat.Strip, TargetPanelCount = 3 }, []);
         public ComicPreparationMessage Message => Sender.Messages[^1].Body.ToObjectFromJson<ComicPreparationMessage>()!;
-        public Fixture()
+        public Fixture(bool pristine = false)
         {
-            Store = new Store(new ProjectDocument { Id = Id.ToString("D"), OwnerId = Owner, ComicStoryboardJson = "existing storyboard", ETag = "0" });
+            Store = new Store(new ProjectDocument { Id = Id.ToString("D"), OwnerId = Owner,
+                ComicStoryboardJson = pristine ? null : "existing storyboard", ETag = "0" });
             Api = new(Store, new ComicPreparationQueue(Sender), Clock, NullLogger<ComicPreparationService>.Instance);
         }
         public Task<ComicPreparationStageStatus?> StartAsync() => Api.StartCreatorAsync(Owner, Id, Request, default);
@@ -324,6 +325,7 @@ public sealed class ComicPreparationTests
         public ProjectDocument Project => saved;
         public int Writes { get; private set; }
         public Action<ComicPreparationCheckpoint>? BeforeWrite { get; set; }
+        public Action? AfterWrite { get; set; }
         public Action? ExtraConflict { get; set; }
         public Task<ProjectDocument?> FindAsync(string ownerId, Guid projectId, CancellationToken token)
         {
@@ -343,8 +345,10 @@ public sealed class ComicPreparationTests
                 if (project.ETag != saved.ETag)
                     return Task.FromResult(false);
                 BeforeWrite?.Invoke(checkpoint);
+                saved = JsonSerializer.Deserialize<ProjectDocument>(JsonSerializer.Serialize(project))!;
                 saved.ComicPreparationJson = JsonSerializer.Serialize(checkpoint, JsonSerializerOptions.Web);
                 saved.ETag = (++Writes).ToString();
+                AfterWrite?.Invoke();
                 return Task.FromResult(true);
             }
         }

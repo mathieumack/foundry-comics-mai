@@ -14,7 +14,7 @@ using OpenAI;
 
 namespace MaiImageGenerator.Tests;
 
-public sealed class ComicScriptCreatorTests
+public sealed partial class ComicScriptCreatorTests
 {
     [Fact]
     public async Task DefaultProposal_UsesTheBriefAndOnlySelectedProjectCharacters()

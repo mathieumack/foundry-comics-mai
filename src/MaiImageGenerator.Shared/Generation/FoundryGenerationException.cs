@@ -2,6 +2,8 @@ using MaiImageGenerator.Shared.Services;
 
 namespace MaiImageGenerator.Shared.Generation;
 
+public enum FoundryGenerationFailureKind { Unspecified, ContentSafetyRejected, InvalidOutput }
+
 public sealed class FoundryGenerationException : Exception, IImageGenerationRetryAfter
 {
     public FoundryGenerationException(string message, int? upstreamStatusCode = null)
@@ -20,5 +22,6 @@ public sealed class FoundryGenerationException : Exception, IImageGenerationRetr
     }
 
     public int? UpstreamStatusCode { get; }
+    public FoundryGenerationFailureKind FailureKind { get; init; }
     public TimeSpan? RetryAfter { get; init; }
 }

@@ -1,4 +1,5 @@
 using System.ClientModel;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using MaiImageGenerator.Shared.Comics;
@@ -33,6 +34,43 @@ public sealed class ComicScriptCreator(ChatClient client, string model)
     {
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
+    private static readonly string KickoffInstructions = Instructions.Replace(
+        """
+        Preserve the supplied character and project context. Use only supplied, exact character IDs for visible
+        characters and speakers. Use [] when there are no visible characters or no dialogue; if no character IDs
+        were supplied, both arrays must be empty.
+        """,
+        """
+        Preserve the project context. Also return a top-level "cast" array, containing every new recurring
+        character who appears or speaks, as {"key":"lea","name":"Léa"}.
+        Keys must contain only lowercase ASCII letters a-z, with 1 to 24 characters. Names must contain 1 to 40
+        characters: letters, digits, spaces, apostrophes, hyphens or periods, never controls or markup.
+        Reuse names written in the idea verbatim; otherwise invent short names in the language of the brief.
+        Do not describe real-world appearance. "existingCharacters" are already in the project: use their exact
+        id as characterId or speakerId and never repeat them in cast. Return at most 6 cast members, with
+        unique keys and unique names (also distinct from existing names, case-insensitively).
+        Every characterId and speakerId must be a cast key or an existing id. Every speaker must also be
+        present in that panel's characters array. Every new cast member must appear in at least one panel.
+        Use [] for cast when no new characters are needed, and [] for dialogue when silent.
+        """, StringComparison.Ordinal);
+
+    public static ComicKickoffInput ValidateKickoffRequest(ProjectDocument project, ComicKickoffRequest request)
+    {
+        if (request.SchemaVersion != ComicPreparationCheckpoint.CurrentSchemaVersion || !Enum.IsDefined(request.Template) ||
+            !HasText(request.Idea, 10_000) || request.Audience?.Length > 200 || request.GenreTone?.Length > 200 ||
+            request.Audience is not null && string.IsNullOrWhiteSpace(request.Audience) ||
+            request.GenreTone is not null && string.IsNullOrWhiteSpace(request.GenreTone) || project.Characters.Count > 32)
+            throw new ArgumentException("Provide schema 1, a supported template, an idea up to 10,000 characters, up to 200 characters of audience and tone, and at most 32 existing characters.");
+        var brief = ComicScriptBrief.FromTemplate(request.Idea, request.Template);
+        brief.Audience = request.Audience?.Trim() ?? brief.Audience;
+        brief.GenreTone = request.GenreTone?.Trim() ?? brief.GenreTone;
+        var normalized = request with { Idea = brief.Idea!, Audience = request.Audience?.Trim(), GenreTone = request.GenreTone?.Trim() };
+        var input = new ComicKickoffInput(normalized, brief, project.Context,
+            ComicPreparationCheckpoint.SnapshotCharacters(project.Characters));
+        if (Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(input, JsonSerializerOptions.Web)) > 32 * 1024)
+            throw new ArgumentException("The preparation brief and project context are too long.");
+        return input;
+    }
 
     public static ProjectCharacter[] ValidateRequest(
         ProjectDocument project,
@@ -82,6 +120,48 @@ public sealed class ComicScriptCreator(ChatClient client, string model)
         }, JsonSerializerOptions.Web);
         List<ChatMessage> messages = [new SystemChatMessage(Instructions), new UserChatMessage(prompt)];
 
+        return await GenerateAsync(messages, text => ReadProposals(text, request, selectedIds, count),
+            "Repair the response once. Keep the brief and valid story beats and return concise JSON with the exact proposal and panel counts, required story fields, distinct endings, and only the supplied character IDs.",
+            cancellationToken, reserveCall);
+    }
+
+    public Task<ComicKickoffResult> CreateKickoffAsync(
+        ProjectDocument project, ComicKickoffInput input, Guid stageId, CancellationToken cancellationToken,
+        Func<AiGenerationTrace, CancellationToken, Task>? reserveCall = null)
+    {
+        ValidateKickoffRequest(project, input.Request);
+        var request = new ComicScriptProposalRequest(1, 0, input.Brief,
+            input.ExistingCharacters.Select(character => character.Id).ToArray());
+        ValidateRequest(project, request);
+        var prompt = JsonSerializer.Serialize(new
+        {
+            ProposalCount = 1, input.Brief.Idea, input.Brief.Audience, input.Brief.GenreTone,
+            Format = input.Brief.Format.ToString(), input.Brief.TargetPanelCount,
+            ReadingDirection = input.Brief.ReadingDirection.ToString(),
+            ProjectContext = input.Context, ExistingCharacters = input.ExistingCharacters
+        }, JsonSerializerOptions.Web);
+        List<ChatMessage> messages = [new SystemChatMessage(KickoffInstructions), new UserChatMessage(prompt)];
+        return GenerateAsync(messages, text =>
+        {
+            var output = JsonSerializer.Deserialize<ProposalOutput>(text, OutputJson);
+            if (output?.Cast is not { } cast)
+                throw new FormatException("A cast array is required.");
+            var ids = input.ExistingCharacters.Select(character => character.Id)
+                .Concat(cast.Where(member => member?.Key is not null).Select(member => member!.Key!))
+                .ToHashSet(StringComparer.Ordinal);
+            var script = ReadProposals(text, request, ids, 1, allowCast: true).Single();
+            if (script.Scenes.SelectMany(scene => scene.Panels).Any(panel => !HasText(panel.Framing, 1600)))
+                throw new FormatException("Every kickoff panel needs framing.");
+            return ComicKickoffResolver.Resolve(cast, script, project.Characters, stageId);
+        }, "Repair the response once. Keep the brief and valid story beats. Return concise JSON with cast and exactly one proposal, the exact panel count, all required story fields including framing, safe unique cast keys and names, no unused cast, and only cast keys or existing IDs in characters and dialogue. Link each speaker to its panel.",
+            cancellationToken, reserveCall, utf8OutputLimit: true);
+    }
+
+    private async Task<T> GenerateAsync<T>(
+        List<ChatMessage> messages, Func<string, T> read, string repair,
+        CancellationToken cancellationToken, Func<AiGenerationTrace, CancellationToken, Task>? reserveCall,
+        bool utf8OutputLimit = false)
+    {
         for (var attempt = 1; attempt <= 2; attempt++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -93,19 +173,23 @@ public sealed class ComicScriptCreator(ChatClient client, string model)
             var text = string.Concat(completion.Content.Select(part => part.Text));
             try
             {
-                if (completion.FinishReason == ChatFinishReason.Length || text.Length > MaxModelOutputLength)
+                if (completion.FinishReason == ChatFinishReason.Length || text.Length > MaxModelOutputLength ||
+                    utf8OutputLimit && Encoding.UTF8.GetByteCount(text) > MaxModelOutputLength)
                     throw new FormatException("The proposal response was too long.");
-                return ReadProposals(text, request, selectedIds, count);
+                return read(text);
             }
             catch (Exception error) when (error is JsonException or FormatException)
             {
                 if (attempt == 2)
-                    throw new FoundryGenerationException("The model did not return valid comic-script proposals after one format repair.", error);
+                    throw new FoundryGenerationException("The model did not return valid comic-script proposals after one format repair.", error)
+                    {
+                        FailureKind = FoundryGenerationFailureKind.InvalidOutput
+                    };
 
-                if (completion.FinishReason == ChatFinishReason.Stop && text.Length is > 0 and <= MaxModelOutputLength)
+                if (completion.FinishReason == ChatFinishReason.Stop && text.Length is > 0 and <= MaxModelOutputLength &&
+                    (!utf8OutputLimit || Encoding.UTF8.GetByteCount(text) <= MaxModelOutputLength))
                     messages.Add(new AssistantChatMessage(text));
-                messages.Add(new UserChatMessage(
-                    "Repair the response once. Keep the brief and valid story beats and return concise JSON with the exact proposal and panel counts, required story fields, distinct endings, and only the supplied character IDs."));
+                messages.Add(new UserChatMessage(repair));
             }
         }
 
@@ -125,7 +209,10 @@ public sealed class ComicScriptCreator(ChatClient client, string model)
             }, cancellationToken);
 
             if (completion.FinishReason == ChatFinishReason.ContentFilter || !string.IsNullOrWhiteSpace(completion.Refusal))
-                throw new FoundryGenerationException("The model declined this comic-script request. Review the brief and context before trying again.");
+                throw new FoundryGenerationException("The model declined this comic-script request. Review the brief and context before trying again.")
+                {
+                    FailureKind = FoundryGenerationFailureKind.ContentSafetyRejected
+                };
             if (completion.FinishReason is not (ChatFinishReason.Stop or ChatFinishReason.Length))
                 throw new FoundryGenerationException("The model did not finish the comic-script request.");
 
@@ -148,7 +235,10 @@ public sealed class ComicScriptCreator(ChatClient client, string model)
                  error.Message.Contains("content_safety_violation", StringComparison.OrdinalIgnoreCase));
             throw new FoundryGenerationException(safetyRejection
                 ? "The model declined this comic-script request. Review the brief and context before trying again."
-                : "The comic-script model request failed.", error, error.Status);
+                : "The comic-script model request failed.", error, error.Status)
+            {
+                FailureKind = safetyRejection ? FoundryGenerationFailureKind.ContentSafetyRejected : FoundryGenerationFailureKind.Unspecified
+            };
         }
         catch (Exception error) when (error is JsonException or HttpRequestException or IOException)
         {
@@ -157,9 +247,10 @@ public sealed class ComicScriptCreator(ChatClient client, string model)
     }
 
     private static ComicScriptDraft[] ReadProposals(
-        string text, ComicScriptProposalRequest request, HashSet<string> selectedIds, int count)
+        string text, ComicScriptProposalRequest request, HashSet<string> selectedIds, int count, bool allowCast = false)
     {
-        var output = JsonSerializer.Deserialize<ProposalOutput>(text, OutputJson);
+        var output = allowCast ? JsonSerializer.Deserialize<ProposalOutput>(text, OutputJson) :
+            new ProposalOutput(JsonSerializer.Deserialize<ManualProposalOutput>(text, OutputJson)?.Proposals);
         if (output?.Proposals is not { } proposals || proposals.Count != count)
             throw new FormatException("The proposal count did not match the request.");
 
@@ -236,7 +327,8 @@ public sealed class ComicScriptCreator(ChatClient client, string model)
     private static bool HasText(string? text, int maxLength) =>
         !string.IsNullOrWhiteSpace(text) && text.Length <= maxLength;
 
-    private sealed record ProposalOutput(List<StoryOutput?>? Proposals);
+    private sealed record ProposalOutput(List<StoryOutput?>? Proposals, List<CastOutput?>? Cast = null);
+    private sealed record ManualProposalOutput(List<StoryOutput?>? Proposals);
     private sealed record StoryOutput(string? StoryPromise, string? Ending, List<SceneOutput?>? Scenes);
     private sealed record SceneOutput(string? Goal, string? Obstacle, string? Change, List<PanelOutput?>? Panels);
     private sealed record PanelOutput(string? DepictedInstant, string? VisibleAction, string? ReaderTakeaway,

@@ -23,7 +23,7 @@ using SharedData = MaiImageGenerator.Shared.Data.Entities;
 
 namespace MaiImageGenerator.Tests;
 
-public sealed class ComicPreparationWorkshopTests
+public sealed partial class ComicPreparationWorkshopTests
 {
     [Theory]
     [InlineData(ComicReadingDirection.LeftToRight, 1)]
@@ -660,6 +660,15 @@ public sealed class ComicPreparationWorkshopTests
         public readonly Guid BoardId = Guid.NewGuid();
         public readonly List<string> Commands = [];
         public ComicScriptDraft? Script;
+        public string? KickoffState;
+        public string? KickoffReason;
+        public bool KickoffApplied, HasBoards = true, FailGuidedSubmission;
+        public bool FailKickoffStart;
+        public int ProjectCreates;
+        public bool ConflictOnApply;
+        public List<ProjectCharacterResponse> ProjectCharacters = [];
+        public ComicStoryboardWorkspace? KickoffStoryboard;
+        public TaskCompletionSource? KickoffSubmissionGate;
         public Func<HttpRequestMessage, string, CancellationToken, Task<HttpResponseMessage>>? Editorial;
         public SharedData.ProjectDocument? PacingProject;
         public Func<ContinuityApi.ComicStoryboardWorkspace, ContinuityApi.ComicStoryboardWorkspace>? StoryboardResult;
@@ -674,7 +683,7 @@ public sealed class ComicPreparationWorkshopTests
         public volatile string? State;
         public bool LoseSubmissionResponse;
         public int StoryboardReads;
-        public Func<CancellationToken, Task>? BeforeSubmissionReturns, BeforeStatusReturns, BeforeImpactReturns;
+        public Func<CancellationToken, Task>? BeforeSubmissionReturns, BeforeStatusReturns, BeforeImpactReturns, BeforeBoardsReturns;
         private readonly DateTimeOffset deadline = DateTimeOffset.UtcNow.AddMinutes(5);
         private int stageRevision;
 
@@ -689,6 +698,14 @@ public sealed class ComicPreparationWorkshopTests
             Proposal = state == "Completed" ? MakeScript(stageRevision) : null
         };
 
+        private object? KickoffStage() => KickoffState is not { } state ? null : new
+        {
+            Id = StageId, ScriptRevision = 0, State = state, Reason = KickoffReason, Deadline = deadline,
+            AppliedAt = KickoffApplied ? DateTimeOffset.UnixEpoch : (DateTimeOffset?)null,
+            Template = BoardTemplate.Standard,
+            Proposal = state == "Completed" ? MakeScript(0) : null
+        };
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             var path = request.RequestUri!.AbsolutePath;
@@ -697,6 +714,12 @@ public sealed class ComicPreparationWorkshopTests
                     BoardTemplate.Storyline, [], GenerationStatus.Completed, 3, 3,
                     Enumerable.Range(1, 3).Select(number => new PanelGenerationResponse(number, $"Scene {number}", [],
                         PanelGenerationStatus.Completed, null, null, null)).ToArray(), null, null));
+            if (request.Method == HttpMethod.Post && path == "/api/projects")
+            {
+                ProjectCreates++;
+                return Json(new ProjectResponse(ProjectId, "Lantern", "Ligne claire.", ProjectType.Comic, "A lantern guide.",
+                    DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, []));
+            }
             var otherProject = $"/api/projects/{OtherProjectId:D}";
             var isOtherProject = path.StartsWith(otherProject, StringComparison.Ordinal);
             var project = isOtherProject ? otherProject : $"/api/projects/{ProjectId:D}";
@@ -710,10 +733,11 @@ public sealed class ComicPreparationWorkshopTests
                 case ("GET", ""):
                     return Json(new ProjectResponse(isOtherProject ? OtherProjectId : ProjectId,
                         "Lantern", null, ProjectType.Comic, "A lantern guide.",
-                        DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, []));
+                        DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, ProjectCharacters));
                 case ("GET", "/boards"):
-                    return Json(new[] { new GenerationSummaryResponse(BoardId, "Legacy board",
-                        DateTimeOffset.UnixEpoch, GenerationStatus.Completed, null) });
+                    if (BeforeBoardsReturns is not null) await BeforeBoardsReturns(token);
+                    return Json(HasBoards ? new[] { new GenerationSummaryResponse(BoardId, "Legacy board",
+                        DateTimeOffset.UnixEpoch, GenerationStatus.Completed, null) } : []);
                 case ("GET", _) when !isOtherProject && suffix == $"/boards/{BoardId:D}/lettering":
                     LetteringReads++;
                     return Json(Assert.IsType<BoardLetteringWorkspace>(Lettering));
@@ -749,8 +773,62 @@ public sealed class ComicPreparationWorkshopTests
                     });
                 case ("GET", "/comic-preparation"):
                     if (!isOtherProject && BeforeStatusReturns is not null) await BeforeStatusReturns(token);
-                    return Json(new { SchemaVersion = 1, Creator = !isOtherProject && State is { } state
+                    return Json(new { SchemaVersion = 1, Kickoff = isOtherProject ? null : KickoffStage(), Creator = !isOtherProject && State is { } state
                         ? Stage((Script?.Revision ?? 0) != stageRevision ? "Stale" : state) : null });
+                case ("POST", "/comic-preparation/kickoff"):
+                    var kickoff = await request.Content!.ReadFromJsonAsync<JsonElement>(token);
+                    Assert.Equal(1, kickoff.GetProperty("schemaVersion").GetInt32());
+                    Assert.Equal("A lantern guide.", kickoff.GetProperty("idea").GetString());
+                    if (FailKickoffStart) return new(HttpStatusCode.InternalServerError);
+                    KickoffState = "Queued";
+                    if (KickoffSubmissionGate is not null) await KickoffSubmissionGate.Task.WaitAsync(token);
+                    return Json(KickoffStage(), HttpStatusCode.Accepted);
+                case ("POST", _) when suffix == $"/comic-preparation/kickoff/{StageId:D}/apply":
+                    if (ConflictOnApply) return new(HttpStatusCode.Conflict);
+                    KickoffApplied = true;
+                    Script = MakeScript(1);
+                    foreach (var panel in Script.Scenes[0].Panels)
+                    {
+                        panel.Characters.Add(new() { CharacterId = "lea" });
+                        panel.VisibleAction = "Léa opens the lantern.";
+                    }
+                    ProjectCharacters = [new("lea", "Léa", [])];
+                    var sources = Script.Scenes.SelectMany(scene => scene.Panels.Select(panel =>
+                        new ComicStoryboardSourcePanel(scene.Id, panel.Id, scene.Order, panel.Order, "Close-up", [],
+                            panel.VisibleAction, ["lea"]))).ToArray();
+                    KickoffStoryboard = new(1, ComicReadingDirection.LeftToRight, BoardTemplate.Standard, sources,
+                        new Dictionary<BoardTemplate, BoardTemplateDefinition> { [BoardTemplate.Standard] = BoardTemplateDefinitions.Get(BoardTemplate.Standard) },
+                        sources.Select(panel => panel.PanelId).ToArray(),
+                        new(1, 1, 1, BoardTemplate.Standard, sources.Select((panel, index) =>
+                            new ComicStoryboardPlacement(panel.SceneId, panel.PanelId, index + 1)).ToArray(), []));
+                    return Json(new { ScriptRevision = 1, StoryboardRevision = 1, Characters = ProjectCharacters });
+                case ("POST", "/comic-storyboard/approval"):
+                    var approvalRequest = await request.Content!.ReadFromJsonAsync<JsonElement>(token);
+                    Assert.Equal(KickoffStoryboard!.ScriptRevision, approvalRequest.GetProperty("scriptRevision").GetInt32());
+                    Assert.Equal(KickoffStoryboard.Draft!.Revision, approvalRequest.GetProperty("storyboardRevision").GetInt32());
+                    KickoffStoryboard = KickoffStoryboard with
+                    {
+                        Draft = KickoffStoryboard.Draft with
+                        {
+                            Approval = new(Guid.NewGuid(), 1, 1, BoardTemplate.Standard,
+                                ComicReadingDirection.LeftToRight, 3, 2, [])
+                        }
+                    };
+                    return Json(KickoffStoryboard);
+                case ("POST", "/guided-boards"):
+                    var guided = (await request.Content!.ReadFromJsonAsync<GuidedBoardRequest>(token))!;
+                    Assert.Equal(KickoffStoryboard!.Draft!.Approval!.ApprovalId, guided.ApprovalId);
+                    Assert.Equal(1, guided.ScriptRevision);
+                    Assert.Equal(1, guided.StoryboardRevision);
+                    if (FailGuidedSubmission) return new(HttpStatusCode.InternalServerError);
+                    HasBoards = true;
+                    return Json(new GenerationResponse(BoardId, "Lantern", null, null, DateTimeOffset.UnixEpoch, false,
+                        BoardTemplate.Standard, [], GenerationStatus.Pending, 6, 0, [], null, null));
+                case ("PUT", "/characters/lea"):
+                    var name = await request.Content!.ReadFromJsonAsync<JsonElement>(token);
+                    var character = new ProjectCharacterResponse("lea", name.GetProperty("name").GetString()!, []);
+                    ProjectCharacters = [character];
+                    return Json(character);
                 case ("POST", "/comic-preparation/creator"):
                     var input = await request.Content!.ReadFromJsonAsync<ComicScriptProposalRequest>(token);
                     Assert.NotNull(input);
@@ -770,6 +848,7 @@ public sealed class ComicPreparationWorkshopTests
                     return Json(Script = draft with { Revision = draft.Revision + 1 });
                 case ("GET", "/comic-storyboard"):
                     StoryboardReads++;
+                    if (KickoffStoryboard is not null) return Json(KickoffStoryboard);
                     if (PacingProject is { } pacingProject)
                     {
                         var source = ComicStoryboardService.Read(pacingProject)!;
@@ -829,7 +908,7 @@ public sealed class ComicPreparationWorkshopTests
         private TaskCompletionSource updated = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public override Dispatcher Dispatcher { get; } = Dispatcher.CreateDefault();
 
-        public static async Task<WorkshopRenderer> OpenAsync(WorkshopApi api)
+        public static async Task<WorkshopRenderer> OpenAsync(WorkshopApi api, bool wizard = false)
         {
             var client = new HttpClient(api, disposeHandler: false) { BaseAddress = new("https://workshop.test") };
             var services = new ServiceCollection().AddLogging()
@@ -843,8 +922,9 @@ public sealed class ComicPreparationWorkshopTests
             };
             await renderer.Dispatcher.InvokeAsync(async () =>
             {
-                renderer.root = renderer.AssignRootComponentId(renderer.InstantiateComponent(typeof(Workshop)));
-                await renderer.OpenProjectAsync(api.ProjectId);
+                renderer.root = renderer.AssignRootComponentId(renderer.InstantiateComponent(wizard ? typeof(Create) : typeof(Workshop)));
+                if (wizard) await renderer.RenderRootComponentAsync(renderer.root);
+                else await renderer.OpenProjectAsync(api.ProjectId);
             });
             return renderer;
         }
@@ -853,11 +933,11 @@ public sealed class ComicPreparationWorkshopTests
             ParameterView.FromDictionary(new Dictionary<string, object?>
             { [nameof(Home.ProjectId)] = projectId, [nameof(Home.BoardId)] = boardId })));
 
-        public Task ClickAsync(string label, bool allowDisabled = false, bool byAccessibleName = false) => Dispatcher.InvokeAsync(() =>
+        public Task ClickAsync(string label, bool allowDisabled = false, bool byAccessibleName = false, bool startsWith = false) => Dispatcher.InvokeAsync(() =>
         {
             var attributes = Assert.Single(byAccessibleName
                 ? Controls("button").Where(fields => fields.Any(field => field.AttributeName == "aria-label" && Equals(field.AttributeValue, label)))
-                : Controls("button", label));
+                : Controls("button", label, startsWith));
             if (!allowDisabled) Assert.DoesNotContain(attributes, field => field.AttributeName == "disabled");
             return DispatchEventAsync(attributes.Single(field => field.AttributeName == "onclick").AttributeEventHandlerId,
                 null, new MouseEventArgs());
@@ -881,6 +961,8 @@ public sealed class ComicPreparationWorkshopTests
                 null, new ChangeEventArgs { Value = value });
         });
         public Task<string> TextAsync() => Dispatcher.InvokeAsync(Text);
+        public Task<string?> NavigateUriAsync() => Dispatcher.InvokeAsync(() => (string?)services.GetRequiredService<NavigationManager>().Uri);
+        public Task RefreshRootAsync() => Dispatcher.InvokeAsync(() => RenderRootComponentAsync(root));
         public Task<(string Text, string? Style)[]> ListItemsAsync(string name) => Dispatcher.InvokeAsync(() =>
         {
             var frames = Frames(root).ToArray();
@@ -910,7 +992,7 @@ public sealed class ComicPreparationWorkshopTests
             .Where(attributes => attributes.Any(field => field.AttributeName == "value" && field.AttributeValue?.ToString() == value) &&
                 attributes.Any(item => item.AttributeName == eventName));
 
-        private IEnumerable<RenderTreeFrame[]> Controls(string tag, string? label = null)
+        private IEnumerable<RenderTreeFrame[]> Controls(string tag, string? label = null, bool startsWith = false)
         {
             var frames = Frames(root).ToArray();
             for (var index = 0; index < frames.Length; index++)
@@ -918,7 +1000,8 @@ public sealed class ComicPreparationWorkshopTests
                 var frame = frames[index];
                 if (frame.FrameType != RenderTreeFrameType.Element || frame.ElementName != tag) continue;
                 var children = frames.Skip(index + 1).Take(frame.ElementSubtreeLength - 1).ToArray();
-                if (label is null || string.Concat(children.Select(FrameText)).Trim() == label)
+                var text = string.Concat(children.Select(FrameText)).Trim();
+                if (label is null || (startsWith ? text.StartsWith(label, StringComparison.Ordinal) : text == label))
                     yield return children.TakeWhile(item => item.FrameType == RenderTreeFrameType.Attribute).ToArray();
             }
         }
@@ -971,6 +1054,7 @@ public sealed class ComicPreparationWorkshopTests
     {
         public TestNavigation() => Initialize("https://workshop.test/", "https://workshop.test/");
         protected override void SetNavigationLockState(bool value) { }
+        protected override void NavigateToCore(string uri, NavigationOptions options) => Uri = ToAbsoluteUri(uri).ToString();
     }
 
     private sealed class NoTokenProvider : IAccessTokenProvider

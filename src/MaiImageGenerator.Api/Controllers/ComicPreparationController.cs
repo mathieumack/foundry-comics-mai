@@ -28,6 +28,33 @@ public sealed class ComicPreparationController(IHttpContextAccessor httpContext,
         Guid projectId, ComicScriptProposalRequest request, CancellationToken token) =>
         ExecuteAsync(owner => preparation.StartCreatorAsync(owner, projectId, request, token));
 
+    [HttpPost("kickoff")]
+    [RequestSizeLimit(48 * 1024)]
+    public Task<ActionResult<ComicPreparationStageStatus>> Kickoff(
+        Guid projectId, ComicKickoffRequest request, CancellationToken token) =>
+        ExecuteAsync(owner => preparation.StartKickoffAsync(owner, projectId, request, token));
+
+    [HttpPost("kickoff/{stageId:guid}/apply")]
+    public async Task<ActionResult<ComicKickoffApplied>> ApplyKickoff(Guid projectId, Guid stageId, CancellationToken token)
+    {
+        var owner = httpContext.GetUserId();
+        if (string.IsNullOrWhiteSpace(owner))
+            return Unauthorized();
+        try
+        {
+            var result = await preparation.ApplyKickoffAsync(owner, projectId, stageId, token);
+            return result is null ? NotFound() : Ok(result);
+        }
+        catch (ComicPreparationConflictException error)
+        {
+            return Conflict(new ProblemDetails { Detail = error.Message });
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Conflict(new ProblemDetails { Detail = "Reload the project and its preparation state." });
+        }
+    }
+
     [HttpPost("review")]
     [RequestSizeLimit(8 * 1024)]
     public Task<ActionResult<ComicPreparationStageStatus>> Review(

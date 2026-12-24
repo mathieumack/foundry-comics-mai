@@ -12,7 +12,7 @@ This page describes the implemented educational application, not a production re
 | .NET API | Authenticated HTTP boundary, ownership checks, validation, persistence, reference/artifact streaming, queue submission, comic scaffolding, and foreground chapter prose/images. |
 | Board generation job | Consumes the board queue, optionally rewrites prompts, generates panels, composes boards, persists status, and emits progress notifications. |
 | Book plan generation job | Consumes the book-plan queue, generates and validates structured plans, and persists editable chapters and status. |
-| Comic preparation job | Consumes a dedicated queue and checkpoints text-only creator proposals and explicitly requested advisory reviews. |
+| Comic preparation job | Consumes the existing preparation queue and checkpoints text-only Creator proposals, Kickoff cast/script proposals and explicitly requested advisory reviews. |
 | Shared library | Cross-process data/configuration types, Cosmos context, versioned messages, comic execution policy, and bounded panel context. |
 
 The deployment packages five services: `web`, `api`, `generationjob`, `bookplanjob`, and `comicpreparationjob`. The last two use the same text-worker code with independent queues and scaling. Azure AI Search and Foundry project/capability-host resources are provisioned, but current generation services do not perform search-grounded retrieval or use hosted-agent orchestration.
@@ -29,7 +29,9 @@ The [editable Excalidraw source](images/solution-architecture.excalidraw) accomp
 
 ## Frontend workshop
 
-The authenticated root route and `/projects` show the creative workshop/library. Each comic or book can be permanently deleted there after explicit confirmation. `/new` is a three-step story wizard that creates a real owner-scoped project. Comic creation can open a manual script editor without calling a model. Optional prompt-only scaffolding is passed to the editor through a scoped, in-memory draft store; it is not a persisted board until generation is submitted. Book creation submits a durable plan job. A failed plan submission can be retried without creating another project.
+The authenticated root route and `/projects` show the creative workshop/library. Each comic or book can be permanently deleted there after explicit confirmation. `/new` is a three-step story wizard that creates a real owner-scoped project. Comic creation can open a manual script editor without calling a model, or **Tout préparer avec MAI** starts a durable [Kickoff stage](#background-comic-preparation) on the existing preparation queue. Wizard context remains art direction (style and optional visual notes), not a legacy scaffold context. The separate legacy prompt-only scaffold path still passes a scoped, in-memory draft to the editor; it is not a persisted board until generation is submitted. Book creation submits a durable plan job. A failed preparation/plan submission can be retried against the already-created project.
+
+For Kickoff projects with no boards, `ComicReadinessCard` sits above the workshop tabs, resumes persisted progress and requests atomic application when completed and local editors/names are clean. It exposes script/storyboard links, saved cast-name edits, existing PNG/JPEG uploads and per-panel character usage. The final **Illustrer la planche** action explicitly approves the displayed script/storyboard revisions before calling the existing guided submission API; named missing-photo confirmation is inline and nonblocking. Dirty edits, running operations and stale revisions disable submission with visible reasons. Once a board exists the card is hidden, and the accepted board opens the unchanged Result tab. See the [functional guide](functional-guide.md#prepare-everything-with-mai).
 
 The comic workspace retains its project and board routes. Story holds the project script and character management; Storyboard separates the editorial draft from the existing illustration editor, which displays one selected panel beside a template-aware preview. Result puts a status strip and any author-facing alerts before the composed board or live generation stage, then places lettering, visual-bible impact, and operator details in collapsed sections under **Aller plus loin**. Those result-only surfaces are hidden on other tabs. Generated versions, per-panel SignalR progress, bounded status refresh retries, partial failures, effective prompt inspection, and PNG downloads remain available. `/boards/new` preserves free-form generation; legacy `/?generationId=...` links redirect there.
 
@@ -87,20 +89,62 @@ The shell uses CSS theme tokens and Radzen components. Light/dark mode defaults 
 
 The authenticated base path is `/api/projects/{projectId}/comic-preparation`. Only the owning user can submit, read, or redispatch. Foreign, missing, non-comic and deleting projects are not exposed.
 
-The project workshop opens **Story**, where **Prepare my comic** calls the creator stage below. On opening or returning to Story, the editor reads the persisted stage; it polls while the stage is active and also supports manual refresh. No notification is required, and neither opening nor refreshing submits a command. An unconfirmed response is reconciled with status reads, not another creator POST. The author can explicitly retry dispatch of the same eligible stage. Stale or terminal work never restarts automatically. Before loading a proposal into the local draft, the editor rereads the stage and checks that the script did not change during the read; it asks for confirmation before replacing unsaved edits. Persisting still requires the existing revision-checked save. The existing foreground proposal and optional advisory review paths remain separate; this action never requests review, approves a storyboard, or submits artwork.
+The existing **Story → Prepare my comic** action calls the manual Creator stage below. On opening or returning to Story, that editor reads the persisted stage; it polls while active and supports manual refresh. No notification is required, and these Creator status reads submit no command. An unconfirmed response is reconciled with status reads, not another creator POST. The author can explicitly retry dispatch of the same eligible stage. Stale or terminal work never restarts automatically. Before loading a proposal into the local draft, the editor rereads the stage and checks that the script did not change during the read; it asks for confirmation before replacing unsaved edits. This manual path still requires the existing revision-checked save. Foreground proposals and optional advisory review remain separate.
+
+The wizard's **Tout préparer avec MAI** uses an independent `Kickoff` checkpoint slot on that same workflow/queue, not the manual Creator slot. It prepares one cast/script proposal from text-only idea/brief, saved context and the full existing character ID/name set. It sends no photos/reference bytes or project/owner identifiers to the text model. The [creator contract](comic-script-creator.md#wizard-kickoff-preparation) defines request bounds, safe normalized names, at most six new cast keys and orphan-reference checks. The worker resolves final stable IDs and checkpoints a revision-0 proposal and cast; only the separate apply endpoint writes the editable project content. No automatic review, alternatives, visual bible or continuity records are created.
 
 | Method and suffix | Contract |
 | --- | --- |
-| `GET` | Returns `{ schemaVersion: 1, creator, review }` with nullable independent stages. It does not write or enqueue. Use this same read to resume after closing the page or losing a response; polling is sufficient without notifications. |
+| `GET` | Returns `{ schemaVersion: 1, creator, review, kickoff }` with nullable independent stages. The read itself does not write or enqueue. Use it to resume after closing the page or losing a response; polling is sufficient without notifications. A completed Kickoff can then trigger the workshop's separate apply POST. |
 | `POST /creator` | Accepts `{ schemaVersion: 1, revision, brief, characterIds }`. Use revision `0` only when there is no saved script; otherwise send the exact saved revision. One proposal, no alternatives. The brief, project context, and up to 32 selected character IDs/names are bounded and checkpointed. |
+| `POST /kickoff` | Accepts `{ schemaVersion: 1, idea, template, audience?, genreTone? }` only without a saved script or storyboard. Starts at revision 0; reuses an existing nonterminal/completed stage without redispatch. Explicit retry of an unapplied failed/expired/unknown/stale stage can allocate a new stage and call allowance while the project remains pristine. |
+| `POST /kickoff/{stageId}/apply` | Applies a completed, current cast/proposal atomically, or replays the persisted applied result. Returns `{ scriptRevision: 1, storyboardRevision: 1, characters }`; stale inputs/concurrent writes return `409` without partial application. An inaccessible or missing stage returns `404`. |
 | `POST /review` | Accepts `{ schemaVersion: 1, scriptRevision, intentionalExceptions? }` for a positive saved revision. Notes are limited to 800 characters. It runs only on explicit request, regardless of creator status, and never reviews an unsaved proposal. |
 | `POST /{stageId}/dispatch` | Explicitly redispatches that same stage once `retryDispatchAt` is reached. A `409` means it is stale, too early, or no longer retryable; a stage ID the caller cannot access returns `404`. |
 
-Commands return the stage (`202` in progress, `200` for an existing terminal result, `503` with the stage if the send was unconfirmed). Identical submissions for the same revision return the existing stage without resending; different inputs conflict with `409`. Status includes `id`, `scriptRevision`, `state`, `reason`, `deadline`, `dispatchAttempts`, nullable `retryDispatchAt`, `reservedCalls`, and call outcomes with nullable token counts. `proposal` or `review` is populated only for a committed, current result. The latest creator and latest review are stored separately on the project; accepting a newer revision replaces only the corresponding slot. Edits make obsolete results `Stale` and suppress their outputs. Project deletion removes both slots. Applying a proposal still requires an explicit revision-checked script save; preparing or reviewing never edits a saved script, changes an approval, submits a board, or calls an image model. Advisory results and failures do not gate approval or depend on the review evaluation.
+Start/dispatch commands return the stage (`202` in progress, `200` for an existing terminal result, `503` with the stage if the send was unconfirmed). For manual Creator/Review stages, identical same-revision submissions reuse the stage; different inputs conflict with `409`. Kickoff instead reuses its existing pending/completed stage; changing the submitted brief does not restart it. Status includes `id`, `scriptRevision`, `state`, `reason`, `deadline`, `dispatchAttempts`, nullable `retryDispatchAt`, `reservedCalls`, call outcomes with nullable token counts, and optional additive Kickoff fields `appliedAt`, `cast` and `template`. `proposal`, `review` and `cast` are exposed only for current checkpointed results. The latest Creator, Review and Kickoff slots are independent in `comicPreparationJson`; replacing one preserves the others. Edits make unapplied obsolete results `Stale` and suppress their outputs. Project deletion removes all slots. Manual proposal application still requires an explicit revision-checked script save; Kickoff has the atomic exception below. Neither preparation nor apply approves a storyboard, submits a board or calls an image model. Advisory results and failures do not gate approval or depend on review evaluation.
 
-The API conditionally checkpoints a dispatch attempt before sending a versioned identity-only message to `comic-preparation-jobs`. `Dispatching`, `DispatchUnconfirmed`, and `Queued` can be redispatched explicitly within five minutes and at most three sends. The worker's first conditional call reservation also acquires a lease bounded by that original deadline; an optional creator format repair reserves a second call. The review permits one call. SDK retries are disabled on this worker. Redelivery before a reservation can pick up the stage; duplicate delivery during a lease or after an output cannot call again. The project ETag, stage ID, lease and input revision fence every reservation and output commit.
+The API conditionally checkpoints a dispatch attempt before sending a versioned identity-only message to `comic-preparation-jobs`. `Dispatching`, `DispatchUnconfirmed`, and `Queued` can be redispatched explicitly within five minutes and at most three sends. The worker's first conditional call reservation also acquires a lease bounded by that original deadline. Creator and Kickoff each allow one creator call plus at most one format repair (two reserved invocations per stage); Review allows one call. SDK retries are disabled on this worker. Redelivery before a reservation can pick up the stage; duplicate delivery during a lease or after an output cannot call again. The project ETag, stage ID, lease and input revision fence every reservation and output commit. These text-preparation limits are independent of the board `Budget` and `CreativeExecution` ledger, not prices or additional image allowance.
 
-At the deadline, unstarted work is `Expired`; an abandoned reservation without confirmed output is `Unknown`. Known failures are `Failed`; provider usage is included only when observed and checkpointed. A lost response or output checkpoint may mean the provider ran even though no usable result exists. Redispatch never replays a reserved call, and these limits are not an exactly-once billing guarantee.
+At the deadline, unstarted work is `Expired`; an abandoned reservation without confirmed output is `Unknown`. Known failures are `Failed`; provider usage is included only when observed and checkpointed. A reservation can be consumed before a provider call starts; a lost response or output checkpoint may instead mean the provider ran or billed even though no usable result exists. Redispatch never replays a reserved call. A new explicit terminal Kickoff retry grants a new stage budget and can incur further text charges; these limits are not an exactly-once billing guarantee. Failures/refusals leave cast, saved script and storyboard unchanged.
+
+### Atomic Kickoff application
+
+The API accepts apply only for the owning comic project's completed revision-0 proposal with resolved cast. Before first application it rechecks that **both** `comicScriptJson` and `comicStoryboardJson` are absent, context is identical to the checkpoint and the **full** existing character ID/name set still matches, including unused characters. Script character-reference validation and storyboard placement validation run before persistence. It appends new cast, saves script revision 1, initializes storyboard revision 1 and stores `AppliedAt`/`AppliedResult` in **one ETag-conditional project write**. A conflict never rebases the prepared content onto concurrent edits. No visual bible or continuity field is created.
+
+`ComicStoryboardInitializer` uses the requested wizard template and the saved script's reading order, copies panel framing (bounded to the storyboard field limit) and adds a fixed provisional text-safe rectangle only when a panel has dialogue. This deterministic layout is not rendered lettering or editorial-quality approval. The storyboard is saved **without approval**. The persistent applied marker prevents the new script/cast from making their own stage stale; repeating apply returns the original applied result, not a second write or a reset of later edits.
+
+```mermaid
+sequenceDiagram
+    actor Author
+    participant Web as Wizard / workshop
+    participant API
+    participant Queue as Existing preparation queue
+    participant Worker as Text preparation worker
+    participant Store as Owner-scoped project store
+    Author->>Web: Tout préparer avec MAI
+    Web->>API: POST kickoff
+    API->>Store: Checkpoint Kickoff stage
+    API->>Queue: Existing schema-1 message with stage ID
+    Queue->>Worker: Deliver message
+    Worker->>Store: Look up persisted stage and reserve text calls
+    Note over Worker,Store: One creator call, at most one format repair; no photos or images
+    Worker->>Store: Checkpoint cast / proposal
+    Web->>API: GET preparation status
+    opt Completed and no unsaved local edits / conflicting operation
+        Web->>API: POST kickoff/{stageId}/apply
+        API->>Store: One conditional write: cast + script 1 + unapproved storyboard 1 + marker
+        API-->>Web: Applied revisions and characters
+    end
+    Author->>Web: Read / edit / save; optionally upload photos
+    Author->>Web: Illustrer la planche; confirm named missing photos if needed
+    Web->>API: Approve displayed revisions, then submit guided board
+    Note over Web,API: Only this explicit final action queues illustration
+```
+
+### Coordinated Kickoff rollout
+
+Deploy **workers that understand Kickoff first, then API, then Web**, as a coordinated release. Stop/drain old preparation-worker executions before allowing the new API to enqueue Kickoff stages: old workers must not consume them. Older schema-1 readers can ignore the additive `kickoff` field, but that is not worker-consumption compatibility (nor permission to let an older checkpoint writer replace new state). The existing queue message version stays **1**: messages carry the stage ID, and the worker discovers the kind/input from the persisted checkpoint. There is no new queue, model, dependency or data migration. `azure.yaml` and the Bicep graph still package the same five services; they do not themselves guarantee this release order. This is a deployment requirement, not a claim that rollout or live verification has occurred.
 
 ## Azure topology
 
@@ -116,7 +160,7 @@ flowchart TB
             Dapr[API Dapr sidecar]
             BoardJob[Board generation job]
             PlanJob[Book plan generation job]
-            PrepJob[Comic preparation job]
+            PrepJob[Comic preparation - Creator, Review, Kickoff]
         end
         PE[Private endpoints and private DNS]
     end
@@ -543,7 +587,7 @@ Paths are relative to the API origin; IDs are server-issued. User-facing stored-
 | `/api/projects/{projectId}` | `GET` reads; `PUT` updates metadata; `DELETE` permanently removes owner-scoped data and artifacts. |
 | `/api/projects/{projectId}/comic-script` | `GET` reads (`204` when absent); revision-checked `PUT` saves the script without queueing work. |
 | `/api/projects/{projectId}/comic-script/proposals` | `POST` returns foreground structured proposals without saving a script or generating images. |
-| `/api/projects/{projectId}/comic-preparation` | [Background preparation contract](#background-comic-preparation): `GET` reads status; explicit subroutes queue or redispatch stages. |
+| `/api/projects/{projectId}/comic-preparation` | [Background preparation contract](#background-comic-preparation): `GET` reads Creator/Review/Kickoff status; POST subroutes start/redispatch stages or atomically apply Kickoff without approval/images. |
 | `/api/projects/{projectId}/comic-script/review` | `GET` reads current advice (`204` when absent); explicit `POST` creates/reuses saved-revision advice. |
 | `/api/projects/{projectId}/comic-script/review/{reviewId}/findings/{findingId}/decision` | `PUT` records an explicit accept/reject decision, not a script edit. |
 | `/api/projects/{projectId}/comic-script/editorial` | `POST /proposals`, `/preview`, `/apply`, `/undo` and `GET /continuity` provide scoped proposals, a deterministic comparison, conditional edits, one-step undo and scene warnings. |

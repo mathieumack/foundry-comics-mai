@@ -29,7 +29,7 @@ public sealed class ComicPreparationWorker(
         var remaining = stage.Deadline - clock.GetUtcNow();
         if (!ComicPreparationCheckpoint.IsCurrent(project, stage) || remaining <= TimeSpan.Zero)
         {
-            await FinishAsync(request, lease: null, [], null, null, null, token);
+            await FinishAsync(request, lease: null, [], null, null, null, null, token);
             return;
         }
         if (!CanStart(stage))
@@ -39,10 +39,17 @@ public sealed class ComicPreparationWorker(
         using var processing = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, token);
         ComicScriptDraft? proposal = null;
         ComicScriptReview? review = null;
+        IReadOnlyList<ComicKickoffCastMember>? cast = null;
         string? failure = null;
         try
         {
-            if (stage.CreatorInput is { } input)
+            if (stage.Kind == ComicPreparationKind.Kickoff && stage.KickoffInput is { } kickoff)
+            {
+                var result = await creator.CreateKickoffAsync(project, kickoff, stage.Id, processing.Token, ReserveAsync);
+                proposal = result.Script;
+                cast = result.Cast;
+            }
+            else if (stage.Kind == ComicPreparationKind.Creator && stage.CreatorInput is { } input)
                 proposal = (await creator.CreateAsync(project, input.Request, processing.Token, ReserveAsync)).Single();
             else if (stage.Kind == ComicPreparationKind.Review && ComicScriptStorage.Read(project) is { } script)
                 review = await reviewer.ReviewAsync(script, stage.IntentionalExceptions, processing.Token, ReserveAsync);
@@ -60,14 +67,20 @@ public sealed class ComicPreparationWorker(
         }
         catch (FoundryGenerationException error)
         {
-            failure = error.InnerException is OperationCanceledException ? "provider-timeout" : "provider-failed";
+            failure = error.FailureKind switch
+            {
+                FoundryGenerationFailureKind.ContentSafetyRejected => "content-safety-rejected",
+                FoundryGenerationFailureKind.InvalidOutput => "invalid-output",
+                _ => error.InnerException is OperationCanceledException ? "provider-timeout" : "provider-failed"
+            };
             logger.LogWarning("Comic preparation {StageId} stopped: {Reason} ({UpstreamStatusCode}).",
                 request.StageId, failure, error.UpstreamStatusCode);
         }
 
         using var completionTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15), clock);
         await FinishAsync(request, traces.Count == 0 ? null : lease, traces,
-            failure is null ? proposal : null, failure is null ? review : null, failure, completionTimeout.Token);
+            failure is null ? proposal : null, failure is null ? review : null, failure is null ? cast : null,
+            failure, completionTimeout.Token);
         // A delivery interrupted before its first reservation remains safe to retry.
         if (traces.Count == 0)
             token.ThrowIfCancellationRequested();
@@ -110,7 +123,8 @@ public sealed class ComicPreparationWorker(
 
     private async Task FinishAsync(
         ComicPreparationMessage request, Guid? lease, IReadOnlyList<AiGenerationTrace> traces,
-        ComicScriptDraft? proposal, ComicScriptReview? review, string? failure, CancellationToken token)
+        ComicScriptDraft? proposal, ComicScriptReview? review, IReadOnlyList<ComicKickoffCastMember>? cast,
+        string? failure, CancellationToken token)
     {
         for (var attempt = 0; attempt < 4; attempt++)
         {
@@ -143,7 +157,8 @@ public sealed class ComicPreparationWorker(
                 {
                     State = state, Reason = reason, LeaseId = null, Calls = [.. traces],
                     Proposal = state == ComicPreparationState.Completed ? proposal : null,
-                    Review = state == ComicPreparationState.Completed ? review : null
+                    Review = state == ComicPreparationState.Completed ? review : null,
+                    Cast = state == ComicPreparationState.Completed ? cast : null
                 };
             }
             if (await store.TrySaveAsync(project, checkpoint.With(final), token))
