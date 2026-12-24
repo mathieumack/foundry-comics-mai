@@ -38,13 +38,43 @@ public sealed class PanelVersionEditorTests
             ]
         };
         await using var harness = await Harness.OpenAsync(response);
-        var html = await harness.HtmlAsync();
-        Assert.Contains("Creative harness execution", html);
-        Assert.Contains("Awaiting your selection", html);
-        Assert.Contains("Needs intervention", html);
-        Assert.Contains("8 / 8 reserved model calls", html);
-        Assert.Contains("not billed requests or a cost estimate", html);
-        Assert.Contains("will not spend more model calls", html);
+        await harness.RunAsync(harness.Home.ShowResult);
+        var html = WebUtility.HtmlDecode(await harness.HtmlAsync());
+        Assert.Contains("Exécution du harnais créatif", html);
+        Assert.Contains("En attente de votre choix", html);
+        Assert.Contains("Intervention requise", html);
+        Assert.Contains("8 / 8 appels au modèle réservés", html);
+        Assert.Contains("et non une estimation du coût ni des appels facturés", html);
+        Assert.Contains("ne réservera plus d'appels au modèle", html);
+    }
+
+    [Fact]
+    public async Task ResultTab_PutsTheBoardBeforeDetailsAndHidesResultContentOnOtherTabs()
+    {
+        var response = Board() with
+        {
+            Executions =
+            [
+                new("execution", 1, "board", "board-context", CreativeExecutionState.Completed,
+                    4, 4, 1, 1, Created, Created, null)
+            ]
+        };
+        await using var harness = await Harness.OpenAsync(response);
+        await harness.RunAsync(harness.Home.ShowResult);
+
+        var result = WebUtility.HtmlDecode(await harness.HtmlAsync());
+        var stripIndex = result.IndexOf("result-status-strip", StringComparison.Ordinal);
+        var boardIndex = result.IndexOf("board-image-composite", StringComparison.Ordinal);
+        var detailsIndex = result.IndexOf("Détails de génération", StringComparison.Ordinal);
+        Assert.True(stripIndex >= 0 && stripIndex < boardIndex);
+        Assert.True(boardIndex < detailsIndex);
+        Assert.Contains("Planche complète", result);
+        Assert.Contains("Aller plus loin", result);
+
+        await harness.RunAsync(harness.Home.ShowScenes);
+        var scenes = await harness.HtmlAsync();
+        Assert.DoesNotContain("result-status-strip", scenes);
+        Assert.Contains("class=\"result-more\" hidden", scenes);
     }
 
     [Fact]
@@ -744,6 +774,16 @@ public sealed class PanelVersionEditorTests
         public bool IsGenerating => (bool)Field("isGenerating").GetValue(this)!;
         public bool Dirty => Property("HasUnsavedChanges");
         public bool PendingArtifacts => Property("HasPendingArtifacts");
+        public void ShowResult()
+        {
+            Field("activeTab").SetValue(this, Enum.Parse(Field("activeTab").FieldType, "Preview"));
+            StateHasChanged();
+        }
+        public void ShowScenes()
+        {
+            Field("activeTab").SetValue(this, Enum.Parse(Field("activeTab").FieldType, "Scenes"));
+            StateHasChanged();
+        }
         private List<ComicPanelDraft> Drafts => (List<ComicPanelDraft>)Field("panels").GetValue(this)!;
         private bool Property(string name) => (bool)typeof(Home).GetProperty(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(this)!;
         private Task Call(string name, params object?[] args) => (Task)Method(name).Invoke(this, args)!;

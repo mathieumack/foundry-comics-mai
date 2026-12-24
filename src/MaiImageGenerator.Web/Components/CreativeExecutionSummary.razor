@@ -1,14 +1,14 @@
 @if (Executions is { Count: > 0 })
 {
     <details class="surface">
-        <summary>Creative harness execution</summary>
-        <p class="hint">Reserved calls are a conservative execution limit, not billed requests or a cost estimate. Completion is not editorial approval.</p>
+        <summary>Exécution du harnais créatif</summary>
+        <p class="hint">Les appels réservés constituent une limite d'exécution prudente, et non une estimation du coût ni des appels facturés. Une exécution terminée ne vaut pas validation éditoriale.</p>
         <ul>
             @foreach (var execution in Executions)
             {
                 <li @key="execution.Id">
-                    <strong>@execution.Operation · @StateLabel(execution.State)</strong>
-                    <span> · @execution.ReservedInvocations / @execution.MaxInvocations reserved model calls · @execution.StartedAttempts / @execution.MaxAttempts execution attempts</span>
+                    <strong>@OperationLabel(execution.Operation) · @StateLabel(execution.State)</strong>
+                    <span> · @execution.ReservedInvocations / @execution.MaxInvocations appels au modèle réservés · @execution.StartedAttempts / @execution.MaxAttempts tentatives d'exécution</span>
                     @if (execution.StopReason is not null)
                     {
                         <p role="status">@StopMessage(execution)</p>
@@ -24,19 +24,31 @@
 
     private static string StateLabel(CreativeExecutionState state) => state switch
     {
-        CreativeExecutionState.AwaitingReview => "Awaiting your selection",
-        CreativeExecutionState.NeedsIntervention => "Needs intervention",
-        CreativeExecutionState.Accepted => "Explicitly selected",
+        CreativeExecutionState.Ready => "Prête",
+        CreativeExecutionState.Running => "En cours",
+        CreativeExecutionState.Suspended => "Suspendue",
+        CreativeExecutionState.AwaitingReview => "En attente de votre choix",
+        CreativeExecutionState.Accepted => "Sélectionnée explicitement",
+        CreativeExecutionState.Completed => "Terminée",
+        CreativeExecutionState.NeedsIntervention => "Intervention requise",
         _ => state.ToString()
+    };
+
+    private static string OperationLabel(string operation) => operation switch
+    {
+        "board" => "Planche",
+        "panel" => "Nouvelle version de case",
+        "compose" => "Recomposition",
+        _ => operation
     };
 
     private static string StopMessage(CreativeExecutionResponse execution) => execution.StopReason switch
     {
         "invocation-limit" or "attempt-limit" =>
-            "The execution limit was reached. Inspect saved versions before explicitly creating another attempt; this execution will not spend more model calls.",
-        "deadline" => "The execution deadline was reached. Saved progress is retained for bounded recovery.",
-        "canceled" => "Execution was interrupted. Saved progress is retained for bounded recovery.",
-        "incomplete-output" => "Some panels have no usable image. Inspect their saved diagnosis and revise only the affected panels.",
-        _ => "Execution could not finish. Inspect the saved panel diagnosis; previously selected artwork is retained."
+            "La limite de génération est atteinte. Consultez les versions enregistrées avant de créer une nouvelle tentative ; cette exécution ne réservera plus d'appels au modèle.",
+        "deadline" => "Le délai de génération est dépassé. Votre progression enregistrée est conservée pour une reprise bornée.",
+        "canceled" => "La génération a été interrompue. Votre progression enregistrée est conservée pour une reprise bornée.",
+        "incomplete-output" => "Certaines cases n'ont pas d'image utilisable. Consultez leur diagnostic enregistré et ne révisez que les cases concernées.",
+        _ => "La génération n'a pas pu se terminer. Consultez le diagnostic enregistré des cases ; les illustrations déjà sélectionnées sont conservées."
     };
 }

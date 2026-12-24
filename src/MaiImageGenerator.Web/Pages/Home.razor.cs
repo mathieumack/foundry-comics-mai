@@ -35,6 +35,7 @@ public partial class Home : IAsyncDisposable
     private CancellationTokenSource? boardCancellation;
     private Guid? activeGenerationId, loadedProjectId, loadedGenerationId;
     private ElementReference imageViewerDialog;
+    private ElementReference letteringSummary;
     private ProjectResponse? project;
     private GenerationResponse? generationResult;
     private IReadOnlyList<AiGenerationTrace>? scaffoldTraces;
@@ -47,6 +48,7 @@ public partial class Home : IAsyncDisposable
     private StudioTab activeTab;
     private bool initialized, rewritePrompt = true, isGenerating, isSubmitting, isRefreshing, isScaffolding, isProjectLoading, isBoardLoading = true, isCharacterSaving;
     private bool refreshRequested, allowNavigation, viewerOpening;
+    private bool letteringDisclosureOpen;
     private bool isScriptDirty, isStoryboardDirty, isVisualBibleDirty, isContinuityDirty, isLetteringDirty;
     private (Guid ProjectId, int Revision) pacingScriptVersion;
     private bool EditingLocked => isGenerating || isSubmitting || isScaffolding || isCharacterSaving || isBoardLoading || isPanelCommandSubmitting;
@@ -72,12 +74,132 @@ public partial class Home : IAsyncDisposable
             ? result.Panels.Count(panel => panel.Status == PanelGenerationStatus.Failed)
             : result.FailedPanelCount
         : 0;
+    private IReadOnlyList<PanelGenerationResponse> FailedResultPanels => generationResult?.Panels
+        .Where(panel => panel.Status == PanelGenerationStatus.Failed).OrderBy(panel => panel.Number).ToArray() ?? [];
+    private IReadOnlyList<CreativeExecutionResponse> AwaitingReviewExecutions => generationResult?.Executions?
+        .Where(execution => execution.State == CreativeExecutionState.AwaitingReview).ToArray() ?? [];
+    private string? ResultStopReason => generationResult?.Budget?.StopReason ??
+        generationResult?.Executions?.FirstOrDefault(execution =>
+            execution.State == CreativeExecutionState.NeedsIntervention && execution.StopReason is not null)?.StopReason ??
+        (generationResult?.Status switch
+        {
+            GenerationStatus.Canceled => "canceled",
+            GenerationStatus.Failed => "generation-failed",
+            _ => null
+        });
+    private bool ShowStopReasonAlert => ResultStopReason is { } reason &&
+        !(FailedResultPanels.Count > 0 && reason is "incomplete-output" or "generation-failed");
+    private bool HasResultAttention => FailedResultPanels.Count > 0 || AwaitingReviewExecutions.Count > 0 ||
+        letteringWarnings.Count > 0 || artworkReviewFlags.Count > 0 || ShowStopReasonAlert;
+    private bool HasGenerationDetailsContent => generationResult is { } result &&
+        (result.Executions is { Count: > 0 } || result.Budget is not null || result.Run?.VisualBible is not null);
+    private bool CanRefreshResult => generationResult is { } result &&
+        (isGenerating || ResultCompleteness is GenerationCompleteness.Partial or GenerationCompleteness.None ||
+         result.Status is GenerationStatus.Failed or GenerationStatus.Canceled || CurrentBoardImage is null);
+    private string ResultStripLabel => generationResult is not { } result
+        ? "Aucune image utilisable"
+        : isGenerating ? "Génération en cours"
+        : result.Status is GenerationStatus.Failed or GenerationStatus.Canceled ? "Génération arrêtée"
+        : ResultCompleteness switch
+        {
+            GenerationCompleteness.Complete => "Planche complète",
+            GenerationCompleteness.Partial => "Planche incomplète",
+            _ => "Aucune image utilisable"
+        };
+    private string ResultStatusClass => ResultStripLabel switch
+    {
+        "Planche complète" => "is-complete",
+        "Génération en cours" => "is-working",
+        "Planche incomplète" => "is-incomplete",
+        "Génération arrêtée" => "is-stopped",
+        _ => "is-empty"
+    };
+    private string? ResultStripDetail => generationResult is not { } result
+        ? null
+        : isGenerating && CurrentBoardImage is not null ? "Nouvelle version de case en cours"
+        : isGenerating ? progressMessage ?? $"{FormatIllustratedCount(generatedPanelCount)} · En attente d'un atelier de génération disponible…"
+        : result.Status is GenerationStatus.Failed or GenerationStatus.Canceled
+            ? FormatIllustratedCount(result.CompletedPanelCount)
+        : ResultCompleteness == GenerationCompleteness.Partial
+            ? $"{FormatIllustratedCount(result.CompletedPanelCount)} · {ResultFailedPanelCount} en échec"
+        : ResultCompleteness == GenerationCompleteness.Complete
+            ? FormatIllustratedCount(result.CompletedPanelCount)
+        : null;
+    private string StopReasonTitle => ResultStopReason switch
+    {
+        "invocation-limit" or "attempt-limit" => "La limite de génération est atteinte",
+        "deadline" => "Le délai de génération est dépassé",
+        "canceled" => "La génération a été interrompue",
+        _ => "La génération n'a pas pu se terminer"
+    };
+    private string StopReasonBody => ResultStopReason switch
+    {
+        "invocation-limit" or "attempt-limit" =>
+            "Vos versions enregistrées sont conservées. Consultez-les avant de créer une nouvelle tentative.",
+        "deadline" or "canceled" => "Votre progression enregistrée est conservée pour une reprise bornée.",
+        _ => "Consultez le diagnostic enregistré des cases ; les illustrations déjà sélectionnées sont conservées."
+    };
     private string ResultLabel => ResultCompleteness switch
     {
         GenerationCompleteness.Complete => "Résultat complet",
         GenerationCompleteness.Partial => "Résultat partiel",
         _ => isGenerating ? "Aucune image disponible pour le moment" : "Aucune image utilisable"
     };
+
+    private static string FormatIllustratedCount(int count) =>
+        $"{count} case{(count == 1 ? "" : "s")} illustrée{(count == 1 ? "" : "s")}";
+
+    private static string FailedPanelSummary(IReadOnlyList<PanelGenerationResponse> failedPanels)
+    {
+        var numbers = failedPanels.Select(panel => panel.Number).ToArray();
+        var list = numbers.Length switch
+        {
+            1 => numbers[0].ToString(),
+            2 => $"{numbers[0]} et {numbers[1]}",
+            _ => $"{string.Join(", ", numbers[..^1])} et {numbers[^1]}"
+        };
+        return numbers.Length == 1
+            ? $"La case {list} nécessite votre attention."
+            : $"Les cases {list} nécessitent votre attention.";
+    }
+
+    private int PanelIndexForNumber(int number) => panels.FindIndex(panel => panel.GenerationPanelNumber == number) is var index && index >= 0
+        ? index
+        : Math.Clamp(number - 1, 0, Math.Max(0, panels.Count - 1));
+
+    private int? AwaitingReviewPanelIndex(CreativeExecutionResponse execution)
+    {
+        if (generationResult is not { } result) return null;
+        var matchingNumber = execution.ContextVersion.Split('/').LastOrDefault();
+        if (int.TryParse(matchingNumber, out var number) &&
+            result.Panels.FirstOrDefault(panel => panel.Number == number && HasUnselectedCompletedVersion(panel)) is { } matching)
+            return PanelIndexForNumber(matching.Number);
+
+        var candidates = result.Panels.Where(HasUnselectedCompletedVersion).ToArray();
+        return candidates.Length == 1 ? PanelIndexForNumber(candidates[0].Number) : null;
+    }
+
+    private static bool HasUnselectedCompletedVersion(PanelGenerationResponse panel) =>
+        panel.Versions?.Any(version => version.Status == PanelGenerationStatus.Completed && version.ImageUri is not null &&
+            !string.Equals(version.Id, panel.SelectedVersionId, StringComparison.OrdinalIgnoreCase)) == true;
+
+    private Task OpenAwaitingVersionAsync(int? panelIndex)
+    {
+        if (panelIndex is int index && index >= 0 && index < panels.Count)
+            selectedPanel = index;
+        activeTab = StudioTab.Scenes;
+        return Task.CompletedTask;
+    }
+
+    private async Task OpenLetteringAsync()
+    {
+        activeTab = StudioTab.Preview;
+        letteringDisclosureOpen = true;
+        await InvokeAsync(StateHasChanged);
+        await letteringSummary.FocusAsync();
+    }
+
+    private void ToggleLetteringDisclosure() => letteringDisclosureOpen = !letteringDisclosureOpen;
 
     protected override async Task OnInitializedAsync()
     {
@@ -216,6 +338,7 @@ public partial class Home : IAsyncDisposable
         selectedTemplate = BoardTemplate.Standard;
         rewritePrompt = true;
         isGenerating = isSubmitting = isRefreshing = false;
+        letteringDisclosureOpen = false;
         isScriptDirty = isStoryboardDirty = isVisualBibleDirty = isContinuityDirty = isLetteringDirty = false;
         activeTab = StudioTab.Scenes;
         characters.Clear();
@@ -314,8 +437,8 @@ public partial class Home : IAsyncDisposable
         if (EditingLocked || isRefreshing || isScriptDirty) return;
         if (isLetteringDirty)
         {
-            activeTab = StudioTab.Preview;
             workspaceError = "Enregistrez le lettrage ou rechargez le calque avant de lancer une nouvelle planche.";
+            await OpenLetteringAsync();
             return;
         }
         isSubmitting = true;
