@@ -31,7 +31,7 @@ This separation is intentionally smaller than a new workflow framework. Agent Fr
 6. **Build bounded task context.** Use the accepted panel, its selected character identities/references, and any frozen visual guidance and authored continuity for that panel. Validate membership, uniqueness, text limits and supported snapshot shape; reject rather than silently truncate creative meaning. Do not accumulate a conversation across recovery or infer a dependency between images.
 7. **Checkpoint and evaluate structural outcomes.** Decode generated images before saving them as usable artifacts, preserve effective prompts and successful outputs, and distinguish processing completion from completeness and editorial decisions.
 8. **Separate production from acceptance.** A successful targeted image becomes `AwaitingReview`. Only the authenticated user's explicit version selection marks it `Accepted` and queues model-free composition. No agent can select itself.
-9. **Expose the controls.** Generation detail responses and the comic editor's **Creative harness execution** disclosure show states, reserved calls, execution attempts, and sanitized stop reasons.
+9. **Expose the controls.** Generation detail responses and the **Exécution du harnais créatif** disclosure under **Result → Aller plus loin → Détails de génération** show states, reserved calls, execution attempts, and sanitized stop reasons.
 10. **Prove control flow before measuring creativity.** Use deterministic failure/recovery tests first. Live quality comparison still requires approved generation and independent evidence; it is not inferred from passing unit tests.
 
 ## Execution contract and transitions
@@ -162,7 +162,7 @@ The fixed [evaluation pack and procedure](functional-guide.md#editorial-and-reli
 
 ## Operate and extend
 
-Use the existing comic UI to generate a board, revise only one panel, inspect the candidate, then select it. Expand **Creative harness execution** to inspect reserved calls and recovery attempts; reopen the same saved generation to recover the view. Owner-authenticated `GET /api/generations/{id}` also returns `Executions`. It contains no pricing or private blob locators.
+Use the existing comic UI to generate a board, revise only one panel, inspect the candidate, then select it. On the Result tab, expand **Aller plus loin → Détails de génération → Exécution du harnais créatif** to inspect reserved calls and recovery attempts; reopen the same saved generation to recover the view. Owner-authenticated `GET /api/generations/{id}` also returns `Executions`. It contains no pricing or private blob locators.
 
 For intervention, inspect the panel issue and saved versions first. Revise safety-rejected inputs appropriately; do not retry unchanged. Creating another model attempt does not reset either an exhausted execution or the accepted run budget; run-wide terminal limits remain binding. A successful candidate is not selected automatically. Explicit selection and model-free composition remain available after run-budget exhaustion. A composition failure can be retried by selecting the desired successful version again, without an illustration request and within that composition execution's own limits.
 

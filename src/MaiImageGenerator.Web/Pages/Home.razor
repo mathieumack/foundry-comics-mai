@@ -113,70 +113,6 @@
                                                DirtyChanged="dirty => isContinuityDirty = dirty" OpenScript="() => activeTab = StudioTab.Story" />
                     </div>
                 }
-                @if (generationResult is { } result)
-                {
-                    <CreativeExecutionSummary Executions="result.Executions" />
-                    @if (project is not null)
-                    {
-                        <VisualBibleImpactReport @key="(project.ProjectId, result.GenerationId)"
-                                                ProjectId="project.ProjectId" BoardId="result.GenerationId" />
-                    }
-                    <section class="surface" role="status" aria-label="Diagnostic du résultat">
-                        <strong>@ResultLabel</strong>
-                        <p>@StatusLabel(result.Status) · @result.CompletedPanelCount illustrées · @ResultFailedPanelCount en échec · @result.PanelCount au total</p>
-                        @if (AcceptedStoryboard is { } approved)
-                        {
-                            <p>@($"Planche guidée · storyboard v{approved.StoryboardRevision} · scénario v{approved.ScriptRevision}")</p>
-                        }
-                        @if (result.Run?.VisualBible is { } bible)
-                        {
-                            <details>
-                                <summary>@($"Bible visuelle v{bible.Revision} · repères retenus")</summary>
-                                @foreach (var panel in bible.Panels)
-                                {
-                                    <p><strong>Case @panel.Number</strong></p>
-                                    <ul>
-                                        @foreach (var entry in bible.Entries.Where(entry => panel.EntryIds.Contains(entry.Id)))
-                                        {
-                                            <li>@entry.Name · @($"v{entry.Version}") : @entry.Guidance @entry.Outfit @entry.Expression (@entry.ReferenceIds.Count réf.)</li>
-                                        }
-                                    </ul>
-                                }
-                            </details>
-                        }
-                        @if (result.Budget is { } budget)
-                        {
-                            <details>
-                                <summary>Étapes et limites de génération · @budget.ReservedModelCalls / @budget.MaxModelCalls appels réservés</summary>
-                                <p>Tentatives : @budget.ReservedAttempts / @budget.MaxAttempts · Limite de temps : @budget.Deadline.ToString("u")</p>
-                                @if (!budget.HistoricalConsumptionKnown)
-                                {
-                                    <p>Consommation historique inconnue avant l'activation des limites.</p>
-                                }
-                                @if (budget.StopReason is not null)
-                                {
-                                    <p>@result.Error (@budget.StopReason)</p>
-                                }
-                                <ul>
-                                    @foreach (var stage in budget.Stages)
-                                    {
-                                        <li>@stage.Id · @stage.Operation · @stage.Status · @stage.ReservedCalls appels · @stage.UpdatedAt.ToString("u")</li>
-                                    }
-                                </ul>
-                                <p>Coût indisponible : aucune source tarifaire versionnée configurée. Une réponse perdue peut avoir consommé un appel.</p>
-                            </details>
-                        }
-                        @foreach (var entry in panels.Select((panel, index) => (panel, index)).Where(entry => entry.panel.Error is not null))
-                        {
-                            var panelIndex = entry.index;
-                            <p><button class="btn quiet" @onclick="() => SelectPanel(panelIndex)">Case @(panelIndex + 1) · @PanelStatusLabel(entry.panel)</button> @entry.panel.Error</p>
-                        }
-                        @if (ResultCompleteness != GenerationCompleteness.Complete)
-                        {
-                            <p class="hint">Les images disponibles restent consultables et téléchargeables dans les scènes. Une planche assemblée peut contenir des emplacements sans image.</p>
-                        }
-                    </section>
-                }
                 @if (activeTab == StudioTab.Characters)
                 {
                     <section class="surface">
@@ -343,44 +279,223 @@
                 }
                 else if (activeTab == StudioTab.Preview)
                 {
-                    <section class="board-images" aria-label="Planche assemblée">
-                        @if (CurrentBoardImage is { } preview)
+                    @if (generationResult is { } result)
+                    {
+                        <section class="result-status-strip @ResultStatusClass" role="status" aria-live="polite" aria-atomic="true">
+                            <div class="result-status-copy">
+                                <strong>@ResultStripLabel</strong>
+                                @if (ResultStripDetail is { } detail)
+                                {
+                                    <span class="result-status-detail">@detail</span>
+                                }
+                            </div>
+                            <div class="row-actions result-status-actions">
+                                @if (CurrentBoardImage is not null)
+                                {
+                                    <button type="button" class="btn quiet" @onclick="OpenBoardImageViewer"><RadzenIcon Icon="zoom_in" />Agrandir</button>
+                                }
+                                @if (project is not null)
+                                {
+                                    <button type="button" class="btn quiet" @onclick="OpenLetteringAsync"><RadzenIcon Icon="edit" />Modifier le lettrage</button>
+                                }
+                                @if (CurrentBoardImage is { } stripPng)
+                                {
+                                    <a class="btn" href="@stripPng" download="mai-comic-board.png" aria-label="Télécharger le PNG de la planche"><RadzenIcon Icon="download" />Télécharger le PNG</a>
+                                }
+                                @if (CanRefreshResult)
+                                {
+                                    <button type="button" class="btn quiet" @onclick="RefreshGenerationAsync" disabled="@(isRefreshing || isPanelCommandSubmitting)"><RadzenIcon Icon="refresh" />Actualiser</button>
+                                }
+                            </div>
+                        </section>
+                        @if (HasResultAttention)
                         {
-                            <button type="button" class="board-image board-image-composite" @onclick="OpenBoardImageViewer" aria-label="Agrandir la planche générée">
-                                <img src="@preview" alt="Planche de bande dessinée générée" />
-                            </button>
-                            @if (letteringWarnings.Count != 0)
-                            {
-                                <div class="surface" role="status">
-                                    <strong>Lettrage à vérifier avant de télécharger</strong>
-                                    <ul>@foreach (var warning in letteringWarnings) { <li>@LetteringWarningLabel(warning)</li> }</ul>
-                                </div>
-                            }
+                            <section class="result-attention" aria-label="Points à vérifier">
+                                @if (FailedResultPanels.Count > 0)
+                                {
+                                    var firstFailedIndex = PanelIndexForNumber(FailedResultPanels[0].Number);
+                                    <article class="surface result-alert">
+                                        <h2>@(FailedResultPanels.Count == 1 ? "Une case n'a pas pu être illustrée" : $"{FailedResultPanels.Count} cases n'ont pas pu être illustrées")</h2>
+                                        <p>@FailedPanelSummary(FailedResultPanels) Les autres images sont conservées.</p>
+                                        <button type="button" class="btn quiet" @onclick="() => SelectPanel(firstFailedIndex)">Voir les cases</button>
+                                        <details class="result-alert-details">
+                                            <summary>Comprendre les échecs</summary>
+                                            <ul>
+                                                @foreach (var failedPanel in FailedResultPanels)
+                                                {
+                                                    <li><strong>Case @failedPanel.Number · @PanelStatusLabel(PanelForGenerationNumber(failedPanel.Number))</strong> @PanelErrorLabel(failedPanel)</li>
+                                                }
+                                            </ul>
+                                        </details>
+                                    </article>
+                                }
+                                @foreach (var execution in AwaitingReviewExecutions)
+                                {
+                                    <article class="surface result-alert">
+                                        <h2>Une version attend votre choix</h2>
+                                        <p>Consultez les versions enregistrées avant de sélectionner celle à conserver.</p>
+                                        <button type="button" class="btn quiet" @onclick="() => OpenAwaitingVersionAsync(AwaitingReviewPanelIndex(execution))">Voir les versions</button>
+                                    </article>
+                                }
+                                @if (letteringWarnings.Count > 0)
+                                {
+                                    <article class="surface result-alert">
+                                        <h2>Lettrage à vérifier avant de télécharger</h2>
+                                        <p>Certains blocs de texte demandent votre attention.</p>
+                                        <button type="button" class="btn quiet" @onclick="OpenLetteringAsync">Vérifier le lettrage</button>
+                                        <details class="result-alert-details">
+                                            <summary>Consulter les avertissements</summary>
+                                            <ul>@foreach (var warning in letteringWarnings) { <li>@LetteringWarningLabel(warning)</li> }</ul>
+                                        </details>
+                                    </article>
+                                }
+                                @if (artworkReviewFlags.Count > 0)
+                                {
+                                    var firstFlaggedPanel = artworkReviewFlags.Keys.Min();
+                                    <article class="surface result-alert">
+                                        <h2>Texte suspect signalé manuellement</h2>
+                                        <p>Texte suspect signalé manuellement dans l’illustration : case(s) @string.Join(", ", artworkReviewFlags.Keys.Order()). Vérifiez les images d’origine ; aucun texte n’a été détecté ni retiré automatiquement.</p>
+                                        <button type="button" class="btn quiet" @onclick="() => SelectPanel(PanelIndexForNumber(firstFlaggedPanel))">Voir les cases</button>
+                                    </article>
+                                }
+                                @if (ShowStopReasonAlert)
+                                {
+                                    <article class="surface result-alert">
+                                        <h2>@StopReasonTitle</h2>
+                                        <p>@StopReasonBody</p>
+                                    </article>
+                                }
+                            </section>
                         }
-                        else
+                        @if (isGenerating && CurrentBoardImage is null)
                         {
-                            <div class="surface" role="status">
+                            <section class="surface result-generation-stage" aria-label="Progression de la génération">
+                                <h2>Votre planche prend vie…</h2>
+                                <p class="hint">@progressMessage</p>
+                                <div class="result-progress-copy" role="status" aria-live="polite" aria-atomic="true">@generatedPanelCount / @result.PanelCount cases illustrées</div>
+                                <div class="result-progress-track" role="progressbar" aria-label="Cases illustrées" aria-valuemin="0" aria-valuenow="@generatedPanelCount" aria-valuemax="@Math.Max(1, result.PanelCount)">
+                                    <span style="width:@($"{Math.Clamp(generatedPanelCount * 100 / Math.Max(1, result.PanelCount), 0, 100)}%")"></span>
+                                </div>
+                                <div class="result-panel-grid">
+                                    @foreach (var panel in panels)
+                                    {
+                                        <div class="result-panel-slot @PanelStatusClass(panel.Status)">
+                                            @if (panel.ImageDataUrl is { } panelImage)
+                                            {
+                                                <img src="@panelImage" alt="@($"Case {panel.GenerationPanelNumber} générée")" />
+                                            }
+                                            <span>Case @panel.GenerationPanelNumber · @(panel.Status == PanelUiStatus.Generating ? "En cours" : panel.Status == PanelUiStatus.Ready ? "Illustrée" : "En attente")</span>
+                                        </div>
+                                    }
+                                </div>
+                                <p class="hint">Vous pouvez quitter cette page : la génération continue en arrière-plan.</p>
+                            </section>
+                        }
+                        else if (CurrentBoardImage is null)
+                        {
+                            <section class="surface result-empty-state" role="status">
                                 <h2>@(isGenerating ? "Votre planche prend vie…" : "La planche assemblée n'est pas encore disponible.")</h2>
                                 <p class="hint">@(isGenerating ? progressMessage : "Retrouvez vos scènes et les images déjà créées dans le storyboard.")</p>
                                 <button class="btn" @onclick="() => activeTab = StudioTab.Scenes">Voir les scènes</button>
                                 <button class="btn quiet" @onclick="RefreshGenerationAsync" disabled="@isRefreshing">Actualiser la planche</button>
-                            </div>
+                            </section>
                         }
-                        @if (artworkReviewFlags.Count > 0)
+                        else
                         {
-                            <p class="hint" role="status">Texte suspect signalé manuellement dans l’illustration : case(s) @string.Join(", ", artworkReviewFlags.Keys.Order()). Vérifiez les images d’origine ; aucun texte n’a été détecté ni retiré automatiquement.</p>
+                            <section class="board-images" aria-label="Planche assemblée">
+                                <button type="button" class="board-image board-image-composite" @onclick="OpenBoardImageViewer" aria-label="Agrandir la planche générée">
+                                    <img src="@CurrentBoardImage" alt="Planche de bande dessinée générée" />
+                                </button>
+                            </section>
+                            @if (AcceptedStoryboard is { } approved)
+                            {
+                                <p class="hint result-board-caption">Planche guidée · storyboard v@approved.StoryboardRevision · scénario v@approved.ScriptRevision</p>
+                            }
+                        }
+                    }
+                    else
+                    {
+                        <section class="surface result-empty-state" role="status">
+                            <h2>La planche assemblée n'est pas encore disponible.</h2>
+                            <p class="hint">Retrouvez vos scènes et les images déjà créées dans le storyboard.</p>
+                            <button class="btn" @onclick="() => activeTab = StudioTab.Scenes">Voir les scènes</button>
+                            <button class="btn quiet" @onclick="RefreshGenerationAsync" disabled="@isRefreshing">Actualiser la planche</button>
+                        </section>
+                    }
+                }
+                @if (generationResult is { } detailsResult && (project is not null || HasGenerationDetailsContent))
+                {
+                    <section class="result-more" hidden="@(activeTab != StudioTab.Preview)">
+                        <h2>Aller plus loin</h2>
+                        @if (project is { } letteringProject)
+                        {
+                            <details class="result-disclosure" open="@letteringDisclosureOpen">
+                                <summary @ref="letteringSummary" @onclick="ToggleLetteringDisclosure" @onclick:preventDefault="true">Lettrage de la planche @if (letteringWarnings.Count > 0) { <span class="result-disclosure-badge">À vérifier</span> }</summary>
+                                <div class="result-disclosure-content" inert="@(isSubmitting ? string.Empty : null)">
+                                    <BoardLetteringEditor @key="(letteringProject.ProjectId, detailsResult.GenerationId)"
+                                                          ProjectId="letteringProject.ProjectId" BoardId="detailsResult.GenerationId"
+                                                          IsArtworkBusy="@(isGenerating || isPanelCommandSubmitting || detailsResult.PendingCommandId is not null)"
+                                                          PanelImage="LetteringPanelImage" DirtyChanged="dirty => isLetteringDirty = dirty"
+                                                          RevisionObserved="ObserveLetteringRevisionAsync" />
+                                </div>
+                            </details>
+                            <details class="result-disclosure">
+                                <summary>Impact de la bible visuelle</summary>
+                                <div class="result-disclosure-content">
+                                    <VisualBibleImpactReport @key="(letteringProject.ProjectId, detailsResult.GenerationId)"
+                                                            ProjectId="letteringProject.ProjectId" BoardId="detailsResult.GenerationId" />
+                                </div>
+                            </details>
+                        }
+                        @if (HasGenerationDetailsContent)
+                        {
+                            <details class="result-disclosure">
+                                <summary>Détails de génération <span class="hint">Étapes, limites et provenance</span></summary>
+                                <div class="result-disclosure-content">
+                                    <CreativeExecutionSummary Executions="detailsResult.Executions" />
+                                    @if (detailsResult.Run?.VisualBible is { } bible)
+                                    {
+                                        <details>
+                                            <summary>@($"Bible visuelle v{bible.Revision} · repères retenus")</summary>
+                                            @foreach (var panel in bible.Panels)
+                                            {
+                                                <p><strong>Case @panel.Number</strong></p>
+                                                <ul>
+                                                    @foreach (var entry in bible.Entries.Where(entry => panel.EntryIds.Contains(entry.Id)))
+                                                    {
+                                                        <li>@entry.Name · @($"v{entry.Version}") : @entry.Guidance @entry.Outfit @entry.Expression (@entry.ReferenceIds.Count réf.)</li>
+                                                    }
+                                                </ul>
+                                            }
+                                        </details>
+                                    }
+                                    @if (detailsResult.Budget is { } budget)
+                                    {
+                                        <details>
+                                            <summary>Étapes et limites de génération · @budget.ReservedModelCalls / @budget.MaxModelCalls appels réservés</summary>
+                                            <p>Tentatives : @budget.ReservedAttempts / @budget.MaxAttempts · Limite de temps : @budget.Deadline.ToString("u")</p>
+                                            @if (!budget.HistoricalConsumptionKnown)
+                                            {
+                                                <p>Consommation historique inconnue avant l'activation des limites.</p>
+                                            }
+                                            @if (budget.StopReason is not null)
+                                            {
+                                                <p>@detailsResult.Error (@budget.StopReason)</p>
+                                            }
+                                            <ul>
+                                                @foreach (var stage in budget.Stages)
+                                                {
+                                                    <li>@stage.Id · @stage.Operation · @stage.Status · @stage.ReservedCalls appels · @stage.UpdatedAt.ToString("u")</li>
+                                                }
+                                            </ul>
+                                            <p>Les appels réservés constituent une limite d'exécution prudente, et non une estimation du coût ni des appels facturés. Une exécution terminée ne vaut pas validation éditoriale.</p>
+                                            <p>Coût indisponible : aucune source tarifaire versionnée configurée. Une réponse perdue peut avoir consommé un appel.</p>
+                                        </details>
+                                    }
+                                </div>
+                            </details>
                         }
                     </section>
-                }
-                @if (project is { } letteringProject && generationResult is { } letteringBoard)
-                {
-                    <div hidden="@(activeTab != StudioTab.Preview)" inert="@(isSubmitting ? string.Empty : null)">
-                        <BoardLetteringEditor @key="(letteringProject.ProjectId, letteringBoard.GenerationId)"
-                                              ProjectId="letteringProject.ProjectId" BoardId="letteringBoard.GenerationId"
-                                              IsArtworkBusy="@(isGenerating || isPanelCommandSubmitting || letteringBoard.PendingCommandId is not null)"
-                                              PanelImage="LetteringPanelImage" DirtyChanged="dirty => isLetteringDirty = dirty"
-                                              RevisionObserved="ObserveLetteringRevisionAsync" />
-                    </div>
                 }
             </div>
         </div>

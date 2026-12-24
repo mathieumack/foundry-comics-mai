@@ -18,6 +18,89 @@ namespace MaiImageGenerator.Tests;
 public sealed class SceneProgressRenderingTests
 {
     [Fact]
+    public async Task ResultTab_StreamsReadyPanelImagesAndAccessibleProgressBeforeComposition()
+    {
+        var id = Guid.NewGuid();
+        using var client = Client((request, _) => Task.FromResult(
+            request.RequestUri!.AbsolutePath.EndsWith("/panels/1", StringComparison.Ordinal)
+                ? ImageResponse(1)
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(Progress(id, 1)) }));
+        using var services = Services(client);
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        TestHome? component = null;
+        var root = await renderer.Dispatcher.InvokeAsync(() => renderer.RenderComponentAsync<TestHome>(
+            ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                [nameof(TestHome.Prepare)] = (Action<TestHome>)(home =>
+                {
+                    component = home;
+                    home.PrepareBoard(id);
+                })
+            })));
+
+        await renderer.Dispatcher.InvokeAsync(() => component!.RefreshAsync());
+        await renderer.Dispatcher.InvokeAsync(() => component!.ShowResult());
+        var html = await renderer.Dispatcher.InvokeAsync(root.ToHtmlString);
+
+        Assert.Contains("role=\"progressbar\"", html);
+        Assert.Contains("aria-valuenow=\"1\"", html);
+        Assert.Contains("aria-valuemax=\"6\"", html);
+        Assert.Contains("1 / 6 cases illustrées", html);
+        Assert.Contains("data:image/png;base64,AQ==", html);
+        Assert.Contains("Case 6 · En cours", html);
+        Assert.Contains("continue en arrière-plan", html);
+        Assert.DoesNotContain("board-image-composite", html);
+    }
+
+    [Fact]
+    public async Task ResultTab_LeavesComposedBoardVisibleDuringPanelVersionGeneration()
+    {
+        var id = Guid.NewGuid();
+        var result = Progress(id, 6) with
+        {
+            Status = GenerationStatus.Completed,
+            BoardUri = new($"api/generations/{id}/board", UriKind.Relative),
+            Completeness = GenerationCompleteness.Complete,
+            Panels = Progress(id, 6).Panels.Select(panel => panel.Number == 1
+                ? panel with
+                {
+                    Versions =
+                    [
+                        new(Guid.NewGuid().ToString("D"), panel.Prompt, null, PanelGenerationStatus.Processing,
+                            null, null, [], DateTimeOffset.UtcNow)
+                    ]
+                }
+                : panel).ToArray()
+        };
+        using var client = Client((request, _) => Task.FromResult(
+            request.RequestUri!.AbsolutePath.EndsWith("/board", StringComparison.Ordinal) ||
+            request.RequestUri.AbsolutePath.Contains("/panels/", StringComparison.Ordinal)
+                ? ImageResponse(1)
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(result) }));
+        using var services = Services(client);
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        TestHome? component = null;
+        var root = await renderer.Dispatcher.InvokeAsync(() => renderer.RenderComponentAsync<TestHome>(
+            ParameterView.FromDictionary(new Dictionary<string, object?>
+            {
+                [nameof(TestHome.Prepare)] = (Action<TestHome>)(home =>
+                {
+                    component = home;
+                    home.PrepareBoard(id);
+                })
+            })));
+
+        await renderer.Dispatcher.InvokeAsync(() => component!.RefreshAsync());
+        await renderer.Dispatcher.InvokeAsync(() => component!.ShowResult());
+        var html = await renderer.Dispatcher.InvokeAsync(root.ToHtmlString);
+
+        Assert.Contains("Nouvelle version de case en cours", html);
+        Assert.Contains("board-image-composite", html);
+        Assert.DoesNotContain("result-generation-stage", html);
+        Assert.True(component!.IsGenerating);
+    }
+
+    [Fact]
     public async Task PanelCompletion_RendersSceneWhileBoardIsStillProcessing()
     {
         var id = Guid.NewGuid();
@@ -126,11 +209,12 @@ public sealed class SceneProgressRenderingTests
                 })));
 
             await renderer.Dispatcher.InvokeAsync(() => component!.OpenAsync(id));
-            var preview = await renderer.Dispatcher.InvokeAsync(root.ToHtmlString);
-            Assert.Contains("partiel", preview);
-            Assert.Contains("4 illustr", preview);
+            await renderer.Dispatcher.InvokeAsync(() => component!.ShowResult());
+            var preview = WebUtility.HtmlDecode(await renderer.Dispatcher.InvokeAsync(root.ToHtmlString));
+            Assert.Contains("Planche incomplète", preview);
+            Assert.Contains("4 cases illustr", preview);
             Assert.Contains("2 en", preview);
-            Assert.Contains("6 au total", preview);
+            Assert.Contains("2 cases n'ont pas pu être illustrées", preview);
             Assert.Contains("contenu", preview);
             Assert.Contains("technique", preview);
             Assert.DoesNotContain("private-provider-response", preview);
@@ -145,7 +229,9 @@ public sealed class SceneProgressRenderingTests
             await renderer.Dispatcher.InvokeAsync(() => component.StartPanelAsync(id, 6));
             Assert.False(component.IsGenerating);
             Assert.Equal(0, component.SelectedPanel);
-            Assert.Contains("partiel", await renderer.Dispatcher.InvokeAsync(root.ToHtmlString));
+            await renderer.Dispatcher.InvokeAsync(() => component!.ShowResult());
+            Assert.Contains("Planche incomplète",
+                WebUtility.HtmlDecode(await renderer.Dispatcher.InvokeAsync(root.ToHtmlString)));
         }
     }
 
@@ -176,15 +262,16 @@ public sealed class SceneProgressRenderingTests
             })));
 
         await fetched.Task.WaitAsync(TimeSpan.FromSeconds(15));
-        var html = await renderer.Dispatcher.InvokeAsync(root.ToHtmlString);
-        Assert.Contains("partiel", html);
-        Assert.Contains("4 illustr", html);
+        await renderer.Dispatcher.InvokeAsync(() => component!.ShowResult());
+        var html = WebUtility.HtmlDecode(await renderer.Dispatcher.InvokeAsync(root.ToHtmlString));
+        Assert.Contains("Planche incomplète", html);
+        Assert.Contains("4 cases illustr", html);
         Assert.False(component!.IsGenerating);
     }
 
     [Theory]
-    [InlineData(GenerationStatus.Pending, null, "attente dans la file")]
-    [InlineData(GenerationStatus.Processing, PanelGenerationIssue.ProviderThrottled, "limite les requ")]
+    [InlineData(GenerationStatus.Pending, null, "Génération en cours")]
+    [InlineData(GenerationStatus.Processing, PanelGenerationIssue.ProviderThrottled, "Génération en cours")]
     [InlineData(GenerationStatus.Completed, PanelGenerationIssue.ContentSafetyRejected, "curit")]
     [InlineData(GenerationStatus.Failed, PanelGenerationIssue.TechnicalFailure, "technique")]
     public async Task Refresh_DistinguishesDurableQueueThrottleSafetyAndTechnicalStates(
@@ -215,11 +302,12 @@ public sealed class SceneProgressRenderingTests
                 [nameof(TestHome.Prepare)] = (Action<TestHome>)(home => { component = home; home.PrepareBoard(id); })
             })));
         await renderer.Dispatcher.InvokeAsync(() => component!.RefreshAsync());
-        var html = await renderer.Dispatcher.InvokeAsync(root.ToHtmlString);
+        await renderer.Dispatcher.InvokeAsync(() => component!.ShowResult());
+        var html = WebUtility.HtmlDecode(await renderer.Dispatcher.InvokeAsync(root.ToHtmlString));
         Assert.Contains(expected, html);
         Assert.DoesNotContain("private-provider-response", html);
         if (status is GenerationStatus.Completed or GenerationStatus.Failed)
-            Assert.Contains("Aucune image utilisable", html);
+            Assert.Contains(status == GenerationStatus.Failed ? "Génération arrêtée" : "Aucune image utilisable", html);
     }
 
     [Fact]
@@ -241,16 +329,16 @@ public sealed class SceneProgressRenderingTests
                 [nameof(TestHome.Prepare)] = (Action<TestHome>)(home => { component = home; home.PrepareBoard(id); })
             })));
         await renderer.Dispatcher.InvokeAsync(() => component!.RefreshAsync());
-        var html = await renderer.Dispatcher.InvokeAsync(root.ToHtmlString);
+        await renderer.Dispatcher.InvokeAsync(() => component!.SelectAsync(1));
+        var html = WebUtility.HtmlDecode(await renderer.Dispatcher.InvokeAsync(root.ToHtmlString));
         Assert.Contains("data:image/png;base64,Ag==", html);
-        Assert.Contains("4 illustr", html);
-        Assert.Contains("2 en", html);
+        Assert.Contains("Case 2 · Illustrée", html);
         Assert.True(component!.HasPendingDownloads);
     }
 
     [Theory]
-    [InlineData(4, "partiel")]
-    [InlineData(6, "complet")]
+    [InlineData(4, "incomplète")]
+    [InlineData(6, "complète")]
     public async Task LegacyResponseWithoutNewFields_DerivesCompletenessAndKeepsBoardDownload(
         int completed, string expected)
     {
@@ -282,7 +370,8 @@ public sealed class SceneProgressRenderingTests
             })));
 
         await renderer.Dispatcher.InvokeAsync(() => component!.RefreshAsync());
-        var html = await renderer.Dispatcher.InvokeAsync(root.ToHtmlString);
+        await renderer.Dispatcher.InvokeAsync(() => component!.ShowResult());
+        var html = WebUtility.HtmlDecode(await renderer.Dispatcher.InvokeAsync(root.ToHtmlString));
         Assert.Contains(expected, html);
         Assert.Contains("download=\"mai-comic-board.png\"", html);
         Assert.False(component!.IsGenerating);
@@ -445,7 +534,11 @@ public sealed class SceneProgressRenderingTests
                 .Add(new(result.GenerationId, result.Title, result.CreatedAt, result.Status, null));
         public async Task OpenAsync(Guid id) { GenerationId = id; await base.OnParametersSetAsync(); StateHasChanged(); }
         public void SelectAsync(int index) { Method("SelectPanel").Invoke(this, [index]); StateHasChanged(); }
-        public void ShowResult() => Field("activeTab").SetValue(this, Enum.Parse(Field("activeTab").FieldType, "Preview"));
+        public void ShowResult()
+        {
+            Field("activeTab").SetValue(this, Enum.Parse(Field("activeTab").FieldType, "Preview"));
+            StateHasChanged();
+        }
         public Task ObserveLetteringAsync(int revision)
         {
             var refresh = (Task)Method("ObserveLetteringRevisionAsync").Invoke(this, [revision])!;
