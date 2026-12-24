@@ -371,7 +371,10 @@
                         {
                             <section class="surface result-generation-stage" aria-label="Progression de la génération">
                                 <h2>Votre planche prend vie…</h2>
-                                <p class="hint">@progressMessage</p>
+                                @if (result.Status == GenerationStatus.Pending)
+                                {
+                                    <p class="hint">@progressMessage</p>
+                                }
                                 <div class="result-progress-copy" role="status" aria-live="polite" aria-atomic="true">@generatedPanelCount / @result.PanelCount cases illustrées</div>
                                 <div class="result-progress-track" role="progressbar" aria-label="Cases illustrées" aria-valuemin="0" aria-valuenow="@generatedPanelCount" aria-valuemax="@Math.Max(1, result.PanelCount)">
                                     <span style="width:@($"{Math.Clamp(generatedPanelCount * 100 / Math.Max(1, result.PanelCount), 0, 100)}%")"></span>

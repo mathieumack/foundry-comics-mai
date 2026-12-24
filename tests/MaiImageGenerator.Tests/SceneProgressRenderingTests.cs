@@ -17,14 +17,25 @@ namespace MaiImageGenerator.Tests;
 
 public sealed class SceneProgressRenderingTests
 {
-    [Fact]
-    public async Task ResultTab_StreamsReadyPanelImagesAndAccessibleProgressBeforeComposition()
+    [Theory]
+    [InlineData(GenerationStatus.Processing, 1)]
+    [InlineData(GenerationStatus.Pending, 0)]
+    public async Task ResultTab_RendersAccessibleProgressOnceInStageBeforeComposition(GenerationStatus status, int completed)
     {
         var id = Guid.NewGuid();
+        var result = Progress(id, completed) with { Status = status };
+        if (status == GenerationStatus.Pending)
+        {
+            result = result with
+            {
+                Panels = result.Panels.Select(panel => panel with { Status = PanelGenerationStatus.Pending }).ToArray()
+            };
+        }
+
         using var client = Client((request, _) => Task.FromResult(
             request.RequestUri!.AbsolutePath.EndsWith("/panels/1", StringComparison.Ordinal)
                 ? ImageResponse(1)
-                : new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(Progress(id, 1)) }));
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(result) }));
         using var services = Services(client);
         await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
         TestHome? component = null;
@@ -40,15 +51,32 @@ public sealed class SceneProgressRenderingTests
 
         await renderer.Dispatcher.InvokeAsync(() => component!.RefreshAsync());
         await renderer.Dispatcher.InvokeAsync(() => component!.ShowResult());
-        var html = await renderer.Dispatcher.InvokeAsync(root.ToHtmlString);
+        var html = WebUtility.HtmlDecode(await renderer.Dispatcher.InvokeAsync(root.ToHtmlString));
+        var stageStart = html.IndexOf("<section class=\"surface result-generation-stage\"", StringComparison.Ordinal);
+        Assert.True(stageStart >= 0);
+        var stage = html[stageStart..html.IndexOf("</section>", stageStart, StringComparison.Ordinal)];
+        var counter = $"{completed} / 6 cases illustrées";
+        const string waitingMessage = "En attente d'un atelier de génération disponible…";
 
-        Assert.Contains("role=\"progressbar\"", html);
-        Assert.Contains("aria-valuenow=\"1\"", html);
-        Assert.Contains("aria-valuemax=\"6\"", html);
-        Assert.Contains("1 / 6 cases illustrées", html);
-        Assert.Contains("data:image/png;base64,AQ==", html);
-        Assert.Contains("Case 6 · En cours", html);
-        Assert.Contains("continue en arrière-plan", html);
+        Assert.Contains($"<span class=\"result-status-detail\">{(status == GenerationStatus.Pending ? waitingMessage : counter)}</span>", html);
+        Assert.Single(stage.Split(counter, StringSplitOptions.None).Skip(1));
+        Assert.Contains($"class=\"result-progress-copy\" role=\"status\" aria-live=\"polite\" aria-atomic=\"true\">{counter}</div>", stage);
+        Assert.Contains("role=\"progressbar\"", stage);
+        Assert.Contains($"aria-valuenow=\"{completed}\"", stage);
+        Assert.Contains("aria-valuemax=\"6\"", stage);
+        if (status == GenerationStatus.Pending)
+        {
+            Assert.Contains(waitingMessage, stage);
+            Assert.Contains("Case 6 · En attente", stage);
+        }
+        else
+        {
+            Assert.DoesNotContain(waitingMessage, stage);
+            Assert.Contains("data:image/png;base64,AQ==", stage);
+            Assert.Contains("Case 6 · En cours", stage);
+        }
+
+        Assert.Contains("continue en arrière-plan", stage);
         Assert.DoesNotContain("board-image-composite", html);
     }
 
