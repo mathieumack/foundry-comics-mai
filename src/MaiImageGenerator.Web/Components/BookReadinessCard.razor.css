@@ -1,0 +1,11 @@
+.readiness-card { margin-block: 20px; min-width: 0; }
+.readiness-card h3 { margin-top: 20px; }
+.readiness-card p { overflow-wrap: anywhere; }
+.readiness-card .btn { min-height: 44px; white-space: normal; }
+.review-link { display: inline-flex; align-items: center; min-height: 44px; margin-left: 8px; }
+.readiness-confirmation { border-left: 3px solid var(--cp-accent); padding-left: 16px; margin-block: 16px; }
+.row-actions { display: flex; flex-wrap: wrap; gap: 12px; }
+@media (max-width: 600px) {
+    .review-link { display: flex; margin-left: 0; }
+    .row-actions { align-items: stretch; flex-direction: column; }
+}

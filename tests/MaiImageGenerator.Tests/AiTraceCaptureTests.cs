@@ -484,6 +484,8 @@ public sealed class AiTraceCaptureTests
             new BookPlanGenerationQueue(
                 new ServiceBusClient("example.servicebus.windows.net", new FakeCredential()).CreateSender("plans")),
             new ImageGenerationCoordinator(FoundryOptions().Value),
+            new ReferenceService(context, new BlobServiceClient(new Uri("https://example.test"), new FakeCredential())),
+            new ImageComposer(FoundryOptions()),
             NullLogger<BookService>.Instance);
 
         await service.UpdatePlanAsync(project, request, CancellationToken.None);

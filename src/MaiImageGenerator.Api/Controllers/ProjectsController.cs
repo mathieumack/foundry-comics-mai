@@ -768,11 +768,72 @@ public sealed class ProjectsController(
                 return Accepted(await bookService.GeneratePlanAsync(
                     result.Project!,
                     request.ChapterCount,
-                    cancellationToken));
+                    cancellationToken,
+                    request.Kickoff));
             }
             catch (ArgumentException exception)
             {
                 return InvalidBook(exception);
+            }
+            catch (DbUpdateConcurrencyException) when (request.Kickoff)
+            {
+                return Conflict(new ProblemDetails
+                {
+                    Title = "Book kickoff conflict",
+                    Detail = "The book already has chapters or changed during submission. Reload before preparing it."
+                });
+            }
+        }
+
+        [HttpPost("{projectId:guid}/book/plan/resend")]
+        public async Task<ActionResult<BookPlanResponse>> ResendBookKickoff(
+            Guid projectId, CancellationToken cancellationToken)
+        {
+            var result = await GetProjectAsync(projectId, cancellationToken);
+            if (result.Result is not null)
+                return result.Result;
+
+            try
+            {
+                return Accepted(await bookService.ResendKickoffAsync(result.Project!, cancellationToken));
+            }
+            catch (ArgumentException exception)
+            {
+                return InvalidBook(exception);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return Conflict(new ProblemDetails
+                {
+                    Title = "Book kickoff conflict",
+                    Detail = "The book changed before the preparation could be resent. Reload before retrying."
+                });
+            }
+        }
+
+        [HttpPost("{projectId:guid}/book/plan/retry-unconfirmed")]
+        public async Task<ActionResult<BookPlanResponse>> RetryUnconfirmedBookKickoff(
+            Guid projectId, RetryUnconfirmedBookKickoffRequest request, CancellationToken cancellationToken)
+        {
+            var result = await GetProjectAsync(projectId, cancellationToken);
+            if (result.Result is not null)
+                return result.Result;
+
+            try
+            {
+                return Accepted(await bookService.RetryUnconfirmedKickoffAsync(result.Project!, request, cancellationToken));
+            }
+            catch (ArgumentException exception)
+            {
+                return InvalidBook(exception);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return Conflict(new ProblemDetails
+                {
+                    Title = "Book kickoff conflict",
+                    Detail = "The unconfirmed book kickoff has changed. Reload before retrying it."
+                });
             }
         }
 

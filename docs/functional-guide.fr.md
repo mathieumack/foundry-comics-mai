@@ -341,7 +341,19 @@ Les cases standard demandent des images de 1 024 × 1 024 pixels et les cases pl
 5. Saisissez un prompt d’illustration ou laissez l’API le construire à partir des métadonnées du chapitre. Générez une image pour ce chapitre.
 6. Répétez chapitre par chapitre ou utilisez l’action de génération des éléments manquants, qui coordonne les étapes inachevées de texte et d’image depuis le navigateur.
 
-La demande de texte inclut le plan global actuel et le texte des chapitres précédemment générés. Ce contexte ne garantit pas la cohérence. Les illustrations de livre utilisent seulement des prompts textuels : elles n’exploitent pas les planches de références de personnages de BD et n’illustrent pas automatiquement tout le texte.
+La demande de texte inclut le plan global actuel et le texte des chapitres précédemment générés. Ce contexte ne garantit pas la cohérence. Les illustrations utilisent la scène enregistrée et, lorsqu’elles existent, les photos des personnages liés au chapitre. Elles n’illustrent pas automatiquement tout le texte.
+
+### Préparer ensemble le livre, les personnages et les scènes
+
+Dans le mode Livre de l’assistant, **Tout préparer avec MAI** est une action secondaire à côté de **Préparer mon plan**, qui reste inchangée. Pour un livre sans chapitres, elle met en file une seule requête textuelle pour le plan, au plus six nouveaux personnages nommés, leurs apparitions par chapitre et une scène à illustrer par chapitre. La préparation continue après navigation ou fermeture de la page. Aucun texte de chapitre ni aucune image n’est généré, et aucune photo n’est envoyée à la planification. Une scène proposée vide laisse disponible le prompt d’illustration par défaut existant.
+
+La carte **Votre livre est prêt à être rédigé et illustré** affiche le nombre de chapitres, un lien de relecture et les noms, apparitions et photos des personnages. Enregistrez les noms modifiés avec **Enregistrer le nom**, puis importez au plus quatre fichiers PNG/JPEG par envoi, de 10 Mio maximum chacun. **Personnages et photos** reste disponible après la génération. Le groupe **Personnages présents** de chaque chapitre permet de corriger ses liens ; **Garder mes modifications** les enregistre avec les autres champs.
+
+**Rédiger et illustrer le livre** utilise la séquence existante : enregistrer, rédiger les chapitres inachevés dans l’ordre, puis générer leurs illustrations manquantes par lots. Gardez cette page ouverte. Les modifications de chapitres/noms non enregistrées et les opérations en cours désactivent l’action avec une raison visible. Une confirmation intégrée nomme les personnages sans photo et permet de continuer ; les photos sont facultatives et ne garantissent pas la fidélité de l’identité. La carte disparaît dès qu’un chapitre contient du texte ou une image.
+
+Si la préparation attend encore son démarrage après une minute, choisissez **Renvoyer la même préparation**. Cette action renvoie la requête existante, sans nouvelle tentative auprès du modèle, avec un nouvel ID de livraison même si la livraison précédente a été mise en file de lettres mortes. Le dernier renvoi est enregistré avant l’envoi ; l’échec d’un ancien envoi ne peut pas l’annuler. Si l’envoi échoue, l’erreur est affichée, la préparation reste en attente et la même action redevient disponible après une minute. Si le résultat d’un appel réservé reste non confirmé après cinq minutes, le fournisseur l’a peut-être déjà exécuté et facturé. Sur un livre encore sans chapitres, choisissez **Relancer la préparation** et confirmez explicitement l’avertissement pour démarrer une nouvelle tentative avec le même nombre de chapitres. Cela peut entraîner une deuxième facturation. Aucun réessai n’est automatique et un résultat tardif de la requête remplacée ne peut ni remplacer la nouvelle tentative ni écraser votre travail.
+
+Un échec affiche une raison précise en français, **Réessayer** ou **Créer le plan sans personnages**. La réouverture conserve le nombre de chapitres demandé. Réessayer démarre une nouvelle requête textuelle, potentiellement facturée. Une sortie invalide ou des entrées modifiées n’appliquent pas partiellement le plan, les personnages et les liens et ne remplacent pas le travail de l’auteur. Kickoff ne s’exécute pas sur un plan existant ; **Recréer le plan** reste une action distincte. Une livraison répétée terminée ou terminale ne rejoue pas l’appel réservé.
 
 ### Flux du livre et des images de chapitre
 
@@ -354,7 +366,8 @@ flowchart TD
     Save --> Choose{Choisir une action pour le chapitre}
     Choose -->|Rédiger| Text[L’API appelle MAI-Thinking-1 avec le plan et le texte précédent]
     Choose -->|Illustrer| Prompt[Utiliser le prompt enregistré ou en construire un pour le chapitre]
-    Prompt --> Image[L’API appelle MAI-Image-2.7 sans références]
+    Prompt --> References[Photos facultatives des seuls personnages liés]
+    References --> Image[L’API appelle MAI-Image-2.7 avec une fiche de référence facultative]
     Text --> ProseState[Enregistrer l’état du texte, le contenu ou l’erreur]
     Image --> ImageState[Enregistrer l’état de l’image et le PNG privé, ou l’erreur]
     ProseState --> Continue[Relire et relancer séparément les étapes inachevées]
@@ -365,7 +378,7 @@ flowchart TD
 ### Enregistrer, reprendre et régénérer
 
 - **Planification :** mise en file durable et interrogée par le navigateur. Une soumission échouée peut être répétée sans créer un autre projet.
-- **Recréation du plan :** remplace les champs du plan. La tâche conserve les identifiants de chapitres, le texte et les illustrations par position lorsque celle-ci existe encore. Un plan plus court retire les chapitres suivants du plan actuel. Vérifiez la cohérence des éléments conservés avec le nouveau plan.
+- **Recréation du plan :** remplace les champs du plan. La tâche conserve les identifiants de chapitres, les liens aux personnages, le texte et les illustrations par position lorsque celle-ci existe encore. Un plan plus court retire les chapitres suivants du plan actuel. Vérifiez la cohérence des éléments conservés avec le nouveau plan.
 - **Génération de texte ou d’images :** appels API au premier plan. Gardez la page ouverte jusqu’à la fin. La génération des éléments manquants n’est pas une tâche durable de livre entier.
 - **Résultats indépendants :** le texte et l’image ont chacun leur état et leur erreur. L’échec de l’un n’invalide pas le résultat enregistré de l’autre.
 - **Régénération d’image :** remplace l’image au chemin stable du chapitre. L’application ne conserve pas les anciennes versions d’illustration.

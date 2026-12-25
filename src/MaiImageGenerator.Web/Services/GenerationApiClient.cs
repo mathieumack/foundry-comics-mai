@@ -467,6 +467,24 @@ public sealed class GenerationApiClient(HttpClient httpClient)
             ?? throw new GenerationApiException("The API returned no book plan.");
     }
 
+    public async Task<BookPlanResponse> ResendBookKickoffAsync(Guid projectId, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsync($"api/projects/{projectId:D}/book/plan/resend", null, cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
+        return await response.Content.ReadFromJsonAsync<BookPlanResponse>(cancellationToken)
+            ?? throw new GenerationApiException("The API returned no book plan.");
+    }
+
+    public async Task<BookPlanResponse> RetryUnconfirmedBookKickoffAsync(
+        Guid projectId, RetryUnconfirmedBookKickoffRequest request, CancellationToken cancellationToken)
+    {
+        using var response = await httpClient.PostAsJsonAsync(
+            $"api/projects/{projectId:D}/book/plan/retry-unconfirmed", request, cancellationToken);
+        await EnsureSuccessAsync(response, cancellationToken);
+        return await response.Content.ReadFromJsonAsync<BookPlanResponse>(cancellationToken)
+            ?? throw new GenerationApiException("The API returned no book plan.");
+    }
+
     public async Task<BookPlanResponse> UpdateBookPlanAsync(
         Guid projectId,
         UpdateBookPlanRequest request,

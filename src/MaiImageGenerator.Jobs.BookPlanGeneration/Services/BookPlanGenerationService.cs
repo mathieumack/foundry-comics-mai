@@ -1,5 +1,6 @@
 using System.Text.Json;
 using MaiImageGenerator.Api.Configuration;
+using MaiImageGenerator.Editorial;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Generation;
@@ -9,6 +10,7 @@ using MaiImageGenerator.Shared.Telemetry;
 using Microsoft.Agents.AI;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using OpenAI;
 using OpenAI.Chat;
@@ -24,20 +26,24 @@ public sealed class BookPlanGenerationService
         preserve the supplied plot and character continuity, and do not add Markdown or commentary unless asked.
         """;
     private readonly ChatClient _client;
-    private readonly MaiImageGeneratorDbContext _dbContext;
     private readonly string _model;
     private readonly ILogger<BookPlanGenerationService> _logger;
+    private readonly IBookPlanGenerationStore _kickoffStore;
+    private readonly ChatClient _kickoffClient;
 
     public BookPlanGenerationService(
         OpenAIClient client,
         IOptions<FoundryOptions> options,
         MaiImageGeneratorDbContext dbContext,
-        ILogger<BookPlanGenerationService> logger)
+        ILogger<BookPlanGenerationService> logger,
+        IBookPlanGenerationStore? kickoffStore = null,
+        [FromKeyedServices("book-kickoff")] OpenAIClient? kickoffClient = null)
     {
         _client = client.GetChatClient(options.Value.PromptModel);
-        _dbContext = dbContext;
         _model = options.Value.PromptModel;
         _logger = logger;
+        _kickoffStore = kickoffStore ?? new BookPlanGenerationStore(dbContext);
+        _kickoffClient = (kickoffClient ?? client).GetChatClient(options.Value.PromptModel);
     }
 
     public async Task ProcessAsync(
@@ -45,12 +51,13 @@ public sealed class BookPlanGenerationService
         CancellationToken cancellationToken)
     {
         Validate(request);
+        if (request.Kickoff)
+        {
+            await ProcessKickoffAsync(request, cancellationToken);
+            return;
+        }
         var project = await OperationTelemetry.TrackAsync(_logger, "GenerateBookPlan", "LoadProject", "Database",
-            () => _dbContext.Projects
-            .WithPartitionKey(request.OwnerId)
-            .SingleOrDefaultAsync(
-                item => item.Id == request.ProjectId && item.OwnerId == request.OwnerId,
-                cancellationToken), cancellationToken)
+            () => _kickoffStore.FindAsync(request.OwnerId, request.ProjectId, cancellationToken), cancellationToken)
             ?? throw new InvalidOperationException($"Project '{request.ProjectId}' was not found.");
 
         if (project.DeletionRequestedAt is not null)
@@ -80,6 +87,7 @@ public sealed class BookPlanGenerationService
         plan.Status = GenerationStatus.Processing;
         plan.Prompt = BuildPlanPrompt(project, request.ChapterCount);
         plan.Error = null;
+        plan.ErrorCode = null;
         project.SchemaVersion = 3;
         var trace = new AiGenerationTrace
         {
@@ -88,7 +96,7 @@ public sealed class BookPlanGenerationService
         plan.Traces.Add(trace);
         project.UpdatedAt = DateTimeOffset.UtcNow;
         await OperationTelemetry.TrackAsync(_logger, "GenerateBookPlan", "PersistProcessing", "Database",
-            () => _dbContext.SaveChangesAsync(cancellationToken), cancellationToken);
+            () => SavePlanAsync(project, cancellationToken), cancellationToken);
 
         using var provider = _logger.BeginScope("Provider:{Provider} Model:{Model}",
             "AzureFoundry", OperationTelemetry.Token(_model));
@@ -124,19 +132,194 @@ public sealed class BookPlanGenerationService
 
             plan.Status = GenerationStatus.Completed;
             plan.Error = null;
+            plan.ErrorCode = null;
             project.UpdatedAt = DateTimeOffset.UtcNow;
             await OperationTelemetry.TrackAsync(_logger, "GenerateBookPlan", "PersistResult", "Database",
-                () => _dbContext.SaveChangesAsync(CancellationToken.None), CancellationToken.None);
+                () => SavePlanAsync(project, CancellationToken.None), CancellationToken.None);
         }
-        catch (Exception)
+        catch (Exception exception)
         {
             plan.Status = GenerationStatus.Failed;
             plan.Error = "The book plan could not be generated. Retry planning to try again.";
+            plan.ErrorCode = FailureCode(exception);
             project.UpdatedAt = DateTimeOffset.UtcNow;
             await OperationTelemetry.TrackAsync(_logger, "GenerateBookPlan", "PersistFailure", "Database",
-                () => _dbContext.SaveChangesAsync(CancellationToken.None), CancellationToken.None);
+                () => SavePlanAsync(project, CancellationToken.None), CancellationToken.None);
             throw;
         }
+    }
+
+    private async Task SavePlanAsync(ProjectDocument project, CancellationToken token)
+    {
+        if (!await _kickoffStore.TrySaveAsync(project, token))
+            throw new DbUpdateConcurrencyException("The book plan changed during generation.");
+    }
+
+    private async Task ProcessKickoffAsync(BookPlanGenerationRequestMessage request, CancellationToken token)
+    {
+        var project = await _kickoffStore.FindAsync(request.OwnerId, request.ProjectId, token)
+            ?? throw new InvalidOperationException("The queued book was not found.");
+        var plan = project.BookPlan ?? throw new InvalidOperationException("The book has no queued plan.");
+        if (project.Type != ProjectType.Book)
+            throw new InvalidOperationException("The queued project is not a book.");
+        if (project.DeletionRequestedAt is not null || plan.GenerationRequestId != request.RequestId ||
+            plan.Status is GenerationStatus.Completed or GenerationStatus.Failed ||
+            plan.KickoffAppliedAt is not null)
+            return;
+        // A persisted call reservation must not be billed again after redelivery or process loss.
+        if (plan.Traces.Any(trace => trace.Operation == "book-kickoff" && trace.RunId == request.RequestId))
+            return;
+        if (plan.Chapters.Count != 0 || BookImageGenerationLease.IsActive(project, DateTimeOffset.UtcNow))
+        {
+            await FailKickoffAsync(request, "inputs-changed", null, plan.KickoffDispatchId);
+            return;
+        }
+
+        var prompt = BuildKickoffPrompt(project, request.ChapterCount);
+        var trace = new AiGenerationTrace
+        {
+            Operation = "book-kickoff", Model = _model, RunId = request.RequestId, StartedAt = DateTimeOffset.UtcNow,
+            Status = "reserved"
+        };
+        plan.Status = GenerationStatus.Processing;
+        plan.Error = null;
+        plan.ErrorCode = null;
+        plan.Prompt = null;
+        plan.Traces.Add(trace);
+        project.UpdatedAt = DateTimeOffset.UtcNow;
+        if (!await _kickoffStore.TrySaveAsync(project, token))
+        {
+            await FailKickoffAsync(request, "inputs-changed", null, plan.KickoffDispatchId);
+            return;
+        }
+
+        try
+        {
+            using (var capture = AiTraceCapture.Begin(trace, "book-kickoff", _model))
+            {
+                try
+                {
+                    ChatCompletion completion = await new FoundryChatTraceClient(_kickoffClient, trace).CompleteChatAsync(
+                        [new SystemChatMessage(Instructions), new UserChatMessage(prompt)],
+                        new ChatCompletionOptions(), token);
+                    if (completion.FinishReason == ChatFinishReason.ContentFilter || !string.IsNullOrWhiteSpace(completion.Refusal))
+                        throw new FoundryGenerationException("The book kickoff was refused.")
+                        { FailureKind = FoundryGenerationFailureKind.ContentSafetyRejected };
+                    if (completion.FinishReason != ChatFinishReason.Stop)
+                        throw new FormatException("The book kickoff response is incomplete.");
+                    var content = string.Concat(completion.Content.Select(part => part.Text));
+                    var result = ParseKickoff(content, project, request);
+                    token.ThrowIfCancellationRequested();
+                    if (plan.GenerationRequestId != request.RequestId || plan.Chapters.Count != 0 ||
+                        project.DeletionRequestedAt is not null || BookImageGenerationLease.IsActive(project, DateTimeOffset.UtcNow))
+                        throw new DbUpdateConcurrencyException("Book kickoff inputs changed.");
+                    plan.Chapters = result.Chapters.ToList();
+                    project.Characters.AddRange(result.NewCharacters);
+                    plan.KickoffAppliedAt = DateTimeOffset.UtcNow;
+                    plan.Status = GenerationStatus.Completed;
+                    plan.Error = null;
+                    plan.ErrorCode = null;
+                    capture.Complete();
+                }
+                catch (OperationCanceledException)
+                {
+                    capture.Cancel();
+                    throw;
+                }
+            }
+
+            project.UpdatedAt = DateTimeOffset.UtcNow;
+            if (!await _kickoffStore.TrySaveAsync(project, CancellationToken.None))
+                await FailKickoffAsync(request, "inputs-changed", trace, plan.KickoffDispatchId);
+        }
+        catch (Exception exception) when (exception is JsonException or FormatException or ClientResultException or
+            FoundryGenerationException or HttpRequestException or IOException or OperationCanceledException or
+            TimeoutException or DbUpdateConcurrencyException)
+        {
+            await FailKickoffAsync(request, FailureCode(exception), trace, plan.KickoffDispatchId);
+        }
+    }
+
+    private async Task FailKickoffAsync(
+        BookPlanGenerationRequestMessage request, string code, AiGenerationTrace? trace, string? dispatchId)
+    {
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            var current = await _kickoffStore.FindAsync(request.OwnerId, request.ProjectId, CancellationToken.None);
+            if (current?.BookPlan is not { } plan || current.DeletionRequestedAt is not null ||
+                plan.GenerationRequestId != request.RequestId || plan.KickoffDispatchId != dispatchId ||
+                plan.KickoffAppliedAt is not null ||
+                plan.Status == GenerationStatus.Completed)
+                return;
+            if (trace is null && plan.Status == GenerationStatus.Processing &&
+                plan.Traces.Any(item => item.Operation == "book-kickoff" && item.RunId == request.RequestId))
+                return;
+            plan.Status = GenerationStatus.Failed;
+            plan.ErrorCode = code;
+            plan.Error = "The book preparation failed. Retry preparation or create a plan without characters.";
+            if (trace is not null)
+            {
+                var index = plan.Traces.FindIndex(item => item.Operation == "book-kickoff" && item.RunId == request.RequestId);
+                if (index >= 0)
+                    plan.Traces[index] = AiTraceCapture.Clone(trace);
+            }
+            current.UpdatedAt = DateTimeOffset.UtcNow;
+            if (await _kickoffStore.TrySaveAsync(current, CancellationToken.None))
+            {
+                _logger.LogWarning("Book kickoff {RequestId} stopped: {Reason}.", request.RequestId, code);
+                return;
+            }
+        }
+        throw new DbUpdateConcurrencyException("The book kickoff failure checkpoint could not be saved.");
+    }
+
+    private static string FailureCode(Exception error) => error switch
+    {
+        DbUpdateConcurrencyException => "inputs-changed",
+        JsonException or FormatException => "invalid-output",
+        OperationCanceledException or TimeoutException => "provider-timeout",
+        ClientResultException { Status: 408 or 504 } => "provider-timeout",
+        FoundryGenerationException { FailureKind: FoundryGenerationFailureKind.ContentSafetyRejected } => "content-safety-rejected",
+        FoundryGenerationException { FailureKind: FoundryGenerationFailureKind.InvalidOutput } => "invalid-output",
+        ClientResultException { Status: 400 } client when
+            client.Message.Contains("content_filter", StringComparison.OrdinalIgnoreCase) ||
+            client.Message.Contains("content_safety_violation", StringComparison.OrdinalIgnoreCase) => "content-safety-rejected",
+        _ => "provider-failed"
+    };
+
+    private static string BuildKickoffPrompt(ProjectDocument project, int chapterCount) => $$"""
+        Create a complete structured plan with exactly {{chapterCount}} chapters for this book, and its cast.
+        Source idea: {{project.SourceIdea}}
+        Creative context: {{project.Context}}
+        Existing characters (ids and names only; reuse them by id, never list them again):
+        {{JsonSerializer.Serialize(project.Characters.OrderBy(character => character.Id, StringComparer.Ordinal).Take(32)
+            .Select(character => new { id = character.Id, name = character.Name }), JsonSerializerOptions.Web)}}
+        Return only JSON:
+        {"cast":[{"key":"visitor","name":"..."}],"chapters":[{"title":"...","summary":"...","characterEvents":"...",
+        "continuity":"...","illustrationScene":"...","characters":["visitor"]}]}
+        Cast: zero to six new named characters. Keys: 1-24 lowercase letters a-z; names: 1-40 characters.
+        Use exact names from the idea; invent names only when none are supplied. Do not duplicate existing names or keys.
+        Every new cast member must appear in at least one chapter. Chapter characters are cast keys or existing IDs,
+        possibly an empty list. All four old chapter fields must be non-empty detailed strings.
+        illustrationScene: one concrete visual moment (who, where, doing what), one to three sentences in the idea's
+        language, at most 1500 characters, no text, captions or speech bubbles. If none is suitable, use an empty string.
+        Do not write chapter prose or generate images.
+        """;
+
+    private static BookKickoffResult ParseKickoff(
+        string content, ProjectDocument project, BookPlanGenerationRequestMessage request)
+    {
+        var start = content.IndexOf('{');
+        var end = content.LastIndexOf('}');
+        if (start < 0 || end < start)
+            throw new JsonException("The kickoff response did not contain JSON.");
+        var output = JsonSerializer.Deserialize<KickoffOutput>(content[start..(end + 1)], JsonSerializerOptions.Web);
+        if (output?.Cast is null || output.Chapters is null)
+            throw new JsonException("The kickoff response is incomplete.");
+        var chapters = output.Chapters.Select(chapter => chapter is null ? null : new BookKickoffChapter(
+            chapter.Title, ReadPlanText(chapter.Summary), ReadPlanText(chapter.CharacterEvents),
+            ReadPlanText(chapter.Continuity), chapter.IllustrationScene, chapter.Characters)).ToArray();
+        return BookKickoffResolver.Resolve(output.Cast, chapters, project.Characters, request.RequestId, request.ChapterCount);
     }
 
     private static void Validate(BookPlanGenerationRequestMessage request)
@@ -222,6 +405,7 @@ public sealed class BookPlanGenerationService
     private static void PreserveChapterWork(BookChapter generated, BookChapter saved)
     {
         generated.Id = saved.Id;
+        generated.CharacterIds = saved.CharacterIds.ToList();
         generated.ProsePrompt = saved.ProsePrompt;
         generated.Prose = saved.Prose;
         generated.ProseStatus = saved.ProseStatus;
@@ -235,5 +419,8 @@ public sealed class BookPlanGenerationService
     }
 
     private sealed record PlanResult(IReadOnlyList<PlanChapter>? Chapters);
+    private sealed record KickoffOutput(IReadOnlyList<CastOutput?>? Cast, IReadOnlyList<KickoffChapter?>? Chapters);
+    private sealed record KickoffChapter(string? Title, JsonElement Summary, JsonElement CharacterEvents,
+        JsonElement Continuity, string? IllustrationScene, string[]? Characters);
     private sealed record PlanChapter(string Title, JsonElement Summary, JsonElement CharacterEvents, JsonElement Continuity);
 }

@@ -20,7 +20,8 @@ public sealed record ProjectResponse(
     IReadOnlyList<ProjectCharacterResponse> Characters,
     IReadOnlyList<AiGenerationTrace>? ScaffoldTraces = null);
 
-public sealed record GenerateBookPlanRequest(int ChapterCount = 8);
+public sealed record GenerateBookPlanRequest(int ChapterCount = 8, bool Kickoff = false);
+public sealed record RetryUnconfirmedBookKickoffRequest(string RequestId, bool Confirmed = false);
 
 public sealed record UpdateBookPlanRequest(IReadOnlyList<BookChapterRequest> Chapters);
 
@@ -32,14 +33,22 @@ public sealed record BookChapterRequest(
     string CharacterEvents,
     string Continuity,
     string? Prose,
-    string? ImagePrompt);
+    string? ImagePrompt,
+    IReadOnlyList<string>? CharacterIds = null);
 
 public sealed record BookPlanResponse(
     GenerationStatus Status,
     bool IsGenerating,
     string? Error,
     IReadOnlyList<BookChapterResponse> Chapters,
-    IReadOnlyList<AiGenerationTrace>? Traces = null);
+    IReadOnlyList<AiGenerationTrace>? Traces = null,
+    DateTimeOffset? KickoffAppliedAt = null,
+    string? ErrorCode = null,
+    bool Kickoff = false,
+    int? RequestedChapterCount = null,
+    bool CanResendKickoff = false,
+    bool KickoffOutcomeUnconfirmed = false,
+    string? RetriableKickoffRequestId = null);
 
 public sealed record BookChapterResponse(
     string Id,
@@ -57,7 +66,8 @@ public sealed record BookChapterResponse(
     GenerationStatus ImageStatus,
     string? ImageError,
     IReadOnlyList<AiGenerationTrace>? ProseTraces = null,
-    IReadOnlyList<AiGenerationTrace>? ImageTraces = null);
+    IReadOnlyList<AiGenerationTrace>? ImageTraces = null,
+    IReadOnlyList<string>? CharacterIds = null);
 
 public sealed record ProjectCharacterRequest(string Name);
 

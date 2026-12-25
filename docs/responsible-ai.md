@@ -18,7 +18,7 @@ The application invokes models through explicit service operations. It does not 
 
 - Text can contain invented facts, stereotypes, bias, contradictions, or unsuitable material.
 - Images may contain visual errors, unintended content, unreadable lettering, or inconsistent characters.
-- Reference images guide comic character identity but cannot guarantee fidelity.
+- Reference images guide comic and linked book-chapter character identity but cannot guarantee fidelity.
 - Chapter context helps continuity but does not ensure it; preserved prose/images can become inconsistent after plan edits.
 - Outputs may resemble protected works or brands. Neither the application nor its MIT license guarantees rights to generated content.
 - Availability, latency, quotas, model defaults, and behavior can change. Automatic model-version upgrades can change outputs.
@@ -35,7 +35,9 @@ The author's storyboard approval records permission to illustrate specified revi
 
 ## What does “Prepare everything with MAI” authorize?
 
-The wizard's **Tout préparer avec MAI** starts durable text preparation: one creator proposal with at most one format repair, followed by automatic atomic saving of characters, script and an **unapproved** initial storyboard when the workshop has no unsaved edits and the saved inputs still match. It does not authorize paid image calls, request optional review/alternatives, certify quality, or create a visual bible or continuity facts. Structural cast/name/reference checks and deterministic layout are not calibrated evaluations of story quality, identity fidelity or safety.
+For comics, the wizard's **Tout préparer avec MAI** starts durable text preparation: one creator proposal with at most one format repair, followed by automatic atomic saving of characters, script and an **unapproved** initial storyboard when the workshop has no unsaved edits and the saved inputs still match. It does not authorize paid image calls, request optional review/alternatives, certify quality, or create a visual bible or continuity facts. Structural cast/name/reference checks and deterministic layout are not calibrated evaluations of story quality, identity fidelity or safety.
+
+For a book without chapters, the same action authorizes one text-only planning call with no repair: the plan, up to six new characters, chapter appearances and illustration scenes are applied atomically. Names are retained from the idea when supplied; otherwise the model invents them. No chapter prose or image is generated at this stage. **Rédiger et illustrer le livre** later starts the existing writing/illustration sequence, using only linked characters' available photos for each image. Missing photos may lead to varying appearances. Invalid or refused output and concurrent edits do not partially apply kickoff work. A deliberate retry can incur another text-model charge; reserved deliveries are not a promise of exactly-once billing or full process-loss recovery.
 
 Before any board exists, the readiness card lets the author read the script, adjust the storyboard, save cast names and add references. **Illustrer la planche** explicitly approves the displayed script/storyboard revisions and submits guided illustration. An inline confirmation names characters without photos and lets the author proceed despite possible visual variation; photos are optional, not a quality guarantee. Dirty edits, running operations and stale revisions block submission with visible reasons. See the [functional workflow](functional-guide.md#prepare-everything-with-mai).
 
@@ -43,9 +45,9 @@ Preparation can incur text-model charges even if no images are requested or no u
 
 ## What data is sent and stored?
 
-Story ideas, prompts, creative context, and selected references are sent to the configured Azure model services as needed. Book prose requests include the saved global plan and previous chapter prose. Chapter illustrations currently use text prompts, not reference sheets.
+Story ideas, prompts, creative context, and selected references are sent to the configured Azure model services as needed. Book prose requests include the saved global plan and previous chapter prose. Chapter illustrations send the saved scene and an optional reference sheet containing only photos of linked characters; unlinked photos are excluded. Without links or photos, the existing text-only path remains.
 
-Kickoff text preparation sends only the idea/brief, saved art-direction context and existing character IDs/names, without photos, reference bytes or owner/project identifiers. Its cast/proposal and call checkpoints remain owner-scoped in the project. Uploaded PNG/JPEG references enter the later illustration flow only after the author's explicit final action; they are not sent back to text preparation. Upload only images you are authorized to process.
+Comic kickoff text preparation sends only the idea/brief, saved art-direction context and existing character IDs/names, without photos, reference bytes or owner/project identifiers. Book kickoff reads the idea from the project at execution and sends it with creative context and at most 32 existing names/IDs, never photos. Its queue message and new call checkpoint do not store another copy of the idea. Cast/proposal and call checkpoints remain owner-scoped in the project. Uploaded PNG/JPEG references enter the later illustration flow only after the author's explicit final action; they are not sent back to text preparation. Upload only images you are authorized to process.
 
 Cosmos DB stores owner-scoped projects, characters, plans, prose, prompts, statuses, errors, and artifact references. Blob Storage holds uploaded references and generated PNGs. Queues carry generation identifiers and ownership/routing metadata. Telemetry and exceptions may contain operational identifiers; review logging and access before using any real data.
 

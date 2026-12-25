@@ -10,13 +10,18 @@ internal sealed partial class SkiaImageComposer(int imageSize)
     private const int TitleHeight = 104;
     private static readonly SKSamplingOptions Sampling = new(SKCubicResampler.Mitchell);
 
+    internal static int ReferenceSheetColumns(int count) => (int)Math.Ceiling(Math.Sqrt(count));
+
+    internal static (int Row, int Column) ReferenceSheetCell(int index, int columns) =>
+        (index / columns, index % columns);
+
     public async Task<byte[]> BuildReferenceSheetAsync(
         IReadOnlyList<Stream> references,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentOutOfRangeException.ThrowIfLessThan(references.Count, 1, nameof(references));
-        var columns = (int)Math.Ceiling(Math.Sqrt(references.Count));
+        var columns = ReferenceSheetColumns(references.Count);
         var rows = (references.Count + columns - 1) / columns;
         var tileWidth = imageSize / columns;
         var tileHeight = imageSize / rows;
@@ -30,8 +35,9 @@ internal sealed partial class SkiaImageComposer(int imageSize)
             var scale = Math.Min((double)tileWidth / image.Width, (double)tileHeight / image.Height);
             var width = Math.Max(1, (int)Math.Round(image.Width * scale));
             var height = Math.Max(1, (int)Math.Round(image.Height * scale));
-            var x = index % columns * tileWidth + (tileWidth - width) / 2;
-            var y = index / columns * tileHeight + (tileHeight - height) / 2;
+            var (row, column) = ReferenceSheetCell(index, columns);
+            var x = column * tileWidth + (tileWidth - width) / 2;
+            var y = row * tileHeight + (tileHeight - height) / 2;
             sheet.Canvas.DrawImage(image, SKRect.Create(x, y, width, height), Sampling);
         }
 

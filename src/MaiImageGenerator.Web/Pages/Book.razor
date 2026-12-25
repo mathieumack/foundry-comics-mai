@@ -27,7 +27,7 @@
                 <span class="eyebrow">Livre illustré</span>
                 <h1>@project.Title</h1>
                 <p class="muted">Un plan d’abord. Puis l’aventure, chapitre après chapitre.</p>
-                <AiTraceMetadata Traces="planTraces" Label="Book plan requests" />
+                <AiTraceMetadata Traces="planTraces" Label="Requêtes du plan du livre" />
             </div>
             <div class="header-actions">
                 <EpubExportButton @key="ProjectId" ProjectId="ProjectId"
@@ -65,24 +65,80 @@
 
         @if (planError is not null)
         {
-            <div class="error" role="alert">Le plan n’a pas pu être créé : @planError</div>
+            <div class="error" role="alert">@planError</div>
+            @if (isKickoff && chapters.Count == 0)
+            {
+                <div class="header-actions">
+                    <button type="button" class="btn" disabled="@(isBusy || HasUnsavedChanges || !IsChapterCountValid)" @onclick="() => GeneratePlanCoreAsync(true)">Réessayer</button>
+                    <button type="button" class="btn quiet" disabled="@(isBusy || HasUnsavedChanges || !IsChapterCountValid)" @onclick="GeneratePlanAsync">Créer le plan sans personnages</button>
+                </div>
+            }
         }
 
-        @if (HasUnsavedChanges)
+        @if (!isPlanning && HasUnsavedChanges)
         {
             <p class="hint" role="status">Modifications non enregistrées. Pensez à les conserver avant de quitter.</p>
         }
-        else if (chapters.Count > 0)
+        else if (!isPlanning && chapters.Count > 0)
         {
             <p class="hint" role="status">Toutes les modifications sont enregistrées.</p>
         }
 
-        @if (isPlanning)
+        @if (isPlanning || kickoffOutcomeUnconfirmed)
         {
-            <div class="surface plan-progress" role="status">
-                <RadzenProgressBar Mode="ProgressBarMode.Indeterminate" />
-                <p>Votre plan de chapitres se prépare. Vous pourrez revenir ici plus tard.</p>
+            <div class="surface plan-progress" role="status" aria-live="polite">
+                @if (kickoffOutcomeUnconfirmed)
+                {
+                    <p>Le résultat de la préparation n’est pas confirmé. L’appel a peut-être déjà été effectué ; aucune nouvelle requête n’est lancée automatiquement.</p>
+                }
+                else
+                {
+                    <RadzenProgressBar Mode="ProgressBarMode.Indeterminate" ShowValue="false" />
+                    <p>@(isKickoff ? "MAI prépare votre livre : plan, personnages et scènes à illustrer. Vous pouvez quitter cette page, la préparation continue." : "Votre plan de chapitres se prépare. Vous pourrez revenir ici plus tard.")</p>
+                }
             </div>
+        }
+        @if (canResendKickoff)
+        {
+            <button type="button" class="btn" disabled="@isRecoveringKickoff" @onclick="ResendKickoffAsync">Renvoyer la même préparation</button>
+        }
+        @if (retriableKickoffRequestId is not null)
+        {
+            @if (restartConfirmationRequestId is not null)
+            {
+                <div class="surface plan-progress" role="group" aria-labelledby="book-retry-warning">
+                    <p id="book-retry-warning">L’appel précédent a peut-être déjà été exécuté et facturé. Une nouvelle tentative peut entraîner une deuxième facturation.</p>
+                    <div class="header-actions">
+                        <button type="button" class="btn" disabled="@isRecoveringKickoff" @onclick="ConfirmKickoffRestartAsync">Confirmer la nouvelle tentative</button>
+                        <button type="button" class="btn quiet" disabled="@isRecoveringKickoff" @onclick="CancelKickoffRestart">Annuler</button>
+                    </div>
+                </div>
+            }
+            else
+            {
+                <button type="button" class="btn" disabled="@isRecoveringKickoff" @onclick="ShowKickoffRestartConfirmation">Relancer la préparation</button>
+            }
+        }
+
+        <BookReadinessCard AppliedAt="kickoffAppliedAt" HasGeneratedContent="HasGeneratedContent" ChapterCount="chapters.Count"
+                           Characters="characters" CharacterUsage="CharacterUsage" Locked="@(isBusy || GenerationInProgress)" Generating="GenerationInProgress"
+                           EditorsDirty="HasUnsavedChapterChanges" UnsavedNames="HasUnsavedNames"
+                           NamesChanged="NamesChanged" SaveCharacter="SaveCharacterAsync"
+                           Upload="args => UploadReferencesAsync(args.Character, args.Args)" Generate="GenerateRemainingAsync" />
+
+        @if (kickoffAppliedAt is not null && !ShowReadiness)
+        {
+            <details class="surface cast-details">
+                <summary>Personnages et photos</summary>
+                @if (characters.Count == 0) { <p class="hint">Aucun personnage dans cette histoire.</p> }
+                @foreach (var character in characters)
+                {
+                    <ReadinessCharacterRow @key="character.Id" Character="character" IdPrefix="book-cast"
+                                           Usage="@CharacterUsage[character.Id]" Locked="@(isBusy || GenerationInProgress)"
+                                           NamesChanged="NamesChanged" SaveCharacter="SaveCharacterAsync"
+                                           Upload="args => UploadReferencesAsync(args.Character, args.Args)" />
+                }
+            </details>
         }
 
         @if (chapters.Count == 0)
@@ -108,18 +164,23 @@
                                   ButtonStyle="ButtonStyle.Light"
                                   Variant="Variant.Outlined"
                                   IsBusy="isSaving"
-                                  Disabled="isBusy || !HasUnsavedChanges"
+                                  Disabled="isBusy || !HasUnsavedChapterChanges"
                                   Click="@SaveAsync" />
-                    <RadzenButton Text="Générer les éléments manquants"
-                                  Icon="auto_awesome"
-                                  class="btn primary"
-                                  ButtonStyle="ButtonStyle.Primary"
-                                  Disabled="isBusy"
-                                  Click="@GenerateRemainingAsync" />
+                    @if (!ShowReadiness)
+                    {
+                        <RadzenButton Text="Générer les éléments manquants"
+                                      Icon="auto_awesome"
+                                      class="btn primary"
+                                      ButtonStyle="ButtonStyle.Primary"
+                                      Disabled="isBusy || GenerationInProgress || HasUnsavedNames"
+                                      Click="@GenerateRemainingAsync" />
+                    }
                 </div>
             </div>
+            @if (!ShowReadiness && HasUnsavedNames) { <p class="hint">Enregistrez les noms modifiés avant de rédiger et illustrer.</p> }
+            @if (!ShowReadiness && GenerationInProgress) { <p class="hint">Une génération est déjà en cours.</p> }
 
-            <div class="book-layout">
+            <div class="book-layout" id="book-plan" tabindex="-1">
                 <aside class="surface chapter-list" aria-label="Navigation des chapitres">
                     <span class="eyebrow">Le chemin de l’histoire</span>
                     <p class="hint">@chapters.Count chapitres au programme</p>
@@ -178,6 +239,24 @@
                             <DictationButton TargetId="chapter-summary" ProjectId="@ProjectId" Disabled="@isBusy" />
                         </div>
 
+                        @if (kickoffAppliedAt is not null)
+                        {
+                            <fieldset class="chapter-characters" disabled="@isBusy">
+                                <legend>Personnages présents</legend>
+                                @if (characters.Count == 0) { <p class="hint">Aucun personnage dans cette histoire.</p> }
+                                @foreach (var character in characters)
+                                {
+                                    <label for="@($"chapter-{chapterDraft.Id}-character-{character.Id}")">
+                                        <input type="checkbox" id="@($"chapter-{chapterDraft.Id}-character-{character.Id}")"
+                                               checked="@chapterDraft.CharacterIds.Contains(character.Id, StringComparer.Ordinal)"
+                                               @onchange="args => SetChapterCharacter(chapterDraft, character.Id, args.Value is true)" />
+                                        <span>@character.Name</span>
+                                    </label>
+                                }
+                                <p class="hint">Les photos de ces personnages guideront uniquement l’illustration. Gardez vos modifications pour enregistrer ces liens.</p>
+                            </fieldset>
+                        }
+
                         <details class="continuity-details">
                             <summary>Personnages et continuité</summary>
                             <div class="field">
@@ -205,7 +284,7 @@
                                 <h3 id="prose-heading">Le récit</h3>
                                 <span class="@StatusClass(chapterDraft.ProseStatus)">@StatusLabel(chapterDraft.ProseStatus)</span>
                             </div>
-                            <AiTraceMetadata Traces="chapterDraft.ProseTraces" Label="Chapter prose requests" />
+                            <AiTraceMetadata Traces="chapterDraft.ProseTraces" Label="Requêtes du récit du chapitre" />
                             <div class="field">
                                 <label for="chapter-prose">Votre texte, toujours modifiable</label>
                                 <RadzenTextArea id="chapter-prose"
@@ -218,7 +297,7 @@
                             </div>
                             @if (chapterDraft.ProseError is not null)
                             {
-                                <p class="error" role="alert">@chapterDraft.ProseError</p>
+                                <p class="error" role="alert">Le récit n’a pas pu être généré. Votre travail est conservé ; réessayez.</p>
                             }
                             <RadzenButton Text="@(string.IsNullOrWhiteSpace(chapterDraft.Prose) ? "Écrire ce chapitre" : "Réécrire le texte")"
                                           Icon="edit_note"
@@ -245,11 +324,11 @@
                             </div>
                             @if (chapterDraft.ImageError is not null)
                             {
-                                <p class="error" role="alert">@chapterDraft.ImageError</p>
+                                <p class="error" role="alert">L’illustration n’a pas pu être générée. Votre travail est conservé ; réessayez.</p>
                             }
                             @if (chapterDraft.ImageLoadError is not null)
                             {
-                                <p class="error" role="alert">L’illustration n’a pas pu être affichée : @chapterDraft.ImageLoadError</p>
+                                <p class="error" role="alert">L’illustration n’a pas pu être affichée. Actualisez la page pour réessayer.</p>
                             }
                             @if (chapterDraft.ImageDataUrl is not null)
                             {
@@ -265,7 +344,7 @@
                             {
                                 <p class="hint">Le texte et l’image se créent séparément. Une illustration sera associée à ce chapitre.</p>
                             }
-                            <AiTraceMetadata Traces="chapterDraft.ImageTraces" Label="Chapter image requests" />
+                            <AiTraceMetadata Traces="chapterDraft.ImageTraces" Label="Requêtes de l’illustration du chapitre" />
                             <RadzenButton Text="@(chapterDraft.ImageStatus == GenerationStatus.Completed ? "Recréer l’illustration" : "Illustrer ce chapitre")"
                                           Icon="image"
                                           class="btn quiet"
@@ -287,6 +366,8 @@
 
     private readonly CancellationTokenSource cancellation = new();
     private readonly List<ChapterDraft> chapters = [];
+    private readonly List<CharacterDraft> characters = [];
+    private readonly Dictionary<string, string> savedCharacterNames = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ChapterValues> savedDrafts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> activeImageLoads = new(StringComparer.Ordinal);
     private ProjectResponse? project;
@@ -295,14 +376,37 @@
     private string? planError;
     private string? selectedChapterId;
     private bool isPlanGenerationActive;
+    private bool canResendKickoff;
+    private bool isRecoveringKickoff;
+    private bool kickoffOutcomeUnconfirmed;
+    private string? retriableKickoffRequestId;
+    private string? restartConfirmationRequestId;
+    private int? requestedChapterCount;
+    private bool isKickoff;
+    private DateTimeOffset? kickoffAppliedAt;
     private string chapterCountText = "8";
     private bool IsChapterCountValid => TryGetChapterCount(out _);
     private bool isLoading = true;
     private bool isPlanning;
     private bool isSaving;
     private bool isGenerating;
-    private bool isBusy => isPlanning || isSaving || isGenerating;
-    private bool HasUnsavedChanges => chapters.Any(HasUnsavedChangesFor);
+    private bool isCharacterSaving;
+    private bool isBusy => isPlanning || isPlanGenerationActive || isSaving || isGenerating || isCharacterSaving;
+    private bool GenerationInProgress => isGenerating || isPlanGenerationActive ||
+        chapters.Any(chapter => chapter.ProseStatus == GenerationStatus.Processing || chapter.ImageStatus == GenerationStatus.Processing);
+    private bool HasUnsavedChapterChanges => chapters.Any(HasUnsavedChangesFor);
+    private bool HasUnsavedNames => characters.Any(character =>
+        !savedCharacterNames.TryGetValue(character.Id, out var saved) || character.Name != saved);
+    private bool HasUnsavedChanges => HasUnsavedChapterChanges || HasUnsavedNames;
+    private bool HasGeneratedContent => chapters.Any(chapter => !string.IsNullOrWhiteSpace(chapter.Prose) ||
+        chapter.ImageUri is not null || chapter.ImageDataUrl is not null || chapter.ImageStatus == GenerationStatus.Completed);
+    private bool ShowReadiness => kickoffAppliedAt is not null && !HasGeneratedContent;
+    private IReadOnlyDictionary<string, string> CharacterUsage => characters.ToDictionary(character => character.Id, character =>
+    {
+        var numbers = chapters.OrderBy(chapter => chapter.Number)
+            .Where(chapter => chapter.CharacterIds.Contains(character.Id, StringComparer.Ordinal)).Select(chapter => chapter.Number).ToArray();
+        return numbers.Length == 0 ? "N’apparaît dans aucun chapitre" : $"Apparaît dans les chapitres {string.Join(", ", numbers)}";
+    }, StringComparer.Ordinal);
     private ChapterDraft? SelectedChapter => chapters.SingleOrDefault(chapter => chapter.Id == selectedChapterId);
 
     protected override async Task OnParametersSetAsync()
@@ -318,7 +422,9 @@
                 return;
             }
 
+            MergeCharacters(project);
             ApplyPlan(await GenerationClient.GetBookPlanAsync(ProjectId, cancellation.Token), markSaved: true);
+            if (kickoffAppliedAt is not null) await RefreshCharactersAsync();
             if (isPlanGenerationActive)
             {
                 isPlanning = true;
@@ -332,7 +438,7 @@
         }
         catch (Exception exception) when (IsRequestFailure(exception))
         {
-            error = exception.Message;
+            error = "Le livre n’a pas pu être chargé. Actualisez la page pour réessayer.";
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
@@ -343,8 +449,67 @@
         }
     }
 
-    private async Task GeneratePlanAsync()
+    private Task GeneratePlanAsync() => GeneratePlanCoreAsync(false);
+
+    private Task ResendKickoffAsync() =>
+        canResendKickoff ? RecoverKickoffAsync(null) : Task.CompletedTask;
+
+    private void ShowKickoffRestartConfirmation() => restartConfirmationRequestId = retriableKickoffRequestId;
+
+    private void CancelKickoffRestart() => restartConfirmationRequestId = null;
+
+    private Task ConfirmKickoffRestartAsync() =>
+        restartConfirmationRequestId is { } requestId && requestId == retriableKickoffRequestId
+            ? RecoverKickoffAsync(requestId)
+            : Task.CompletedTask;
+
+    private async Task RecoverKickoffAsync(string? confirmedRequestId)
     {
+        if (isRecoveringKickoff)
+            return;
+        isRecoveringKickoff = true;
+        error = null;
+        try
+        {
+            var plan = confirmedRequestId is null
+                ? await GenerationClient.ResendBookKickoffAsync(ProjectId, cancellation.Token)
+                : await GenerationClient.RetryUnconfirmedBookKickoffAsync(ProjectId,
+                    new(confirmedRequestId, Confirmed: true), cancellation.Token);
+            restartConfirmationRequestId = null;
+            if (confirmedRequestId is not null && retriableKickoffRequestId == confirmedRequestId)
+                retriableKickoffRequestId = null;
+            if (!isPlanning)
+            {
+                ApplyPlan(plan);
+                if (isPlanGenerationActive)
+                {
+                    isPlanning = true;
+                    await PollPlanAsync();
+                }
+            }
+        }
+        catch (AccessTokenNotAvailableException exception)
+        {
+            exception.Redirect();
+        }
+        catch (Exception exception) when (IsRequestFailure(exception))
+        {
+            error = confirmedRequestId is null
+                ? "Le renvoi de la préparation n’a pas été confirmé. Réessayez ou actualisez la page."
+                : "La nouvelle tentative n’a pas été confirmée. Actualisez la page pour vérifier l’état de la préparation.";
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            isRecoveringKickoff = false;
+        }
+    }
+
+    private async Task GeneratePlanCoreAsync(bool kickoff)
+    {
+        if (isBusy || kickoff && (chapters.Count > 0 || HasUnsavedChanges)) return;
         if (!TryGetChapterCount(out var chapterCount))
         {
             error = "Saisissez un nombre entier de 1 à 30 avant de créer le plan.";
@@ -359,13 +524,14 @@
         }
 
         isPlanning = true;
+        isKickoff = kickoff;
         error = null;
         planError = null;
         try
         {
             ApplyPlan(await GenerationClient.GenerateBookPlanAsync(
                 ProjectId,
-                new GenerateBookPlanRequest(chapterCount),
+                new GenerateBookPlanRequest(chapterCount, Kickoff: kickoff),
                 cancellation.Token),
                 markSaved: true);
             if (isPlanGenerationActive)
@@ -380,7 +546,7 @@
         }
         catch (Exception exception) when (IsRequestFailure(exception))
         {
-            planError = exception.Message;
+            planError = "La préparation du livre n’a pas été confirmée. Réessayez ou actualisez la page pour vérifier son état.";
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
@@ -393,6 +559,7 @@
 
     private async Task SaveAsync()
     {
+        if (isBusy) return;
         isSaving = true;
         error = null;
         try
@@ -408,7 +575,7 @@
         }
         catch (Exception exception) when (IsRequestFailure(exception))
         {
-            error = exception.Message;
+            error = "Les modifications n’ont pas pu être enregistrées. Elles sont conservées ; réessayez.";
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
@@ -419,8 +586,115 @@
         }
     }
 
+    private static string PlanFailureMessage(string? code) => code switch
+    {
+        "provider-failed" => "Le service de génération n’a pas pu préparer votre livre. Le projet n’a pas été modifié.",
+        "provider-timeout" => "Le délai de préparation est dépassé. Le projet n’a pas été modifié.",
+        "content-safety-rejected" => "La préparation a été refusée par la sécurité du contenu. Le projet n’a pas été modifié.",
+        "invalid-output" => "La réponse reçue ne permet pas de préparer votre livre. Le projet n’a pas été modifié.",
+        "inputs-changed" => "Le projet a changé pendant la préparation. Votre travail est conservé.",
+        "queue-failed" => "La préparation n’a pas pu être envoyée. Réessayez ; le projet n’a pas été modifié.",
+        _ => "La préparation du livre a échoué. Réessayez ; votre travail est conservé."
+    };
+
+    private void NamesChanged() => StateHasChanged();
+
+    private void SetChapterCharacter(ChapterDraft chapter, string characterId, bool present)
+    {
+        if (isBusy) return;
+        if (present && !chapter.CharacterIds.Contains(characterId, StringComparer.Ordinal)) chapter.CharacterIds.Add(characterId);
+        else if (!present) chapter.CharacterIds.RemoveAll(id => id == characterId);
+    }
+
+    private async Task RefreshCharactersAsync()
+    {
+        var refreshed = await GenerationClient.GetProjectAsync(ProjectId, cancellation.Token);
+        MergeCharacters(refreshed);
+        project = refreshed;
+    }
+
+    private void MergeCharacters(ProjectResponse refreshed)
+    {
+        var existing = characters.ToDictionary(character => character.Id, StringComparer.Ordinal);
+        foreach (var source in refreshed.Characters)
+        {
+            if (!existing.TryGetValue(source.CharacterId, out var draft))
+            {
+                draft = new CharacterDraft { Id = source.CharacterId, Name = source.Name };
+                characters.Add(draft);
+                savedCharacterNames[draft.Id] = source.Name;
+            }
+            else if (savedCharacterNames.TryGetValue(draft.Id, out var saved) && draft.Name == saved)
+            {
+                draft.Name = source.Name;
+                savedCharacterNames[draft.Id] = source.Name;
+            }
+            draft.References.Clear();
+            draft.References.AddRange(source.References.Select(reference => new UploadedReference(reference.ReferenceId, reference.FileName)));
+        }
+        foreach (var stale in characters.Where(character => refreshed.Characters.All(source => source.CharacterId != character.Id) &&
+                     savedCharacterNames.GetValueOrDefault(character.Id) == character.Name).ToArray())
+        {
+            characters.Remove(stale);
+            savedCharacterNames.Remove(stale.Id);
+        }
+    }
+
+    private async Task SaveCharacterAsync(CharacterDraft character)
+    {
+        if (isBusy || GenerationInProgress) return;
+        if (string.IsNullOrWhiteSpace(character.Name)) { error = "Le nom du personnage ne peut pas être vide."; return; }
+        isCharacterSaving = true;
+        error = null;
+        var editedName = character.Name;
+        try
+        {
+            var saved = await GenerationClient.UpdateCharacterAsync(ProjectId, character.Id, editedName.Trim(), cancellation.Token);
+            if (character.Name == editedName) character.Name = saved.Name;
+            savedCharacterNames[character.Id] = saved.Name;
+        }
+        catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
+        catch (Exception exception) when (IsRequestFailure(exception))
+        {
+            error = "Le nom n’a pas pu être enregistré. Votre modification est conservée ; réessayez.";
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        finally { isCharacterSaving = false; }
+    }
+
+    private async Task UploadReferencesAsync(CharacterDraft character, InputFileChangeEventArgs args)
+    {
+        if (isBusy || GenerationInProgress) return;
+        const string limitsMessage = "Choisissez au maximum 4 images PNG/JPEG, de 10 Mo maximum chacune.";
+        isCharacterSaving = true;
+        error = null;
+        try
+        {
+            if (args.FileCount > 4) { error = limitsMessage; return; }
+            var files = args.GetMultipleFiles(4);
+            if (files.Any(file => file.ContentType is not ("image/png" or "image/jpeg") || file.Size > 10 * 1024 * 1024))
+            {
+                error = limitsMessage;
+                return;
+            }
+            foreach (var file in files)
+            {
+                var uploaded = await GenerationClient.UploadCharacterReferenceAsync(ProjectId, character.Id, file, cancellation.Token);
+                character.References.Add(new(uploaded.ReferenceId, uploaded.FileName));
+            }
+        }
+        catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
+        catch (Exception exception) when (IsRequestFailure(exception) || exception is IOException or InvalidOperationException)
+        {
+            error = "La photo n’a pas pu être importée. Les photos déjà envoyées sont conservées ; réessayez.";
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        finally { isCharacterSaving = false; }
+    }
+
     private async Task GenerateRemainingAsync()
     {
+        if (isBusy || GenerationInProgress || HasUnsavedNames || ShowReadiness && HasUnsavedChapterChanges) return;
         isGenerating = true;
         error = null;
         try
@@ -484,7 +758,7 @@
                     {
                         ApplyPlan(
                             await GenerationClient.GetBookPlanAsync(ProjectId, cancellation.Token),
-                            markSaved: true);
+                            markSaved: false);
                     }
                     catch (Exception exception) when (IsRequestFailure(exception))
                     {
@@ -504,7 +778,7 @@
         }
         catch (Exception exception) when (IsRequestFailure(exception))
         {
-            error = exception.Message;
+            error = "La génération du livre n’a pas été confirmée. Votre travail est conservé ; actualisez la page pour vérifier les chapitres.";
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
@@ -643,7 +917,7 @@
             await Task.Delay(TimeSpan.FromSeconds(1), cancellation.Token);
             ApplyPlan(
                 await GenerationClient.GetBookPlanAsync(ProjectId, cancellation.Token),
-                markSaved: true);
+                markSaved: false);
         }
     }
 
@@ -680,12 +954,25 @@
         chapter.CharacterEvents,
         chapter.Continuity,
         chapter.Prose,
-        chapter.ImagePrompt)).ToArray());
+        chapter.ImagePrompt,
+        chapter.CharacterIds.ToArray())).ToArray());
 
     private void ApplyPlan(BookPlanResponse plan, bool markSaved = false, HashSet<string>? refreshImageIds = null)
     {
+        if (plan.Chapters.Count == 0 && plan.RequestedChapterCount is { } count &&
+            (requestedChapterCount != count || isPlanGenerationActive && !plan.IsGenerating))
+            chapterCountText = count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        requestedChapterCount = plan.RequestedChapterCount;
+        canResendKickoff = plan.CanResendKickoff;
+        kickoffOutcomeUnconfirmed = plan.KickoffOutcomeUnconfirmed;
+        retriableKickoffRequestId = plan.RetriableKickoffRequestId;
+        if (restartConfirmationRequestId != retriableKickoffRequestId)
+            restartConfirmationRequestId = null;
         isPlanGenerationActive = plan.IsGenerating;
-        planError = plan.Error;
+        isKickoff = plan.Kickoff;
+        kickoffAppliedAt = plan.KickoffAppliedAt;
+        planError = plan.Status == GenerationStatus.Failed || plan.Error is not null || plan.ErrorCode is not null
+            ? PlanFailureMessage(plan.ErrorCode) : null;
         planTraces = plan.Traces;
 
         var existingChapters = chapters.ToDictionary(chapter => chapter.Id, StringComparer.Ordinal);
@@ -709,6 +996,7 @@
                 existing.Continuity = merged.Continuity;
                 existing.Prose = merged.Prose;
                 existing.ImagePrompt = merged.ImagePrompt;
+                existing.CharacterIds = ReadCharacterLinks(merged.CharacterLinks);
                 existing.ProseStatus = source.ProseStatus;
                 existing.ProseError = source.ProseError;
                 existing.ProseTraces = source.ProseTraces;
@@ -748,6 +1036,7 @@
                     ProseError = source.ProseError,
                     ProseTraces = source.ProseTraces,
                     ImagePrompt = source.ImagePrompt,
+                    CharacterIds = (source.CharacterIds ?? []).ToList(),
                     ImageStatus = source.ImageStatus,
                     ImageError = source.ImageError,
                     ImageTraces = source.ImageTraces,
@@ -792,7 +1081,8 @@
         chapter.CharacterEvents,
         chapter.Continuity,
         chapter.Prose,
-        chapter.ImagePrompt);
+        chapter.ImagePrompt,
+        CharacterLinks(chapter.CharacterIds));
 
     private static ChapterValues ValuesOf(BookChapterResponse chapter) => new(
         chapter.Title,
@@ -800,7 +1090,8 @@
         chapter.CharacterEvents,
         chapter.Continuity,
         chapter.Prose,
-        chapter.ImagePrompt);
+        chapter.ImagePrompt,
+        CharacterLinks(chapter.CharacterIds ?? []));
 
     private static ChapterValues MergeValues(ChapterValues current, ChapterValues incoming, ChapterValues? saved) => new(
         WasEdited(current.Title, saved?.Title, saved is not null) ? current.Title : incoming.Title,
@@ -808,7 +1099,8 @@
         WasEdited(current.CharacterEvents, saved?.CharacterEvents, saved is not null) ? current.CharacterEvents : incoming.CharacterEvents,
         WasEdited(current.Continuity, saved?.Continuity, saved is not null) ? current.Continuity : incoming.Continuity,
         WasEdited(current.Prose, saved?.Prose, saved is not null) ? current.Prose : incoming.Prose,
-        WasEdited(current.ImagePrompt, saved?.ImagePrompt, saved is not null) ? current.ImagePrompt : incoming.ImagePrompt);
+        WasEdited(current.ImagePrompt, saved?.ImagePrompt, saved is not null) ? current.ImagePrompt : incoming.ImagePrompt,
+        WasEdited(current.CharacterLinks, saved?.CharacterLinks, saved is not null) ? current.CharacterLinks : incoming.CharacterLinks);
 
     private static ChapterValues MergeSavedValues(ChapterValues current, ChapterValues incoming, ChapterValues? saved) => new(
         WasEdited(current.Title, saved?.Title, saved is not null) ? saved!.Title : incoming.Title,
@@ -816,7 +1108,13 @@
         WasEdited(current.CharacterEvents, saved?.CharacterEvents, saved is not null) ? saved!.CharacterEvents : incoming.CharacterEvents,
         WasEdited(current.Continuity, saved?.Continuity, saved is not null) ? saved!.Continuity : incoming.Continuity,
         WasEdited(current.Prose, saved?.Prose, saved is not null) ? saved!.Prose : incoming.Prose,
-        WasEdited(current.ImagePrompt, saved?.ImagePrompt, saved is not null) ? saved!.ImagePrompt : incoming.ImagePrompt);
+        WasEdited(current.ImagePrompt, saved?.ImagePrompt, saved is not null) ? saved!.ImagePrompt : incoming.ImagePrompt,
+        WasEdited(current.CharacterLinks, saved?.CharacterLinks, saved is not null) ? saved!.CharacterLinks : incoming.CharacterLinks);
+
+    // Canonical set values make link equality independent of array identity or checkbox order.
+    private static string CharacterLinks(IEnumerable<string> ids) =>
+        System.Text.Json.JsonSerializer.Serialize(ids.Distinct(StringComparer.Ordinal).OrderBy(id => id, StringComparer.Ordinal));
+    private static List<string> ReadCharacterLinks(string links) => System.Text.Json.JsonSerializer.Deserialize<List<string>>(links) ?? [];
 
     private static bool WasEdited(string? current, string? saved, bool hasSavedValue) =>
         hasSavedValue && !string.Equals(current, saved, StringComparison.Ordinal);
@@ -844,10 +1142,10 @@
             while (isPlanGenerationActive)
             {
                 await Task.Delay(TimeSpan.FromSeconds(2), cancellation.Token);
-                var preserveDrafts = HasUnsavedChanges;
                 ApplyPlan(
                     await GenerationClient.GetBookPlanAsync(ProjectId, cancellation.Token),
-                    markSaved: !preserveDrafts);
+                    markSaved: false);
+                if (!isPlanGenerationActive && kickoffAppliedAt is not null) await RefreshCharactersAsync();
                 await InvokeAsync(StateHasChanged);
             }
         }
@@ -857,7 +1155,7 @@
         }
         catch (Exception exception) when (IsRequestFailure(exception))
         {
-            error = exception.Message;
+            error = "L’état de préparation n’a pas pu être actualisé. Actualisez la page pour vérifier le résultat ; votre travail est conservé.";
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
@@ -962,6 +1260,7 @@
         public string? ProseError { get; set; }
         public IReadOnlyList<AiGenerationTrace>? ProseTraces { get; set; }
         public string? ImagePrompt { get; set; }
+        public List<string> CharacterIds { get; set; } = [];
         public GenerationStatus ImageStatus { get; set; }
         public string? ImageError { get; set; }
         public IReadOnlyList<AiGenerationTrace>? ImageTraces { get; set; }
@@ -977,5 +1276,6 @@
         string CharacterEvents,
         string Continuity,
         string? Prose,
-        string? ImagePrompt);
+        string? ImagePrompt,
+        string CharacterLinks);
 }

@@ -42,6 +42,11 @@ public sealed partial class ComicPreparationWorkshopTests
         Assert.Contains("role=\"status\"", html);
         Assert.Contains("accept=\"image/png,image/jpeg\"", html);
         Assert.Contains("for=\"kickoff-photo-lea\"", html);
+        Assert.Contains("for=\"kickoff-name-lea\"", html);
+        Assert.Contains("id=\"kickoff-name-lea\"", html);
+        Assert.Contains("Enregistrer le nom", html);
+        Assert.Contains("4 fichiers par envoi · 10 Mo maximum par image.", html);
+        Assert.Contains("Apparaît dans les cases 1, 2, 3, 4, 5, 6", html);
         Assert.Contains(photos ? "1 photo(s)" : "Aucune photo", html);
         Assert.Contains("révision 1", html);
         if (generating) Assert.Contains("Une génération est déjà en cours.", html);

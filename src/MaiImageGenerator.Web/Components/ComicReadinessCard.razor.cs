@@ -31,7 +31,7 @@ public partial class ComicReadinessCard
     private ComicPreparationStageStatus? stage;
     private ComicScriptDraft? script;
     private ComicStoryboardWorkspace? workspace;
-    private readonly Dictionary<string, InputFile> photoInputs = [];
+    private readonly Dictionary<string, ReadinessCharacterRow> photoInputs = [];
     private ElementReference heading, confirmation, illustrateButton;
     private string? error, confirmMissing;
     private bool busy, initialized, needsReload;
@@ -93,7 +93,7 @@ public partial class ComicReadinessCard
 
     private ElementReference? FirstMissingPhotoInput() =>
         Characters.FirstOrDefault(character => character.References.Count == 0) is { } missing &&
-        photoInputs.TryGetValue(missing.Id, out var input) && !busy && !Locked ? input.Element : null;
+        photoInputs.TryGetValue(missing.Id, out var input) && !busy && !Locked ? input.PhotoElement : null;
 
     private void DismissPhotoConfirmation()
     {

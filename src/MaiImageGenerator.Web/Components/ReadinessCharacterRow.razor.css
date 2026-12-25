@@ -1,0 +1,10 @@
+.readiness-character { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; border-top: 1px solid var(--cp-border); padding-block: 16px; }
+.readiness-character > div { min-width: 0; }
+.readiness-character p { overflow-wrap: anywhere; }
+.readiness-character .text { width: 100%; min-height: 44px; }
+.readiness-character .btn { margin-top: 8px; min-height: 44px; white-space: normal; }
+.readiness-character ::deep input[type=file] { width: 100%; min-height: 44px; color: var(--cp-text); }
+.readiness-character ::deep input[type=file]::file-selector-button { min-height: 44px; background: var(--cp-panel-strong); color: var(--cp-text); border: 1px solid var(--cp-border); border-radius: 8px; cursor: pointer; }
+@media (max-width: 600px) {
+    .readiness-character { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+}

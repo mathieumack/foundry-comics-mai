@@ -143,6 +143,12 @@ public sealed class MaiImageGeneratorDbContext(
         project.OwnsOne(item => item.BookPlan, plan =>
         {
             plan.ToJsonProperty("bookPlan");
+            plan.Property(item => item.Kickoff).ToJsonProperty("kickoff");
+            plan.Property(item => item.KickoffAppliedAt).ToJsonProperty("kickoffAppliedAt");
+            plan.Property(item => item.RequestedChapterCount).ToJsonProperty("requestedChapterCount");
+            plan.Property(item => item.KickoffRequestedAt).ToJsonProperty("kickoffRequestedAt");
+            plan.Property(item => item.KickoffDispatchId).ToJsonProperty("kickoffDispatchId");
+            plan.Property(item => item.ErrorCode).ToJsonProperty("errorCode");
             plan.Property(item => item.GenerationRequestId).ToJsonProperty("generationRequestId");
             plan.Property(item => item.Status).HasConversion<string>();
             plan.Property(item => item.ImageGenerationRequestId).ToJsonProperty("imageGenerationRequestId");
@@ -151,6 +157,7 @@ public sealed class MaiImageGeneratorDbContext(
             plan.OwnsMany(item => item.Chapters, chapter =>
             {
                 chapter.ToJsonProperty("chapters");
+                chapter.Property(item => item.CharacterIds).ToJsonProperty("characterIds");
                 chapter.Property(item => item.ProseStatus).HasConversion<string>();
                 chapter.Property(item => item.ImageStatus).HasConversion<string>();
                 chapter.Property(item => item.ImageGenerationRequestId).ToJsonProperty("imageGenerationRequestId");

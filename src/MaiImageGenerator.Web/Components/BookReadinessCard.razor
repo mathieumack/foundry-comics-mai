@@ -1,0 +1,106 @@
+@if (AppliedAt is not null && !HasGeneratedContent)
+{
+    <section class="surface readiness-card" aria-labelledby="book-readiness-title" aria-busy="@(Locked || submitting ? "true" : "false")">
+        <h2 id="book-readiness-title" tabindex="-1" @ref="heading">Votre livre est prêt à être rédigé et illustré</h2>
+        <p class="hint">Plan, personnages et scènes à illustrer enregistrés. Aucun récit ni aucune image n’a encore été demandé.</p>
+        <p><strong>Plan</strong> · @ChapterCount chapitres <a class="review-link" href="#book-plan">Relire le plan</a></p>
+        <h3>Personnages</h3>
+        @if (Characters.Count == 0) { <p class="hint">Aucun personnage dans cette histoire.</p> }
+        @foreach (var character in Characters)
+        {
+            <ReadinessCharacterRow @key="character.Id" @ref="photoRows[character.Id]" Character="character" IdPrefix="book-kickoff"
+                                   Usage="@UsageLabel(character.Id)" Locked="@(Locked || submitting)"
+                                   NamesChanged="NameChangedAsync" SaveCharacter="SaveCharacter" Upload="Upload" />
+        }
+        <p id="book-final-hint">En cliquant, vous lancez la rédaction de chaque chapitre puis son illustration. Gardez cette page ouverte pendant la génération.</p>
+        @if (confirmMissing is not null)
+        {
+            <div class="readiness-confirmation" role="group" aria-labelledby="book-photo-confirmation-message" tabindex="-1" @ref="confirmation">
+                <p id="book-photo-confirmation-message">@MissingPhotoMessage</p>
+                <div class="row-actions">
+                    <button type="button" class="btn primary" disabled="@(!CanGenerate)" aria-describedby="book-final-hint book-disabled-reasons" @onclick="() => GenerateAsync(true)">Rédiger et illustrer quand même</button>
+                    <button type="button" class="btn quiet" disabled="@(Locked || submitting)" @onclick="DismissPhotoConfirmation">Ajouter les photos d’abord</button>
+                </div>
+            </div>
+        }
+        else
+        {
+            <button type="button" class="btn primary" disabled="@(!CanGenerate)" aria-describedby="book-final-hint book-disabled-reasons" @onclick="() => GenerateAsync(false)">Rédiger et illustrer le livre</button>
+        }
+        <div id="book-disabled-reasons">
+            @foreach (var reason in DisabledReasons) { <p class="hint" role="note">@reason</p> }
+        </div>
+    </section>
+}
+
+@code {
+    [Parameter] public DateTimeOffset? AppliedAt { get; set; }
+    [Parameter] public bool HasGeneratedContent { get; set; }
+    [Parameter] public int ChapterCount { get; set; }
+    [Parameter] public IReadOnlyList<CharacterDraft> Characters { get; set; } = [];
+    [Parameter] public IReadOnlyDictionary<string, string> CharacterUsage { get; set; } = new Dictionary<string, string>();
+    [Parameter] public bool Locked { get; set; }
+    [Parameter] public bool Generating { get; set; }
+    [Parameter] public bool EditorsDirty { get; set; }
+    [Parameter] public bool UnsavedNames { get; set; }
+    [Parameter] public EventCallback NamesChanged { get; set; }
+    [Parameter] public EventCallback<CharacterDraft> SaveCharacter { get; set; }
+    [Parameter] public EventCallback<(CharacterDraft Character, InputFileChangeEventArgs Args)> Upload { get; set; }
+    [Parameter] public EventCallback Generate { get; set; }
+    private readonly Dictionary<string, ReadinessCharacterRow> photoRows = [];
+    private ElementReference heading, confirmation;
+    private string? confirmMissing;
+    private bool submitting;
+    private bool? focusConfirmation;
+    private string MissingNames => string.Join(" et ", Characters.Where(character => character.References.Count == 0).Select(character => character.Name));
+    private string MissingPhotoMessage => $"{confirmMissing} {(Characters.Count(character => character.References.Count == 0) == 1 ? "n’a pas de photo : son" : "n’ont pas de photo : leur")} apparence pourra varier d’un chapitre à l’autre. Continuer ?";
+    private IEnumerable<string> DisabledReasons
+    {
+        get
+        {
+            if (UnsavedNames) yield return "Enregistrez les noms modifiés avant de rédiger et illustrer.";
+            if (EditorsDirty) yield return "Gardez les modifications des chapitres avant de rédiger et illustrer.";
+            if (Generating) yield return "Une génération est déjà en cours.";
+            if (Locked && !Generating || submitting) yield return "Une opération est en cours ; patientez avant de rédiger et illustrer.";
+        }
+    }
+    private bool CanGenerate => AppliedAt is not null && !HasGeneratedContent && ChapterCount > 0 && !DisabledReasons.Any();
+    private string UsageLabel(string id) => CharacterUsage.GetValueOrDefault(id) ?? "N’apparaît dans aucun chapitre";
+    protected override void OnParametersSet()
+    {
+        if (confirmMissing != MissingNames || !CanGenerate) confirmMissing = null;
+    }
+    private Task NameChangedAsync()
+    {
+        confirmMissing = null;
+        return NamesChanged.InvokeAsync();
+    }
+    private async Task GenerateAsync(bool confirmed)
+    {
+        if (!CanGenerate) return;
+        if (MissingNames.Length > 0 && (!confirmed || confirmMissing != MissingNames))
+        {
+            confirmMissing = MissingNames;
+            focusConfirmation = true;
+            return;
+        }
+        confirmMissing = null;
+        submitting = true;
+        try { await Generate.InvokeAsync(); }
+        finally { submitting = false; }
+    }
+    private void DismissPhotoConfirmation()
+    {
+        confirmMissing = null;
+        focusConfirmation = false;
+    }
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (focusConfirmation is not { } target) return;
+        focusConfirmation = null;
+        var element = target ? confirmation :
+            Characters.FirstOrDefault(character => character.References.Count == 0) is { } missing &&
+            photoRows.TryGetValue(missing.Id, out var row) && !Locked ? row.PhotoElement ?? heading : heading;
+        await element.FocusAsync();
+    }
+}

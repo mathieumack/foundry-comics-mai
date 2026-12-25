@@ -18,21 +18,9 @@
             @if (Characters.Count == 0) { <p class="hint">Aucun personnage dans cette histoire.</p> }
             @foreach (var character in Characters)
             {
-                <div class="readiness-character" @key="character.Id">
-                    <div>
-                        <label class="field" for="@($"kickoff-name-{character.Id}")">Nom du personnage</label>
-                        <input class="text" id="@($"kickoff-name-{character.Id}")" @bind="character.Name" @bind:event="oninput" @bind:after="NameChangedAsync" disabled="@(busy || Locked)" maxlength="200" />
-                        <button type="button" class="btn quiet" disabled="@(busy || Locked)" @onclick="() => SaveCharacter.InvokeAsync(character)">Enregistrer le nom</button>
-                    </div>
-                    <div>
-                        <p>@UsageLabel(character.Id)</p>
-                        <p class="hint">@(character.References.Count == 0 ? "Aucune photo" : $"{character.References.Count} photo(s)")</p>
-                        <label class="field" for="@($"kickoff-photo-{character.Id}")">Importer une photo (PNG ou JPEG)</label>
-                        <InputFile @ref="photoInputs[character.Id]" id="@($"kickoff-photo-{character.Id}")" accept="image/png,image/jpeg" multiple
-                                   disabled="@(busy || Locked)" OnChange="args => Upload.InvokeAsync((character, args))" />
-                        <p class="hint">4 fichiers par envoi · 10 Mo maximum par image.</p>
-                    </div>
-                </div>
+                <ReadinessCharacterRow @key="character.Id" @ref="photoInputs[character.Id]" Character="character"
+                                       Usage="@UsageLabel(character.Id)" Locked="@(busy || Locked)"
+                                       NamesChanged="NameChangedAsync" SaveCharacter="SaveCharacter" Upload="Upload" />
             }
             <p class="hint">En cliquant, vous approuvez ce storyboard (révision @storyboard.Revision) et lancez l’illustration.</p>
             @if (confirmMissing is not null)
