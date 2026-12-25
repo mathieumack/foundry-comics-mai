@@ -24,6 +24,14 @@ Scenes and their layout thumbnails update after each image download, before fina
 
 Validation includes the Web build, theme-script syntax and browser scenarios with mocked authentication/API responses: creation, character persistence, scene navigation guards, partial board failures and manual recovery, book editing/save failures, chapter actions, integer validation and narrow layouts. Automated Razor-rendering regressions additionally verify an image appearing while its board is `Processing` and while another image download is pending. Live Entra, SignalR reconnection and Azure generation still require integration checks for each environment; no usability or full accessibility audit is claimed.
 
+## Book kickoff interaction
+
+The implemented Book wizard adds a secondary **Tout préparer avec MAI** beside the unchanged primary plan action. The persisted preparation status describes plan, cast and illustration scenes without a percentage. It remains distinct from the foreground prose/image sequence. Known failure codes have French explanations with explicit retry and plain-plan fallback.
+
+Before any chapter contains prose or an image, a labelled readiness region exposes the chapter count/review link and shared character rows: editable name and explicit save, appearances, photo count and PNG/JPEG upload. The same row is extracted from comic readiness; comic approval and illustration behavior are unchanged. A persistent **Personnages et photos** disclosure remains after generation, and chapter character selection uses a checkbox fieldset with a legend.
+
+**Rédiger et illustrer le livre** explains the existing prose-then-image sequence and requires keeping the page open. Dirty chapters/names or running operations disable it with visible reasons. A named missing-photo confirmation is inline, not an approval gate. Existing selection, draft-preserving refresh, partial images and dictation remain intact. Controls use existing light/dark tokens, keyboard focus and at least 44 px targets, with wrapping at 390 px. The standalone prototype does not implement this new flow; rendering and browser evidence must be reported separately.
+
 ## Dictation interaction
 
 The implemented Blazor control is reusable across comic and book text fields; the standalone prototype does not simulate Speech. A visible text-labelled toggle is at least 44 px, keyboard operable, and exposes `aria-pressed` and a linked no-retention disclosure. Controls are siblings of labels, not nested buttons inside labels. Idle, recording, transcribing, successful insertion and recoverable failure are distinct states. A text recording indicator accompanies the timer; the decorative level meter is `aria-hidden`, with transitions removed by `prefers-reduced-motion`.

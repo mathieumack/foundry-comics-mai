@@ -33,6 +33,8 @@ public sealed class BookService
     private readonly ILogger<BookService> _logger;
     private readonly string _promptModel;
     private readonly string _imageModel;
+    private readonly IReferenceReader _references;
+    private readonly ImageComposer _composer;
 
     public BookService(
         OpenAIClient client,
@@ -42,6 +44,8 @@ public sealed class BookService
         BlobServiceClient blobServiceClient,
         BookPlanGenerationQueue generationQueue,
         ImageGenerationCoordinator imageGeneration,
+        IReferenceReader references,
+        ImageComposer composer,
         ILogger<BookService> logger)
     {
         _client = client.GetChatClient(options.Value.PromptModel);
@@ -53,12 +57,15 @@ public sealed class BookService
         _logger = logger;
         _promptModel = options.Value.PromptModel;
         _imageModel = options.Value.ImageModel;
+        _references = references;
+        _composer = composer;
     }
 
     public async Task<BookPlanResponse> GeneratePlanAsync(
         ProjectDocument project,
         int chapterCount,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool kickoff = false)
     {
         EnsureBook(project);
         BookImageGenerationLease.EnsureInactive(project);
@@ -66,6 +73,12 @@ public sealed class BookService
         {
             throw new ArgumentException($"A book plan requires between 1 and {MaximumChapterCount} chapters.");
         }
+
+        if (kickoff && (project.DeletionRequestedAt is not null || project.BookPlan?.Chapters.Count > 0))
+            throw new DbUpdateConcurrencyException("Book kickoff requires a pristine book.");
+        if (kickoff && project.BookPlan is { Status: GenerationStatus.Pending or GenerationStatus.Processing,
+                GenerationRequestId: not null })
+            return ToResponse(project);
 
         var requestId = Guid.NewGuid().ToString("N");
         using var operationScope = _logger.BeginScope("OperationId:{OperationId} ProjectId:{ProjectId}",
@@ -75,8 +88,23 @@ public sealed class BookService
         project.BookPlan.Status = GenerationStatus.Pending;
         project.BookPlan.Prompt = null;
         project.BookPlan.Error = null;
-        await OperationTelemetry.TrackAsync(_logger, "SubmitBookPlan", "PersistPendingPlan", "Database",
-            () => SaveAsync(project, cancellationToken), cancellationToken);
+        project.BookPlan.ErrorCode = null;
+        project.BookPlan.Kickoff = kickoff;
+        try
+        {
+            await OperationTelemetry.TrackAsync(_logger, "SubmitBookPlan", "PersistPendingPlan", "Database",
+                () => SaveAsync(project, cancellationToken), cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException) when (kickoff)
+        {
+            var current = await LoadCurrentProjectAsync(project, cancellationToken);
+            if (current?.BookPlan is { Status: GenerationStatus.Pending or GenerationStatus.Processing,
+                    GenerationRequestId: not null } && current.BookPlan.Chapters.Count == 0 &&
+                current.Type == ProjectType.Book && current.DeletionRequestedAt is null &&
+                !BookImageGenerationLease.IsActive(current, DateTimeOffset.UtcNow))
+                return ToResponse(current);
+            throw;
+        }
 
         try
         {
@@ -86,6 +114,7 @@ public sealed class BookService
                 ProjectId = project.Id,
                 OwnerId = project.OwnerId,
                 ChapterCount = chapterCount,
+                Kickoff = kickoff,
                 TraceParent = OperationTelemetry.CurrentTraceParent
             };
             await OperationTelemetry.TrackAsync(_logger, "SubmitBookPlan", "Enqueue", "Queue",
@@ -95,6 +124,7 @@ public sealed class BookService
         {
             project.BookPlan.Status = GenerationStatus.Failed;
             project.BookPlan.Error = "The book plan could not be queued. Retry planning to try again.";
+            project.BookPlan.ErrorCode = "queue-failed";
             project.UpdatedAt = DateTimeOffset.UtcNow;
             await OperationTelemetry.TrackAsync(_logger, "SubmitBookPlan", "PersistFailure", "Database",
                 () => _dbContext.SaveChangesAsync(CancellationToken.None), CancellationToken.None);
@@ -123,6 +153,10 @@ public sealed class BookService
         }
 
         var existing = project.BookPlan?.Chapters.ToDictionary(chapter => chapter.Id, StringComparer.Ordinal) ?? [];
+        var characterIds = project.Characters.Select(character => character.Id).ToHashSet(StringComparer.Ordinal);
+        if (request.Chapters.Any(chapter => chapter.CharacterIds is { } ids &&
+                (ids.Any(id => !characterIds.Contains(id)) || ids.Distinct(StringComparer.Ordinal).Count() != ids.Count)))
+            throw new ArgumentException("A chapter contains an invalid project character.");
         var chapters = request.Chapters
             .OrderBy(chapter => chapter.Number)
             .Select((chapter, index) =>
@@ -152,6 +186,7 @@ public sealed class BookService
                     ImageError = saved?.ImageError,
                     ImageGenerationRequestId = saved?.ImageGenerationRequestId,
                     ImageGenerationStartedAt = saved?.ImageGenerationStartedAt,
+                    CharacterIds = chapter.CharacterIds?.ToList() ?? saved?.CharacterIds.ToList() ?? [],
                     ProseTraces = saved?.ProseTraces.Select(AiTraceCapture.Clone).ToList() ?? [],
                     ImageTraces = saved?.ImageTraces.Select(AiTraceCapture.Clone).ToList() ?? []
                 };
@@ -162,6 +197,7 @@ public sealed class BookService
         project.BookPlan.Chapters = chapters;
         project.BookPlan.Status = GenerationStatus.Completed;
         project.BookPlan.Error = null;
+        project.BookPlan.ErrorCode = null;
         await SaveAsync(project, cancellationToken);
         return ToResponse(project);
     }
@@ -356,11 +392,19 @@ public sealed class BookService
                         $"chapter-{chapter.Id}.png");
                     try
                     {
+                        var linked = project.Characters.Where(character =>
+                            chapter.CharacterIds.Contains(character.Id, StringComparer.Ordinal)).ToArray();
+                        if (chapter.CharacterIds.Any(id => linked.All(character => character.Id != id)))
+                            throw new InvalidOperationException("A linked chapter character was not found.");
+                        var sheet = await BuildChapterReferenceSheetAsync(project.OwnerId, linked, token);
+                        var prompt = sheet is null ? chapter.ImagePrompt! :
+                            $"Use the reference sheet only as identity guidance for {string.Join(", ", linked.Select(character => character.Name))}. " +
+                            $"Preserve their identity and create this new scene: {chapter.ImagePrompt}";
                         image = await _imageGeneration.ExecuteWithRetryAsync(
                             "book-chapter",
                             retryToken => _imageGenerator.GenerateAsync(
-                                chapter.ImagePrompt!,
-                                null,
+                                prompt,
+                                sheet,
                                 retryToken,
                                 workItem.Trace),
                             IsTransient,
@@ -438,6 +482,25 @@ public sealed class BookService
         }
 
         return ToResponse(project);
+    }
+
+    private async Task<byte[]?> BuildChapterReferenceSheetAsync(
+        string ownerId, IReadOnlyList<ProjectCharacter> characters, CancellationToken token)
+    {
+        var streams = new List<Stream>();
+        try
+        {
+            foreach (var referenceId in characters.SelectMany(character => character.References)
+                         .Select(reference => reference.Id).Distinct(StringComparer.Ordinal))
+                streams.Add(await _references.OpenReadAsync(ownerId, referenceId, token)
+                    ?? throw new InvalidOperationException("A character photo was not found."));
+            return streams.Count == 0 ? null : await _composer.BuildReferenceSheetAsync(streams, token);
+        }
+        finally
+        {
+            foreach (var stream in streams)
+                await stream.DisposeAsync();
+        }
     }
 
     private static bool IsTransient(Exception exception) =>
@@ -593,8 +656,12 @@ public sealed class BookService
                 chapter.ImageStatus,
                 chapter.ImageError,
                 chapter.ProseTraces.ToArray(),
-                chapter.ImageTraces.ToArray())).ToArray(),
-            plan.Traces.ToArray());
+                chapter.ImageTraces.ToArray(),
+                chapter.CharacterIds.ToArray())).ToArray(),
+            plan.Traces.ToArray(),
+            plan.KickoffAppliedAt,
+            plan.ErrorCode,
+            plan.Kickoff);
     }
 
 }

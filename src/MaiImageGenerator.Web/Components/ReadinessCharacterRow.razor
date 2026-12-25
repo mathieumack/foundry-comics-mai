@@ -1,0 +1,28 @@
+<div class="readiness-character">
+    <div>
+        <label class="field" for="@($"{IdPrefix}-name-{Character.Id}")">Nom du personnage</label>
+        <input class="text" id="@($"{IdPrefix}-name-{Character.Id}")" @bind="Character.Name" @bind:event="oninput"
+               @bind:after="() => NamesChanged.InvokeAsync()" disabled="@Locked" maxlength="200" />
+        <button type="button" class="btn quiet" disabled="@Locked" @onclick="() => SaveCharacter.InvokeAsync(Character)">Enregistrer le nom</button>
+    </div>
+    <div>
+        <p>@Usage</p>
+        <p class="hint">@(Character.References.Count == 0 ? "Aucune photo" : $"{Character.References.Count} photo(s)")</p>
+        <label class="field" for="@($"{IdPrefix}-photo-{Character.Id}")">Importer une photo (PNG ou JPEG)</label>
+        <InputFile @ref="photoInput" id="@($"{IdPrefix}-photo-{Character.Id}")" accept="image/png,image/jpeg" multiple
+                   disabled="@Locked" OnChange="args => Upload.InvokeAsync((Character, args))" />
+        <p class="hint">4 fichiers par envoi · 10 Mo maximum par image.</p>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public CharacterDraft Character { get; set; } = default!;
+    [Parameter] public string IdPrefix { get; set; } = "kickoff";
+    [Parameter] public string? Usage { get; set; }
+    [Parameter] public bool Locked { get; set; }
+    [Parameter] public EventCallback NamesChanged { get; set; }
+    [Parameter] public EventCallback<CharacterDraft> SaveCharacter { get; set; }
+    [Parameter] public EventCallback<(CharacterDraft Character, InputFileChangeEventArgs Args)> Upload { get; set; }
+    private InputFile? photoInput;
+    public ElementReference? PhotoElement => photoInput?.Element;
+}

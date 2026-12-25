@@ -14,10 +14,15 @@ public interface IReferenceLookup
     Task<ReferenceDocument?> GetAsync(string ownerId, string referenceId, CancellationToken cancellationToken);
 }
 
+public interface IReferenceReader
+{
+    Task<Stream?> OpenReadAsync(string ownerId, string referenceId, CancellationToken cancellationToken);
+}
+
 public sealed class ReferenceService(
     MaiImageGeneratorDbContext dbContext,
     BlobServiceClient blobServiceClient,
-    ILogger<ReferenceService>? logger = null) : IReferenceLookup
+    ILogger<ReferenceService>? logger = null) : IReferenceLookup, IReferenceReader
 {
     public const long MaximumFileLength = 10 * 1024 * 1024;
 

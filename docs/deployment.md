@@ -4,6 +4,10 @@ Language: **English** | [Français](deployment.fr.md)
 
 This workflow provisions a billable educational environment solely for discovering Azure services and MAI models. It is not a production deployment recommendation. Read [requirements](requirements.md) and the [responsible AI FAQ](responsible-ai.md) first.
 
+## Book kickoff rolling upgrade
+
+Deploy the updated `bookplanjob`/Jobs consumer before enabling the updated API's book kickoff producer. The schema-1 message flag and document fields are additive: an older job ignores `Kickoff` and creates a plain plan, which the Web displays without a cast. Existing ordinary plans, chapters and photos require no migration. This ordering does not add infrastructure, a queue or a deployment workflow; see [book kickoff architecture](architecture.md#book-kickoff).
+
 ## 1. Authenticate
 
 Azure Developer CLI manages the environment and deployment. Azure CLI is also required by the capability-host detection hook and to resolve the deployment principal.

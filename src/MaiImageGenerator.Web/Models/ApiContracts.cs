@@ -24,7 +24,7 @@ public enum ProjectType
     Book
 }
 
-public sealed record GenerateBookPlanRequest(int ChapterCount);
+public sealed record GenerateBookPlanRequest(int ChapterCount, bool Kickoff = false);
 
 public sealed record UpdateBookPlanRequest(IReadOnlyList<BookChapterRequest> Chapters);
 
@@ -36,14 +36,18 @@ public sealed record BookChapterRequest(
     string CharacterEvents,
     string Continuity,
     string? Prose,
-    string? ImagePrompt);
+    string? ImagePrompt,
+    IReadOnlyList<string>? CharacterIds = null);
 
 public sealed record BookPlanResponse(
     GenerationStatus Status,
     bool IsGenerating,
     string? Error,
     IReadOnlyList<BookChapterResponse> Chapters,
-    IReadOnlyList<AiGenerationTrace>? Traces = null);
+    IReadOnlyList<AiGenerationTrace>? Traces = null,
+    DateTimeOffset? KickoffAppliedAt = null,
+    string? ErrorCode = null,
+    bool Kickoff = false);
 
 public sealed record BookChapterResponse(
     string Id,
@@ -61,7 +65,8 @@ public sealed record BookChapterResponse(
     GenerationStatus ImageStatus,
     string? ImageError,
     IReadOnlyList<AiGenerationTrace>? ProseTraces = null,
-    IReadOnlyList<AiGenerationTrace>? ImageTraces = null);
+    IReadOnlyList<AiGenerationTrace>? ImageTraces = null,
+    IReadOnlyList<string>? CharacterIds = null);
 
 public sealed record ProjectCharacterResponse(
     string CharacterId,

@@ -768,11 +768,20 @@ public sealed class ProjectsController(
                 return Accepted(await bookService.GeneratePlanAsync(
                     result.Project!,
                     request.ChapterCount,
-                    cancellationToken));
+                    cancellationToken,
+                    request.Kickoff));
             }
             catch (ArgumentException exception)
             {
                 return InvalidBook(exception);
+            }
+            catch (DbUpdateConcurrencyException) when (request.Kickoff)
+            {
+                return Conflict(new ProblemDetails
+                {
+                    Title = "Book kickoff conflict",
+                    Detail = "The book already has chapters or changed during submission. Reload before preparing it."
+                });
             }
         }
 

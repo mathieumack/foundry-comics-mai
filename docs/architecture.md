@@ -329,7 +329,7 @@ The worker requests regular panels at 1024 x 1024 and full-width slots at 1365 x
 ### Image invocation paths
 
 - **Comic panels:** the board job optionally rewrites frozen context and scene text with an Agent Framework chat agent. Snapshot-backed runs resolve selected characters and retained reference bytes from their accepted snapshot, not current project metadata, then combine references into a sheet. Legacy runs retain the historical live-reference path. Text-only generation calls `/mai/v1/images/generations` with integer `width` and `height`; reference-guided generation uses the image-edit SDK operation against `/mai/v1` with multipart `size`. Image requests use the Cognitive Services token scope.
-- **Chapter illustrations:** `BookService` uses the saved image prompt or constructs one from context, title, summary, and continuity. It passes no reference sheet to the API's `FoundryImageGenerator`, which calls `/mai/v1/images/generations` with integer `width` and `height` for a 1024 x 1024 image.
+- **Chapter illustrations:** `BookService` uses the saved image prompt or constructs one from context, title, summary, and continuity. It reads only linked characters' photos in the owner's partition and composes an optional identity reference sheet. With a sheet, `FoundryImageGenerator` uses its existing image-edit path; without links/photos it keeps `/mai/v1/images/generations` and integer `width`/`height` for a 1024 x 1024 image. Identity guidance augments only the outgoing prompt, not the saved scene. Missing photos fail their chapter independently.
 - **Text:** API/job chat agents use `/openai/v1/` with the `https://ai.azure.com/.default` token scope.
 
 Both image paths save private artifacts in `generations`. Chapter regeneration overwrites a stable image path; a new comic board gets a new generation ID.
@@ -494,7 +494,10 @@ sequenceDiagram
     opt Explicit illustration action
         Web->>API: Generate selected chapter image
         API->>DB: Save image prompt and Processing state
-        API->>Image: POST /mai/v1/images/generations without references
+        opt Linked characters have photos
+            API->>Blob: Read owner-scoped linked photos and compose reference sheet
+        end
+        API->>Image: Generate image with optional identity reference sheet
         API->>Blob: Save stable owner-scoped chapter PNG
         API->>DB: Save image reference or independent error
         API-->>Web: Saved stage result
@@ -515,6 +518,16 @@ sequenceDiagram
 ```
 
 Books are `ProjectDocument` values with `Type=Book`. The embedded plan retains its request ID, prompt, status, stable ordered chapters, planning fields, prose, illustration prompt/reference, and independent prose/image states. Planning is durable and browser-polled; prose/images are foreground API operations coordinated explicitly by Web. Generate-missing keeps continuity-dependent prose sequential, then batches missing illustrations with bounded concurrency and polling. Keeping Cosmos checkpoints does not make those calls durable workflow activities.
+
+### Book kickoff
+
+The schema-1 plan message has additive `Kickoff=false`; the existing generate endpoint accepts the matching optional flag. Kickoff requires a book without chapters and returns a current Pending/Processing request instead of queuing another. The document stores its mode so reopening can display the correct progress. Ordinary planning/recreation remains distinct.
+
+The kickoff worker reads `SourceIdea` at execution and sends one text-only request with context and at most 32 existing character IDs/names, using a dedicated no-automatic-retry client. Neither its message nor its new checkpoint stores another idea/brief. The `book-kickoff` trace retains only existing allowlisted metadata. The resolver applies the comic cast/name rules (up to six new members), exact chapter count, required notes, known/used character links and a plain optional illustration scene of at most 1,500 characters. Empty scenes retain the existing default image prompt. Cast and chapter IDs are stable within the request.
+
+Processing/call reservation is persisted before the model call. Validated chapters, new cast, resolved `CharacterIds`, Completed status and `KickoffAppliedAt` are committed in one ETag-guarded project write. An already-applied delivery does not bill or apply again. On conflict, the worker reloads and preserves concurrent author changes; failure-only saves cannot contain a rejected candidate. Stable `provider-failed`, `provider-timeout`, `content-safety-rejected`, `invalid-output`, `inputs-changed` and `queue-failed` codes map to French Web messages; sanitized English Error text remains for old clients. Terminal failures require explicit retry with a new request. Process loss after reservation may leave uncertain status; no exactly-once billing or whole-book recovery is claimed.
+
+`CharacterIds`, kickoff metadata and errors are additive owned fields. Old messages default to plain planning; old chapters have no links. Omitted character IDs in an old save request preserve saved links; explicit lists replace them after project-character validation. Ordinary plan recreation retains links with prior chapter work. The readiness card and persistent cast/photo disclosure reuse the comic character row; the final action still uses the existing browser-coordinated prose/image sequence, without a new approval gate. Deploy Jobs before enabling the API producer; an older worker ignores the flag and produces an ordinary plan without a cast.
 
 A fresh persisted book batch lease plus each chapter's `Processing` state, request ID, and start timestamp prevent competing aggregate writers and duplicate provider calls; the project ETag arbitrates simultaneous lease acquisition. All API project mutations and the plan worker reject an active lease. A foreground batch has a three-minute deadline beneath Container Apps' four-minute ingress limit; it returns completed checkpoints and resets unfinished chapters to `Pending` for the next batch. The 30-minute lease covers process loss, while browser cancellation resets unfinished work immediately.
 
@@ -539,7 +552,7 @@ The `core` Cosmos database contains `projects`, `documents`, and `references`, a
 | Blob `generations` | `<sha256-owner-prefix>/<generation-or-book-id-N>/panel-NN.png`, `board.png`, immutable panel/composition command PNGs, `chapter-<chapter-id>.png`, or retained `input-<reference-id>-<content-sha256>`. |
 | Board message, schema 3 (schema 2 readable) | `BoardId`, `RunId`, `OwnerId`, `ProjectId`, `RewritePrompt`; snapshot values are authoritative. |
 | Panel/composition message, schema 4 | Existing owner/project/run IDs plus `Operation`, `CommandId`, `PanelNumber`, `Revision`; persisted command inputs are authoritative. |
-| Book plan message, schema 1 | `JobType=book-plan`, `RequestId`, `OwnerId`, `ProjectId`, `ChapterCount`. |
+| Book plan message, schema 1 | `JobType=book-plan`, `RequestId`, `OwnerId`, `ProjectId`, `ChapterCount`, optional `Kickoff=false`. No idea or photo payload. |
 
 The owner hash avoids embedding raw owner identifiers in blob paths; it is not authorization. Comic panels reference project character IDs; Book projects reject board creation. Layouts are persisted as Standard, Storyline, Dynamic 1, or Dynamic 2. Review queue-schema compatibility explicitly because deployed API/worker revisions can overlap.
 

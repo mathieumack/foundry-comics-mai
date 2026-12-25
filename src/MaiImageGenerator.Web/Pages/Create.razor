@@ -65,6 +65,10 @@
                 <p class="hint">MAI écrit le scénario, crée les personnages et prépare le storyboard. Il ne vous restera qu'à ajouter les photos.</p>
                 <p class="hint">Pour tout préparer avec MAI : @KickoffSize octets sur 32 768 pour l’idée encodée deux fois, le brief et le contexte (10 000 caractères maximum pour l’idée).</p>
             }
+            else
+            {
+                <p class="hint">MAI écrit le plan, crée les personnages et propose une scène à illustrer par chapitre. Il ne vous restera qu'à ajouter les photos.</p>
+            }
         }
         @if (error is not null) { <div class="error" role="alert">@error</div> }
         @if (createdProject is not null && error is not null)
@@ -77,6 +81,10 @@
             @if (step == 3 && type == ProjectType.Comic)
             {
                 <button class="btn" disabled="@isBusy" @onclick="() => NextAsync(prepareComic: true)">Tout préparer avec MAI</button>
+            }
+            else if (step == 3 && type == ProjectType.Book)
+            {
+                <button class="btn" disabled="@isBusy" @onclick="() => NextAsync(prepareBook: true)">Tout préparer avec MAI</button>
             }
             <button class="btn primary" disabled="@isBusy" @onclick="() => NextAsync()">@(step == 1 ? "Choisir mon univers" : step == 2 ? "Voir mon récapitulatif" : type == ProjectType.Comic ? "Ouvrir mon scénario" : "Préparer mon plan")<RadzenIcon Icon="arrow_forward" /></button>
         </div>
@@ -122,8 +130,9 @@
         else if (createdProject is null) step--;
         else error = "Le projet est déjà créé. Ouvrez-le ou réessayez la préparation de son plan.";
     }
-    private async Task NextAsync(bool prepareComic = false)
+    private async Task NextAsync(bool prepareComic = false, bool prepareBook = false)
     {
+        if (isBusy) return;
         error = null;
         if (step == 1)
         {
@@ -151,7 +160,7 @@
             }
             createdProject ??= await GenerationClient.CreateProjectAsync(new CreateProjectRequest(title.Trim(), Context, type, idea.Trim()), cancellation.Token);
             if (type == ProjectType.Book)
-                await GenerationClient.GenerateBookPlanAsync(createdProject.ProjectId, new GenerateBookPlanRequest(chapterCount), cancellation.Token);
+                await GenerationClient.GenerateBookPlanAsync(createdProject.ProjectId, new GenerateBookPlanRequest(chapterCount, Kickoff: prepareBook), cancellation.Token);
             else
             {
                 if (prepareComic)
@@ -166,16 +175,22 @@
         catch (Exception exception) when (exception is GenerationApiException or HttpRequestException)
         {
             var status = exception is GenerationApiException apiError ? apiError.StatusCode : ((HttpRequestException)exception).StatusCode;
-            error = prepareComic && createdProject is not null &&
+            error = type == ProjectType.Book
+                ? createdProject is not null
+                    ? "La préparation du livre n’a pas été confirmée. Réessayez ou ouvrez le livre pour vérifier son état."
+                    : "La création du livre n’a pas été confirmée. Vérifiez votre liste de projets avant de réessayer."
+                : prepareComic && createdProject is not null &&
                 ((int?)status is >= 500 and <= 599 || status is null && exception is HttpRequestException)
                 ? UnconfirmedPreparation : exception.Message;
         }
-        catch (OperationCanceledException exception)
+        catch (OperationCanceledException)
         {
             if (!cancellation.IsCancellationRequested)
                 error = prepareComic && createdProject is not null ? UnconfirmedPreparation :
                     type == ProjectType.Comic ? "La création du projet n’a pas été confirmée. Vérifiez votre liste de projets et raccourcissez votre idée avant de réessayer." :
-                    exception.Message;
+                    createdProject is not null
+                        ? "La préparation du livre n’a pas été confirmée. Réessayez ou ouvrez le livre pour vérifier son état."
+                        : "La création du livre n’a pas été confirmée. Vérifiez votre liste de projets avant de réessayer.";
         }
         finally { isBusy = false; }
     }

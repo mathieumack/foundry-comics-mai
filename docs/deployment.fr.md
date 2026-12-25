@@ -4,6 +4,10 @@ Langue : [English](deployment.md) | **Français**
 
 Ce workflow provisionne un environnement pédagogique facturable, exclusivement pour découvrir les services Azure et les modèles MAI. Il ne constitue pas une recommandation de déploiement en production. Lisez d’abord les [prérequis](requirements.fr.md) et la [FAQ sur l’IA responsable](responsible-ai.fr.md).
 
+## Mise à niveau progressive de la préparation des livres
+
+Déployez le consommateur Jobs/`bookplanjob` mis à jour avant d’activer le producteur Kickoff de livres de la nouvelle API. L’indicateur du message de schéma 1 et les champs du document sont additifs : une ancienne tâche ignore `Kickoff` et crée un plan simple que le Web affiche sans distribution. Les plans ordinaires, chapitres et photos existants ne nécessitent aucune migration. Cet ordre n’ajoute ni infrastructure, ni file, ni workflow de déploiement ; consultez l’[architecture de préparation des livres](architecture.fr.md#préparation-initiale-des-livres).
+
 ## 1. S’authentifier
 
 Azure Developer CLI gère l’environnement et le déploiement. Azure CLI est également nécessaire au hook de détection de l’hôte de capacités et pour déterminer le principal de déploiement.

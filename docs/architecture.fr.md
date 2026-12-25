@@ -329,7 +329,7 @@ Le worker demande les cases ordinaires en 1024 x 1024 et les emplacements pleine
 ### Chemins d’invocation des images
 
 - **Cases de BD :** la tâche de planche réécrit éventuellement le contexte figé et le texte de scène avec un agent conversationnel Agent Framework. Les exécutions fondées sur un instantané résolvent les personnages sélectionnés et les octets de référence conservés depuis leur instantané accepté, et non depuis les métadonnées courantes du projet, puis combinent les références en une planche de référence. Les anciennes exécutions conservent le chemin historique utilisant les références en cours. La génération à partir du texte seul appelle `/mai/v1/images/generations` avec les entiers `width` et `height` ; la génération guidée par références utilise l’opération de retouche d’image du SDK sur `/mai/v1` avec `size` en multipart. Les requêtes d’images utilisent l’étendue de jeton Cognitive Services.
-- **Illustrations de chapitres :** `BookService` utilise le prompt d’image enregistré ou en construit un à partir du contexte, du titre, du résumé et de la continuité. Il ne transmet aucune planche de référence au `FoundryImageGenerator` de l’API, qui appelle `/mai/v1/images/generations` avec les entiers `width` et `height` pour une image de 1024 x 1024.
+- **Illustrations de chapitres :** `BookService` utilise le prompt d’image enregistré ou en construit un à partir du contexte, du titre, du résumé et de la continuité. Il lit seulement les photos des personnages liés dans la partition du propriétaire et compose une fiche d’identité de référence facultative. Avec une fiche, `FoundryImageGenerator` utilise son parcours d’édition d’image existant ; sans liens/photos, il conserve `/mai/v1/images/generations` et les entiers `width`/`height` pour une image de 1024 x 1024. Le guidage d’identité complète uniquement le prompt envoyé, pas la scène enregistrée. Une photo manquante fait échouer son chapitre indépendamment.
 - **Texte :** les agents conversationnels de l’API/des tâches utilisent `/openai/v1/` avec l’étendue de jeton `https://ai.azure.com/.default`.
 
 Les deux chemins d’images enregistrent des artefacts privés dans `generations`. La régénération d’un chapitre écrase un chemin d’image stable ; une nouvelle planche de BD reçoit un nouvel ID de génération.
@@ -496,7 +496,10 @@ sequenceDiagram
     opt Action explicite d’illustration
         Web->>API: Générer l’image du chapitre sélectionné
         API->>DB: Enregistrer le prompt d’image et l’état Processing
-        API->>Image: POST /mai/v1/images/generations sans références
+        opt Les personnages liés ont des photos
+            API->>Blob: Lire les photos liées du propriétaire et composer la fiche
+        end
+        API->>Image: Générer avec une fiche d’identité de référence facultative
         API->>Blob: Enregistrer le PNG stable du chapitre limité au propriétaire
         API->>DB: Enregistrer la référence d’image ou l’erreur indépendante
         API-->>Web: Résultat d’étape enregistré
@@ -517,6 +520,16 @@ sequenceDiagram
 ```
 
 Les livres sont des valeurs `ProjectDocument` avec `Type=Book`. Le plan intégré conserve son ID de requête, son prompt, son état, des chapitres stables ordonnés, les champs de planification, le texte, le prompt/la référence d’illustration et les états indépendants du texte/de l’image. La planification est durable et interrogée par le navigateur ; le texte/les images sont des opérations API au premier plan coordonnées explicitement par Web. La génération des éléments manquants garde séquentiels les textes dépendant de la continuité, puis traite les illustrations manquantes par lots avec une concurrence bornée et une interrogation périodique. Conserver des points de contrôle Cosmos ne transforme pas ces appels en activités de workflow durables.
+
+### Préparation initiale des livres
+
+Le message de plan de schéma 1 possède le champ additif `Kickoff=false` ; le point de terminaison de génération existant accepte le même indicateur facultatif. Kickoff exige un livre sans chapitres et renvoie la requête Pending/Processing actuelle au lieu d’en mettre une autre en file. Le document conserve le mode afin d’afficher la bonne progression à la réouverture. La planification/recréation ordinaire reste distincte.
+
+Le worker lit `SourceIdea` à l’exécution et envoie une seule requête textuelle avec le contexte et au plus 32 identifiants/noms existants, au moyen d’un client dédié sans réessai automatique. Ni le message ni le nouveau point de contrôle ne stockent une deuxième idée/brief. La trace `book-kickoff` ne conserve que les métadonnées autorisées existantes. Le résolveur applique les règles de distribution/noms des BD (au plus six nouveaux personnages), le nombre exact de chapitres, les notes obligatoires, les liens connus/utilisés et une scène d’illustration textuelle facultative de 1 500 caractères maximum. Une scène vide conserve le prompt d’image par défaut. Les identifiants des personnages et chapitres sont stables pour la requête.
+
+La réservation de traitement/appel est persistée avant le modèle. Chapitres validés, nouveaux personnages, `CharacterIds` résolus, état Completed et `KickoffAppliedAt` sont enregistrés en une seule écriture de projet protégée par ETag. Une livraison déjà appliquée n’est ni refacturée ni réappliquée. En cas de conflit, le worker recharge et conserve les modifications concurrentes ; une sauvegarde d’échec ne peut contenir la proposition rejetée. Les codes stables `provider-failed`, `provider-timeout`, `content-safety-rejected`, `invalid-output`, `inputs-changed` et `queue-failed` correspondent à des messages Web français ; le texte Error anglais assaini reste disponible aux anciens clients. Un échec terminal exige un réessai explicite avec une nouvelle requête. Une perte de processus après réservation peut laisser un état incertain ; aucune facturation exactement une fois ni reprise du livre entier n’est revendiquée.
+
+`CharacterIds`, métadonnées Kickoff et erreurs sont des champs intégrés additifs. Les anciens messages utilisent la planification simple ; les anciens chapitres n’ont pas de liens. Une ancienne requête de sauvegarde omettant les identifiants de personnages conserve les liens ; une liste explicite les remplace après validation dans le projet. La recréation ordinaire garde les liens avec le travail existant des chapitres. La carte de préparation et le volet persistant personnages/photos réutilisent la ligne BD ; l’action finale conserve la séquence texte/images coordonnée par le navigateur, sans nouvelle approbation. Déployez Jobs avant d’activer le producteur API ; un ancien worker ignore le champ et produit un plan ordinaire sans distribution.
 
 Un bail récent de lot de livre persisté, ainsi que l’état `Processing`, l’ID de requête et l’horodatage de début de chaque chapitre, empêchent les écritures concurrentes sur l’agrégat et les appels fournisseur en double ; l’ETag du projet arbitre l’acquisition simultanée du bail. Toutes les mutations de projet par l’API et le worker de plan refusent un bail actif. Un lot au premier plan a un délai de trois minutes, inférieur à la limite d’entrée de quatre minutes de Container Apps ; il renvoie les points de contrôle terminés et réinitialise les chapitres inachevés à `Pending` pour le lot suivant. Le bail de 30 minutes couvre la perte du processus, tandis que l’annulation du navigateur réinitialise immédiatement le travail inachevé.
 
@@ -541,7 +554,7 @@ La base de données Cosmos `core` contient `projects`, `documents` et `reference
 | Blob `generations` | `<sha256-owner-prefix>/<generation-or-book-id-N>/panel-NN.png`, `board.png`, PNG immuables des commandes de case/composition, `chapter-<chapter-id>.png` ou entrées conservées `input-<reference-id>-<content-sha256>`. |
 | Message de planche, schéma 3 (schéma 2 lisible) | `BoardId`, `RunId`, `OwnerId`, `ProjectId`, `RewritePrompt` ; les valeurs de l’instantané font autorité. |
 | Message de case/composition, schéma 4 | ID existants de propriétaire/projet/exécution plus `Operation`, `CommandId`, `PanelNumber`, `Revision` ; les entrées de commande persistées font autorité. |
-| Message de plan de livre, schéma 1 | `JobType=book-plan`, `RequestId`, `OwnerId`, `ProjectId`, `ChapterCount`. |
+| Message de plan de livre, schéma 1 | `JobType=book-plan`, `RequestId`, `OwnerId`, `ProjectId`, `ChapterCount`, `Kickoff=false` facultatif. Aucune idée ni photo dans le message. |
 
 L’empreinte du propriétaire évite d’intégrer ses identifiants bruts dans les chemins de blobs ; ce n’est pas une autorisation. Les cases de BD référencent les ID de personnages du projet ; les projets Book refusent la création de planches. Les mises en page sont persistées comme Standard, Storyline, Dynamic 1 ou Dynamic 2. Examinez explicitement la compatibilité des schémas de file, car les révisions déployées de l’API/des workers peuvent se chevaucher.
 

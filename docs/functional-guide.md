@@ -341,7 +341,17 @@ Regular panels request 1024 x 1024 pixels. Full-width slots request 1365 x 768 p
 5. Enter an illustration prompt or allow the API to construct one from the chapter metadata. Generate one image for that chapter.
 6. Repeat chapter by chapter, or use the generate-missing action to coordinate unfinished prose and image stages from the browser.
 
-The prose request includes the current global plan and previously generated chapter prose. This provides context, not a guarantee of consistency. Chapter illustrations currently use text prompts only; they do not consume the comic character reference sheets or automatically illustrate the complete prose.
+The prose request includes the current global plan and previously generated chapter prose. This provides context, not a guarantee of consistency. Chapter illustrations use the saved scene and, when present, photos of the characters linked to that chapter. They do not automatically illustrate the complete prose.
+
+### Prepare the book, cast and scenes together
+
+In the wizard's Book mode, **Prepare everything with MAI** (`Tout préparer avec MAI`) is a secondary action beside the unchanged **Prepare my plan** (`Préparer mon plan`). On a book without chapters, it queues one text-only request for the plan, up to six new named characters, their chapter appearances and an illustration scene per chapter. Planning continues after navigation or page closure. No prose or image is generated, and no photo is sent to planning. An empty proposed scene leaves the existing default illustration prompt available.
+
+The readiness card, **Your book is ready to be written and illustrated** (`Votre livre est prêt à être rédigé et illustré`), lists the chapter count, a plan-review link and each character's name, appearances and photos. Save renamed characters using **Save name**, then import up to four PNG/JPEG files per upload, each at most 10 MiB. **Characters and photos** (`Personnages et photos`) stays available after generation. Each chapter's **Characters present** (`Personnages présents`) checkbox group corrects its links; **Keep my changes** saves them along with the other chapter fields.
+
+**Write and illustrate the book** (`Rédiger et illustrer le livre`) uses the existing sequence: save, write unfinished chapters sequentially, then batch their missing illustrations. Keep this page open. Unsaved chapter/name edits and active operations disable the action with a visible reason. A named inline confirmation lets the author proceed when characters have no photo; photos are optional and cannot guarantee identity fidelity. The readiness card disappears as soon as any chapter has text or an image.
+
+Failed kickoff shows a specific French reason and **Retry** or **Create the plan without characters**. Retry starts a new text request, which can incur charges. Invalid output or changed inputs do not partially apply the plan/cast/links or replace author work. Kickoff cannot run over an existing plan; ordinary **Recreate the plan** remains separate. A duplicate completed or terminal delivery does not repeat the reserved call. Process loss after reservation can leave uncertain progress; this is not an exactly-once billing guarantee.
 
 ### Book and chapter image flow
 
@@ -354,7 +364,8 @@ flowchart TD
     Save --> Choose{Select a chapter action}
     Choose -->|Write prose| Text[API calls MAI-Thinking-1 with plan and prior prose]
     Choose -->|Illustrate| Prompt[Use saved image prompt or construct chapter prompt]
-    Prompt --> Image[API calls MAI-Image-2.7 without references]
+    Prompt --> References[Optional photos of linked characters only]
+    References --> Image[API calls MAI-Image-2.7 with optional reference sheet]
     Text --> ProseState[Save prose status, content or error]
     Image --> ImageState[Save image status and private PNG, or error]
     ProseState --> Continue[Review and independently retry unfinished stages]
@@ -365,7 +376,7 @@ flowchart TD
 ### Save, resume, and regenerate
 
 - **Plan generation:** durable, queued, and polled. A failed queue submission can be retried without creating another project.
-- **Plan recreation:** replaces the plan fields. The worker preserves prior chapter IDs, prose, and image work by chapter position where positions still exist; a shorter plan removes later chapters from the current plan. Review preserved work for consistency with the new plan.
+- **Plan recreation:** replaces the plan fields. The worker preserves prior chapter IDs, character links, prose, and image work by chapter position where positions still exist; a shorter plan removes later chapters from the current plan. Review preserved work for consistency with the new plan.
 - **Prose/image generation:** foreground API calls. Keep the page open until the request completes; generate-missing is not a durable whole-book job.
 - **Independent results:** prose and image each have their own status and error. An image failure does not invalidate saved prose, and vice versa.
 - **Image regeneration:** overwrites that chapter's stable image path. Previous chapter-image versions are not retained by the application.

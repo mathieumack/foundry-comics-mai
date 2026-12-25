@@ -52,6 +52,9 @@ OpenAIClient CreateFoundryClient(IServiceProvider serviceProvider, bool disableR
 #pragma warning restore OPENAI001
 }
 builder.Services.AddSingleton(serviceProvider => CreateFoundryClient(serviceProvider, preparationMode));
+builder.Services.AddKeyedSingleton<OpenAIClient>("book-kickoff",
+    (serviceProvider, _) => CreateFoundryClient(serviceProvider, disableRetries: true));
+builder.Services.AddScoped<IBookPlanGenerationStore, BookPlanGenerationStore>();
 builder.Services.AddScoped<BookPlanGenerationService>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddScoped<IComicPreparationStore, ComicPreparationStore>();

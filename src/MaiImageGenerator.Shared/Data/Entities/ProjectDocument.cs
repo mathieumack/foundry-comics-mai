@@ -37,6 +37,9 @@ public enum ProjectType
 
 public sealed class BookPlan
 {
+    public bool Kickoff { get; set; }
+    public DateTimeOffset? KickoffAppliedAt { get; set; }
+    public string? ErrorCode { get; set; }
     public List<AiGenerationTrace> Traces { get; set; } = [];
     public string? GenerationRequestId { get; set; }
     public string? Prompt { get; set; }
@@ -49,6 +52,7 @@ public sealed class BookPlan
 
 public sealed class BookChapter
 {
+    public List<string> CharacterIds { get; set; } = [];
     public List<AiGenerationTrace> ProseTraces { get; set; } = [];
     public List<AiGenerationTrace> ImageTraces { get; set; } = [];
     public string Id { get; set; } = string.Empty;

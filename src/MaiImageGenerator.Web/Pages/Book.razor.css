@@ -4,6 +4,16 @@
     padding: 0;
 }
 
+.book-shell p { overflow-wrap: anywhere; }
+.book-shell ::deep .btn { min-height: 44px; white-space: normal; }
+.cast-details { margin-block: 20px; min-width: 0; }
+.cast-details summary { min-height: 44px; display: list-item; align-content: center; cursor: pointer; color: var(--cp-text); font-weight: 650; }
+.chapter-characters { min-width: 0; border: 1px solid var(--cp-border); border-radius: 10px; padding: 12px 16px; }
+.chapter-characters legend { color: var(--cp-text); font-weight: 650; }
+.chapter-characters label { display: flex; align-items: center; gap: 12px; min-height: 44px; color: var(--cp-text); cursor: pointer; overflow-wrap: anywhere; }
+.chapter-characters input { flex: 0 0 auto; width: 20px; height: 20px; accent-color: var(--cp-accent); }
+#book-plan { scroll-margin-top: 20px; }
+
 .back-link {
     display: inline-block;
     padding: 8px 12px;
