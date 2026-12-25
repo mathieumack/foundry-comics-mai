@@ -329,3 +329,6 @@ finally {
     foreach ($key in $keys) { [Environment]::SetEnvironmentVariable($key, $original[$key]) }
     if (Test-Path -LiteralPath $githubEnvironment) { Remove-Item -LiteralPath $githubEnvironment }
 }
+
+# Expected stub failures must not leak into GitHub's PowerShell shell wrapper.
+exit 0
