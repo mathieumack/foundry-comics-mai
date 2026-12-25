@@ -66,6 +66,31 @@ public sealed class NarrationPlanTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Board_SavedLayerDoesNotRestoreRemovedScriptDialogue(bool keepOtherPanelCaption)
+    {
+        var fixture = new BoardFixture();
+        var layer = fixture.Workspace.Layer!;
+        var otherPanelCaption = layer.Blocks.Single(block => block.Kind == LetteringKind.Caption) with
+        {
+            PanelNumber = 1,
+            PanelId = null
+        };
+        fixture.Workspace = fixture.Workspace with
+        {
+            Layer = layer with { Blocks = keepOtherPanelCaption ? [otherPanelCaption] : [] }
+        };
+
+        var plan = fixture.Build();
+        Assert.Equal("Case 2 sur 2. Léa ouvre la porte. La lampe oscille.", plan.Units[0].Text);
+        Assert.Equal(keepOtherPanelCaption ? "Case 1 sur 2. Légende : Le soir tombe." : "Case 1 sur 2.", plan.Units[1].Text);
+
+        fixture.Script.Scenes[0].Panels[0].Dialogue![0].Text = "Unspoken script line.";
+        Assert.Equal(plan.Hash, fixture.Build().Hash);
+    }
+
+    [Theory]
     [InlineData("word")]
     [InlineData("other-panel")]
     [InlineData("voice")]

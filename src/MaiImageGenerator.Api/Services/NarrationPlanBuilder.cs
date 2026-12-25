@@ -36,7 +36,8 @@ internal static class NarrationPlanBuilder
             // LINQ ordering is stable: equal Order values retain their saved list order.
             var blocks = (workspace.Layer?.Blocks ?? []).Where(block => block.PanelNumber == panel.Number)
                 .OrderBy(block => block.Order).ToArray();
-            if (blocks.Length > 0)
+            var scriptDialogue = workspace.Layer is null ? source?.Dialogue : null;
+            if (workspace.Layer is not null)
             {
                 foreach (var block in blocks)
                 {
@@ -48,7 +49,7 @@ internal static class NarrationPlanBuilder
                         : new(NarrationSegmentKind.Dialogue, locale.Says(Speaker(block.Anchor?.SpeakerId), text)));
                 }
             }
-            else if (source?.Dialogue is { } lines)
+            else if (scriptDialogue is { } lines)
             {
                 foreach (var line in lines.OrderBy(line => line.Order))
                 {
@@ -64,7 +65,7 @@ internal static class NarrationPlanBuilder
                 panel.Number, panel.PanelId, panel.Speakers,
                 Prompt = source is null ? prompt : null,
                 source?.DepictedInstant, source?.VisibleAction,
-                Dialogue = blocks.Length == 0 ? source?.Dialogue : null, Blocks = blocks
+                Dialogue = scriptDialogue, Blocks = blocks
             });
             continue;
 
