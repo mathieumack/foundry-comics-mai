@@ -30,5 +30,8 @@ builder.Services.AddScoped(sp => new GenerationApiClient(
 	sp.GetRequiredService<IHttpClientFactory>().CreateClient("Bff")));
 builder.Services.AddRadzenComponents();
 builder.Services.AddScoped<StoryDraftState>();
+builder.Services.AddScoped(sp => new SpeechApiClient(
+    sp.GetRequiredService<IHttpClientFactory>().CreateClient("Bff")));
+builder.Services.AddScoped<DictationSession>();
 
 await builder.Build().RunAsync();

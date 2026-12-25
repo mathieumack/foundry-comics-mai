@@ -37,7 +37,8 @@ var credential = new DefaultAzureCredential(new DefaultAzureCredentialOptions
 var customMeters = new List<string>
 {
     ImageGenerationCoordinator.MeterName,
-    AiTraceCapture.MeterName
+    AiTraceCapture.MeterName,
+    SpeechTelemetry.MeterName
 };
 
 builder.RegisterConfiguration()
@@ -46,7 +47,26 @@ builder.RegisterConfiguration()
         .RegisterOpenApi(forceHttpsServers: true, includeServerUrls: false)
         .RegisterAzureStorage(credential)
         .RegisterCosmosDb<MaiImageGeneratorDbContext>(credential)
-        .BindConfiguration<FoundryOptions>(FoundryOptions.SectionName);
+        .BindConfiguration<FoundryOptions>(FoundryOptions.SectionName)
+        .BindConfiguration<SpeechOptions>(SpeechOptions.SectionName);
+
+builder.Services.AddOptions<SpeechOptions>()
+    .Validate(options => options.Dictation.MaxAudioSeconds is >= 1 and <= 300 &&
+        options.Dictation.MaxPhrases is >= 1 and <= 500 &&
+        options.Dictation.RequestsPerMinutePerUser is >= 1 and <= 60 &&
+        options.Dictation.Model is "MAI-Transcribe-2.5" or "MAI-Transcribe-2" &&
+        options.Dictation.ApiVersion == "2025-10-15" &&
+        (!options.Dictation.Enabled || Uri.TryCreate(options.Endpoint, UriKind.Absolute, out var uri) &&
+            uri.Scheme == "https" && uri.Host.EndsWith(".cognitiveservices.azure.com", StringComparison.OrdinalIgnoreCase) &&
+            string.IsNullOrEmpty(uri.UserInfo) && string.IsNullOrEmpty(uri.Query) && string.IsNullOrEmpty(uri.Fragment)),
+        "Speech dictation configuration is invalid.")
+    .ValidateOnStart();
+builder.Services.AddHttpClient(MaiSpeechTranscriber.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(60))
+    .RemoveAllLoggers();
+builder.Services.AddScoped<ISpeechTranscriber, MaiSpeechTranscriber>();
+builder.Services.AddRateLimiter(SpeechRateLimits.Configure);
+builder.Services.Configure<Microsoft.AspNetCore.Mvc.ApiBehaviorOptions>(
+    MaiImageGenerator.Api.Controllers.SpeechController.ConfigureModelBinding);
 
 builder.Services.AddGenerationBudgetOptions(builder.Configuration);
 builder.Services.AddOpenTelemetry().WithTracing(tracing => tracing.AddSource(OperationTelemetry.SourceName));
@@ -168,13 +188,16 @@ builder.Services.AddHttpContextAccessor()
                         policy.AllowAnyOrigin()   // Permet n'importe quel domaine d'origine
                                 .AllowAnyMethod()   // Permet toutes les méthodes HTTP (GET, POST, PUT, DELETE, etc.)
                                 .AllowAnyHeader()   // Permet tous les headers
-                                .WithExposedHeaders("Content-Disposition", MaiImageGenerator.Api.Controllers.GenerationsController.LetteringWarningsHeader);
+                                .WithExposedHeaders("Content-Disposition", "Retry-After", MaiImageGenerator.Api.Controllers.GenerationsController.LetteringWarningsHeader);
                     });
                 });
 
 var app = builder.Build();
 
 app.UseCors("AllowFrontend");
+// Container Apps authenticates before forwarding its trusted principal header; controllers still check ownership.
+app.UseRouting();
+app.UseRateLimiter();
 
 // Only use HTTPS redirection in development
 if (app.Environment.IsDevelopment())

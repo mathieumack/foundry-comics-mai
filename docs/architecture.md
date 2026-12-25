@@ -27,6 +27,29 @@ Authentication application management is conditional: without `EXISTING_ENTRA_CL
 
 The [editable Excalidraw source](images/solution-architecture.excalidraw) accompanies this overview. It intentionally omits provisioning-only dependencies and detailed network boundaries.
 
+## Speech dictation
+
+```mermaid
+flowchart LR
+  Author["Author: comic or book field"] --> Mic["Browser microphone / AudioWorklet"]
+  Mic --> WAV["Transient mono 16 kHz PCM16 WAV"]
+  WAV --> API["Authenticated Speech API"]
+  API --> Project["Owner-partitioned project hints"]
+  API --> MAI["Private Foundry / MAI-Transcribe"]
+  MAI --> Draft["Caret insertion into editable draft"]
+  Draft --> Save["Existing explicit save action"]
+```
+
+`SpeechOptions` and the capabilities/response contracts form the reusable Speech foundation. Authenticated `GET /api/speech/capabilities` reports `dictation.enabled` and `maxSeconds`; the API defaults to disabled until infrastructure supplies configuration. `POST /api/speech/transcriptions` accepts only an in-memory multipart WAV and optional project ID/forced locale. It derives the owner through the existing Container Apps authentication boundary, looks up any project in that owner's Cosmos partition, and returns 404 for foreign projects. Comic and Book are supported without reading comic-script DTOs. Proper names precede title words and the comic glossary; books additionally supply creative-context and chapter-title words. Hints are NFC-normalized, case-insensitively deduplicated, control-character/length filtered (64 characters) and capped at 500, or 200 for `MAI-Transcribe-2`.
+
+The browser opens `getUserMedia` only during capture, at the device's sample rate, with an AudioWorklet downsampling to mono 16 kHz PCM16. The API validates RIFF/WAVE chunks, rate/channel/PCM metadata and declared lengths, derives duration from sample bytes, rejects clips shorter than 0.5 seconds or longer than five minutes plus 100 ms tolerance, and rejects RMS below 0.002 without a provider call. Multipart bodies are bounded to 12 MiB and buffered in memory, not temporary files. The authenticated `Bff` client uploads via `IJSStreamReference`; JS does not acquire a token or call Azure. Native insertion raises `input` and `change` for the wizard/script and Radzen book bindings and preserves native undo where `insertText` is supported.
+
+`ISpeechTranscriber` isolates the keyless REST dependency. The API managed identity requests the Cognitive Services scope and sends a plain Entra bearer to the existing private account's `/speechtotext/transcriptions:transcribe?api-version=2025-10-15`. `enhancedMode` selects `MAI-Transcribe-2.5` per request, `clean` style and no timestamps; there is **no model deployment resource**. Only language-identification failures trigger one forced-French retry. Authentication failures map to `502 speech_auth_failed`, upstream 429 preserves `Retry-After`, silence is 422, and timeout/availability failures are 503, without upstream details.
+
+The fixed-window limiter defaults to six requests/minute per authenticated owner per API instance, with no waiting queue. It is best effort across 0–3 replicas, not a distributed quota ledger. `MaiStudio.Speech` counts outcomes and records audio seconds and provider latency; logs contain only safe lifecycle/status metadata, never voices, transcript, hints or project text. The resource's documented default ceilings are 600 requests/minute and 100 audio hours/day: monitor aggregate seconds and throttling, not only per-user limits. Nothing is persisted or queued; inserted text becomes an ordinary draft and is saved only through existing author actions. Browser-memory retries expire after ten minutes. Navigation, component disposal and `pagehide` stop tracks and discard capture.
+
+See [MAI-Transcribe documentation](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe), [deployment gates and unverified live boundaries](deployment.md#speech-dictation) and [privacy](responsible-ai.md#what-data-does-dictation-process). Streaming, narration, diarization and automatic generation are outside this implementation.
+
 ## Frontend workshop
 
 The authenticated root route and `/projects` show the creative workshop/library. Each comic or book can be permanently deleted there after explicit confirmation. `/new` is a three-step story wizard that creates a real owner-scoped project. Comic creation can open a manual script editor without calling a model, or **Tout préparer avec MAI** starts a durable [Kickoff stage](#background-comic-preparation) on the existing preparation queue. Wizard context remains art direction (style and optional visual notes), not a legacy scaffold context. The separate legacy prompt-only scaffold path still passes a scoped, in-memory draft to the editor; it is not a persisted board until generation is submitted. Book creation submits a durable plan job. A failed preparation/plan submission can be retried against the already-created project.

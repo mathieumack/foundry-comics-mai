@@ -25,6 +25,7 @@
             </div>
             <label class="field" for="story-idea">Et si… <span class="muted">(votre idée, en quelques mots)</span></label>
             <textarea id="story-idea" class="text" @bind="idea" @bind:event="oninput" rows="5" maxlength="12000" placeholder="Une astronaute découvre la dernière graine de la galaxie…"></textarea>
+            <DictationButton TargetId="story-idea" Disabled="@isBusy" />
             <button class="link-btn" @onclick="Inspire">Besoin d'un déclic ? Essayez une idée.</button>
         }
         else if (step == 2)

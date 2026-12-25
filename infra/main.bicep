@@ -46,11 +46,39 @@ param imageGenerationMaxParallelism int = 3
 @description('Maximum concurrent executions for each generation job')
 param generationJobMaxExecutions int = 3
 
+@description('Enable dictation only when the primary region supports MAI-Transcribe.')
+param speechDictationRequested bool = true
+
+@allowed([
+  'MAI-Transcribe-2.5'
+  'MAI-Transcribe-2'
+])
+@description('Speech fast-transcription model selected per request; not a model deployment.')
+param speechDictationModel string = 'MAI-Transcribe-2.5'
+
+@allowed([
+  '2025-10-15'
+])
+@description('Speech fast-transcription REST API version.')
+param speechDictationApiVersion string = '2025-10-15'
+
 // Generate unique suffix based on resource group
 var suffix = substring(uniqueString(resourceGroup().id, environmentName), 0, 3)
 
 var abbrs = loadJsonContent('abbreviations.json')
 var normalizedLocation = toLower(replace(location, ' ', ''))
+var maiTranscribeRegions = [
+  'centralindia'
+  'centralus'
+  'eastus'
+  'northeurope'
+  'southeastasia'
+  'swedencentral'
+  'westeurope'
+  'westus'
+  'westus2'
+]
+var speechDictationEnabled = speechDictationRequested && contains(maiTranscribeRegions, normalizedLocation)
 var locationAbbreviation = abbrs.locationAbbreviations[normalizedLocation]
 var regionalSuffix = '${locationAbbreviation}-${suffix}'
 var compactRegionalSuffix = '${locationAbbreviation}${suffix}'
@@ -464,6 +492,10 @@ module apiContainerApp 'modules/hosting/container-app.bicep' = {
     bookPlanJobsQueueName: bookPlanJobsQueueName
     comicPreparationQueueName: comicPreparationQueueName
     azureFoundryEndpoint: foundry.outputs.foundryEndpoint
+    speechEndpoint: foundry.outputs.foundryEndpoint
+    speechDictationEnabled: speechDictationEnabled
+    speechDictationModel: speechDictationModel
+    speechDictationApiVersion: speechDictationApiVersion
     foundryImageDeploymentName: foundry.outputs.imageDeploymentName
     maxParallelImages: imageGenerationMaxParallelism
     azureAISearchEndpoint: aiSearch.outputs.searchServiceEndpoint

@@ -27,6 +27,29 @@ La gestion de l’application d’authentification est conditionnelle : sans `EX
 
 La [source Excalidraw modifiable](images/solution-architecture.excalidraw) accompagne cette vue d’ensemble. Elle omet volontairement les dépendances utilisées uniquement pour le provisionnement et les limites réseau détaillées.
 
+## Dictée vocale
+
+```mermaid
+flowchart LR
+  Author["Auteur : champ de BD ou de livre"] --> Mic["Micro du navigateur / AudioWorklet"]
+  Mic --> WAV["WAV temporaire mono 16 kHz PCM16"]
+  WAV --> API["API Speech authentifiée"]
+  API --> Project["Indices du projet dans la partition du propriétaire"]
+  API --> MAI["Foundry privé / MAI-Transcribe"]
+  MAI --> Draft["Insertion au curseur dans le brouillon modifiable"]
+  Draft --> Save["Action explicite d’enregistrement existante"]
+```
+
+`SpeechOptions` et les contrats de capacités/réponse forment le socle Speech réutilisable. `GET /api/speech/capabilities`, authentifié, expose `dictation.enabled` et `maxSeconds` ; l’API reste désactivée par défaut tant que l’infrastructure ne fournit pas la configuration. `POST /api/speech/transcriptions` accepte uniquement un WAV multipart en mémoire et, facultativement, un ID de projet/une langue forcée. Le propriétaire provient de la frontière d’authentification Container Apps existante ; tout projet est lu dans sa partition Cosmos et un projet étranger renvoie 404. Comic et Book sont pris en charge sans lecture de DTO de scénario BD. Les noms propres précèdent les mots du titre et le glossaire BD ; les livres ajoutent les mots du contexte créatif et des titres de chapitres. Les indices sont normalisés NFC, dédupliqués sans tenir compte de la casse, filtrés pour les caractères de contrôle/longueur (64 caractères) et limités à 500, ou 200 avec `MAI-Transcribe-2`.
+
+Le navigateur n’ouvre `getUserMedia` que pendant la capture, à la fréquence du périphérique, avec un AudioWorklet convertissant en PCM16 mono 16 kHz. L’API valide les blocs RIFF/WAVE, les métadonnées de fréquence/canal/PCM et les tailles déclarées, déduit la durée des octets d’échantillons, refuse les clips de moins de 0,5 seconde ou de plus de cinq minutes avec une tolérance de 100 ms, et rejette un RMS inférieur à 0,002 sans appel fournisseur. Le multipart est limité à 12 Mio et mis en mémoire, pas dans des fichiers temporaires. Le client `Bff` authentifié envoie via `IJSStreamReference` ; JS ne récupère pas de jeton et n’appelle pas Azure. L’insertion native émet `input` et `change` pour les liaisons assistant/scénario et Radzen des livres et conserve l’annulation native lorsque `insertText` est pris en charge.
+
+`ISpeechTranscriber` isole la dépendance REST sans clé. L’identité managée de l’API demande l’étendue Cognitive Services et transmet un bearer Entra simple au compte privé existant, sur `/speechtotext/transcriptions:transcribe?api-version=2025-10-15`. `enhancedMode` sélectionne `MAI-Transcribe-2.5` par requête, le style `clean` et aucun horodatage ; il n’existe **aucune ressource de déploiement de modèle**. Seuls les échecs d’identification de langue déclenchent un réessai unique forcé en français. Les erreurs d’authentification deviennent `502 speech_auth_failed`, un 429 fournisseur conserve `Retry-After`, le silence renvoie 422 et les expirations/indisponibilités renvoient 503, sans détails fournisseur.
+
+Le limiteur à fenêtre fixe autorise par défaut six requêtes/minute par propriétaire authentifié et instance API, sans file d’attente. C’est une protection au mieux sur 0–3 réplicas, pas un registre distribué de quotas. `MaiStudio.Speech` compte les résultats et mesure les secondes d’audio et la latence fournisseur ; les journaux ne contiennent que des métadonnées sûres de cycle/état, jamais voix, transcription, indices ou texte de projet. Les plafonds par défaut documentés de la ressource sont 600 requêtes/minute et 100 heures d’audio/jour : surveillez les secondes agrégées et les limitations, pas uniquement les limites par utilisateur. Rien n’est persisté ni mis en file ; le texte inséré devient un brouillon normal, enregistré seulement par les actions existantes de l’auteur. Les réessais en mémoire du navigateur expirent après dix minutes. Navigation, destruction de composant et `pagehide` arrêtent les pistes et suppriment la capture.
+
+Consultez la [documentation MAI-Transcribe](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe), les [gardes de déploiement et limites non vérifiées en conditions réelles](deployment.fr.md#dictée-vocale) et la [confidentialité](responsible-ai.fr.md#quelles-données-la-dictée-traite-t-elle). Streaming, narration, diarisation et génération automatique sont hors de cette implémentation.
+
 ## Atelier frontend
 
 La route racine authentifiée et `/projects` affichent l’atelier créatif et la bibliothèque. Chaque BD ou livre peut y être supprimé définitivement après confirmation explicite. L’assistant `/new` crée en trois étapes un projet rattaché à son propriétaire. Pour une BD, il peut ouvrir l’éditeur de scénario manuel sans appeler de modèle, ou **Tout préparer avec MAI** lance une [étape Kickoff](#préparation-de-bd-en-arrière-plan) durable sur la file de préparation existante. Le contexte de l’assistant reste la direction artistique (style et notes visuelles facultatives), pas un contexte d’ancienne ébauche de prompts. Le parcours distinct d’ancienne ébauche de prompts transmet toujours à l’éditeur un brouillon en mémoire, qui ne devient une planche enregistrée qu’à la soumission de la génération. La création d’un livre soumet une tâche durable de planification. En cas d’échec de la soumission de préparation/planification, il est possible de réessayer sur le projet déjà créé.

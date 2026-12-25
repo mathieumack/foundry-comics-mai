@@ -24,6 +24,12 @@ Les scènes et leurs vignettes de disposition s'actualisent après chaque télé
 
 La validation comprend la compilation Web, la syntaxe du script de thème et des scénarios navigateur avec authentification/réponses API simulées : création, persistance des personnages, gardes de navigation, échecs partiels de planche et reprise manuelle, édition de livre/échecs de sauvegarde, actions des chapitres, validation des entiers et petits écrans. Les régressions automatisées de rendu Razor vérifient aussi l'apparition d'une image alors que sa planche est `Processing` et qu'un autre téléchargement reste en attente. Entra réel, reconnexion SignalR et génération Azure exigent encore des contrôles d'intégration par environnement ; aucun audit complet d'utilisabilité ou d'accessibilité n'est revendiqué.
 
+## Interaction de dictée
+
+Le contrôle Blazor implémenté est réutilisable dans les champs textuels des BD et des livres ; le prototype autonome ne simule pas Speech. Le bouton à bascule comporte un libellé visible, une cible d’au moins 44 px, fonctionne au clavier et expose `aria-pressed` ainsi qu’une information liée sur l’absence de conservation. Les boutons sont voisins des libellés, jamais imbriqués dedans. Repos, enregistrement, transcription, insertion réussie et échec récupérable sont des états distincts. Un indicateur textuel accompagne le minuteur ; la jauge décorative est `aria-hidden` et `prefers-reduced-motion` supprime ses transitions.
+
+La région d’annonce polie signale le début, l’avertissement des 30 secondes restantes, la transcription et le nombre de mots insérés, pas chaque seconde écoulée. Les erreurs françaises spécifiques utilisent `role="alert"` ; les échecs récupérables gardent l’audio en mémoire du navigateur et proposent réessai/abandon pendant au plus dix minutes. Les autres contrôles sont désactivés tant qu’une dictée occupe la page. La saisie et les actions de sauvegarde/génération restent indépendantes, et le focus revient au champ après insertion. Les contrôles passent à la ligne sur petit écran et utilisent les couleurs de thème clair/sombre existantes. Consultez les [champs pris en charge et le clavier](functional-guide.fr.md#dicter-du-texte-dans-les-bd-et-les-livres) ; l’invite réelle d’autorisation du micro et le lecteur d’écran nécessitent encore une vérification humaine.
+
 ## Constats avant la refonte
 
 | Surface existante | Observation | Besoin utilisateur | Traitement proposé |

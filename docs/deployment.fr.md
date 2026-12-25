@@ -115,6 +115,29 @@ Utilisez des données synthétiques et un petit nombre de chapitres ou de cases 
 
 Le compte de stockage désactive volontairement la suppression réversible des blobs afin que la suppression confirmée d’un projet soit définitive. Le versionnement des blobs reste activé pour les écrasements ordinaires ; l’API de suppression retire toutes les versions et tous les instantanés sous les préfixes du projet avant de supprimer les enregistrements Cosmos. Reprovisionnez l’infrastructure avant de vous appuyer sur ce comportement dans un environnement existant.
 
+## Dictée vocale
+
+La dictée des BD et livres réutilise le compte Foundry privé sans clés et l’identité managée de l’API. **Il n’y a aucun déploiement de modèle MAI-Transcribe**, aucune ressource/file/secret/attribution de rôle supplémentaire. Les régions compatibles documentées sont `centralindia`, `centralus`, `eastus`, `northeurope`, `southeastasia`, `swedencentral`, `westeurope`, `westus`, `westus2` ; `main.bicep` désactive la fonction partout ailleurs.
+
+| Paramètre azd | Valeur par défaut | Configuration API |
+| --- | --- | --- |
+| `SPEECH_DICTATION_ENABLED` | `true`, soumis à la garde régionale | `Speech__Dictation__Enabled` |
+| `SPEECH_DICTATION_MODEL` | `MAI-Transcribe-2.5` (repli `MAI-Transcribe-2`) | `Speech__Dictation__Model` |
+| `SPEECH_DICTATION_API_VERSION` | `2025-10-15` | `Speech__Dictation__ApiVersion` |
+| Sortie Foundry existante | Endpoint privé à sous-domaine personnalisé | `Speech__Endpoint` |
+
+Les valeurs locales API sont : désactivé, cinq minutes, 500 indices (200 pour le modèle 2) et six requêtes/minute/propriétaire/instance. Les substitutions facultatives sont bornées par la validation au démarrage. Provisionnez avant de déployer pour appliquer Bicep ; pour revenir en arrière/maintenir, utilisez `azd env set SPEECH_DICTATION_ENABLED false`, puis un provisionnement relu. La politique Web `Permissions-Policy` autorise `microphone=(self)` tout en désactivant caméra/géolocalisation. Le navigateur nécessite HTTPS ou loopback, `getUserMedia`, AudioContext et AudioWorklet ; un client incompatible permet la saisie sans bouton de dictée.
+
+L’adaptateur HTTP commence avec `Authorization: Bearer <jeton-Entra>` pour l’étendue `https://cognitiveservices.azure.com/.default`, jamais une clé d’abonnement. **Non vérifiés en conditions réelles :** forme exacte du bearer, routage Speech privé, suffisance du rôle existant **Cognitive Services User**, et envoi multipart de 10 Mo via l’ingress Container Apps. Depuis un environnement autorisé du réseau privé, vérifiez `GET /api/speech/capabilities` et transcrivez un WAV synthétique PCM16 mono 16 kHz via l’API authentifiée. Consignez état, forme du jeton et suffisance RBAC, sans jeton/audio/transcription. Si le service exige la forme Speech `aad#<resourceId>#<token>`, ajustez uniquement l’adaptateur `ISpeechTranscriber` et ses tests HTTP ; si un 403 prouve l’insuffisance du rôle, examinez **Cognitive Services Speech User**, sans activer de clés/accès public ni ajouter aveuglément des attributions en double.
+
+La `definition` multipart construite côté serveur est :
+
+```json
+{"enhancedMode":{"enabled":true,"model":"MAI-Transcribe-2.5","modelOptions":{"transcribeStyle":"clean","timestamps":"none"}}}
+```
+
+La détection de langue est automatique ; seul un échec d’identification déclenche un réessai unique avec `"locales":["fr"]`. Le backend ajoute les indices de projet, pas le navigateur. Surveillez les résultats, secondes d’audio et latences `MaiStudio.Speech` pour les limitations, indisponibilités et `auth_failed`. Les valeurs documentées de la ressource sont 600 requêtes/minute et 100 heures d’audio/jour ; le limiteur par instance ne garantit pas le quota global. Statut préversion/disponibilité, tarifs actuels et qualité réelle nécessitent une confirmation distincte. Consultez l’[architecture](architecture.fr.md#dictée-vocale) et la [confidentialité](responsible-ai.fr.md#quelles-données-la-dictée-traite-t-elle).
+
 ## Redéployer
 
 Utilisez `azd deploy` pour les modifications purement applicatives et `azd provision` lorsque l’infrastructure change. `azd up` effectue les deux.

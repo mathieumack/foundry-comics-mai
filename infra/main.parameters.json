@@ -20,6 +20,15 @@
     "generationJobMaxExecutions": {
       "value": "${GENERATION_JOB_MAX_EXECUTIONS=3}"
     },
+    "speechDictationRequested": {
+      "value": "${SPEECH_DICTATION_ENABLED=true}"
+    },
+    "speechDictationModel": {
+      "value": "${SPEECH_DICTATION_MODEL=MAI-Transcribe-2.5}"
+    },
+    "speechDictationApiVersion": {
+      "value": "${SPEECH_DICTATION_API_VERSION=2025-10-15}"
+    },
     "apiContainerImage": {
       "value": "${SERVICE_API_IMAGE_NAME=mcr.microsoft.com/dotnet/samples:aspnetapp@sha256:b8e94412a96b19ac12c78a7064af1bb0a6f584e752b9de7cc31ca4d45ead36b0}"
     },

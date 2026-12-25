@@ -51,6 +51,14 @@ Cosmos DB stores owner-scoped projects, characters, plans, prose, prompts, statu
 
 Use synthetic, non-sensitive data. Do not upload secrets, personal information, confidential material, or third-party content without authorization. Consult the applicable Azure/model service terms for processing, retention, and regional commitments; the repository makes no additional data-residency promise.
 
+## What data does dictation process?
+
+Voice is personal data. Starting **Dicter** explicitly sends a short recording to MAI-Transcribe through the authenticated backend, for comics and books. Project character names and title words can be recognition hints; books also provide creative-context and chapter-title words. Only authorized, synthetic training inputs should be used. The model can mishear names, punctuation and meaning; the author reviews the inserted draft before saving or generating. Dictation is not a voice command and never submits or approves work.
+
+The microphone is active only while visibly recording (at most five minutes) and every track is stopped on stop/navigation/disposal/`pagehide`. The app does not store audio or returned transcripts in Blob, Cosmos, browser storage, caches or telemetry. Recoverable failures retain audio only in browser memory for retry, for at most ten minutes; success, abandonment and navigation discard it. An ordinary explicit save of the inserted draft uses existing project/script/chapter persistence.
+
+[Azure fast transcription privacy documentation](https://learn.microsoft.com/en-us/azure/foundry/responsible-ai/speech-service/speech-to-text/data-privacy-security#fast-transcription) states that audio and transcripts are not retained after the response and processing stays in the resource's region or data zone. Check applicable service terms and availability before use; this repository does not independently certify them. Speech logs/metrics contain only outcome, HTTP status, durations and safe lifecycle metadata. Do not add request-body logging or inspect recordings for diagnostics. See [deployment verification](deployment.md#speech-dictation) for live checks not proven by unit tests.
+
 ## What generation trace and usage data is retained?
 
 Each image or text request can retain its provider, configured model/deployment name, operation, safe request/correlation identifier, UTC start/completion times, duration, outcome, and the input, output, and total token counts supplied by the provider. Image traces also include requested image count and dimensions. Prompt rewriting, story scaffolding, book planning, chapter prose, and illustrations are tracked separately, including retry attempts where captured.

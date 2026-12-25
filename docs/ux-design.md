@@ -24,6 +24,12 @@ Scenes and their layout thumbnails update after each image download, before fina
 
 Validation includes the Web build, theme-script syntax and browser scenarios with mocked authentication/API responses: creation, character persistence, scene navigation guards, partial board failures and manual recovery, book editing/save failures, chapter actions, integer validation and narrow layouts. Automated Razor-rendering regressions additionally verify an image appearing while its board is `Processing` and while another image download is pending. Live Entra, SignalR reconnection and Azure generation still require integration checks for each environment; no usability or full accessibility audit is claimed.
 
+## Dictation interaction
+
+The implemented Blazor control is reusable across comic and book text fields; the standalone prototype does not simulate Speech. A visible text-labelled toggle is at least 44 px, keyboard operable, and exposes `aria-pressed` and a linked no-retention disclosure. Controls are siblings of labels, not nested buttons inside labels. Idle, recording, transcribing, successful insertion and recoverable failure are distinct states. A text recording indicator accompanies the timer; the decorative level meter is `aria-hidden`, with transitions removed by `prefers-reduced-motion`.
+
+The polite live region announces start, the 30-second warning, transcription and inserted word count, not the elapsed time every second. Specific French errors use `role="alert"`; recoverable errors retain browser-memory audio and expose retry/abandon for at most ten minutes. Other controls are disabled while a dictation owns the page. Typing and existing saves/generation remain independent, and focus returns to the target after insertion. Controls wrap on narrow screens and use the existing light/dark theme tokens. See the [supported fields and keyboard behavior](functional-guide.md#dictate-text-in-comics-and-books); a real microphone permission prompt and screen-reader behavior still need human verification.
+
 ## Findings before the redesign
 
 | Existing surface | Observation | User need | Proposed treatment |

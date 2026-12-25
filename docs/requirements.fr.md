@@ -45,6 +45,8 @@ La région principale par défaut est `swedencentral`. Static Web Apps est expli
 
 La disponibilité au catalogue ne réserve pas de capacité. Confirmez séparément les quotas des modèles dans Microsoft Foundry ou au moyen de votre procédure de gestion des quotas Azure. Si une version de modèle ou une capacité n’est pas disponible, modifiez et validez les définitions de modèles Bicep avant le provisionnement.
 
+La dictée des BD et livres utilise `MAI-Transcribe-2.5` via l’API de transcription rapide, pas un nouveau déploiement de modèle. Le compte Foundry privé/sous-domaine personnalisé existant et l’identité managée de l’API sont réutilisés, sans clé. La région par défaut `swedencentral` est compatible ; la [garde régionale et les paramètres](deployment.fr.md#dictée-vocale) désactivent la fonction ailleurs. Vérifiez disponibilité/statut de préversion, quotas (600 requêtes/minute, 100 heures d’audio/jour par défaut documenté) et tarifs avant un atelier. Tests unitaires/compilation ne prouvent pas le RBAC Speech réel, la forme du bearer, le routage privé, les limites d’envoi de l’ingress ni la qualité de reconnaissance. La capture du micro nécessite une origine sécurisée et AudioWorklet.
+
 ## Principal de déploiement
 
 `DEPLOYER_PRINCIPAL_ID` est obligatoire, car Bicep accorde à l’utilisateur qui déploie un accès au plan de données des ressources provisionnées. Pour un utilisateur interactif Azure CLI :

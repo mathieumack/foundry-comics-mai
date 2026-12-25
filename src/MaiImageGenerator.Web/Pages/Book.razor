@@ -175,6 +175,7 @@
                                             Rows="4"
                                             Disabled="isBusy"
                                             Style="width: 100%" />
+                            <DictationButton TargetId="chapter-summary" ProjectId="@ProjectId" Disabled="@isBusy" />
                         </div>
 
                         <details class="continuity-details">
@@ -186,6 +187,7 @@
                                                 Rows="3"
                                                 Disabled="isBusy"
                                                 Style="width: 100%" />
+                                <DictationButton TargetId="chapter-events" ProjectId="@ProjectId" Disabled="@isBusy" />
                             </div>
                             <div class="field">
                                 <label for="chapter-continuity">Détails à ne pas oublier</label>
@@ -194,6 +196,7 @@
                                                 Rows="3"
                                                 Disabled="isBusy"
                                                 Style="width: 100%" />
+                                <DictationButton TargetId="chapter-continuity" ProjectId="@ProjectId" Disabled="@isBusy" />
                             </div>
                         </details>
 
@@ -211,6 +214,7 @@
                                                 Placeholder="Le récit apparaîtra ici. Vous pouvez aussi écrire directement."
                                                 Disabled="isBusy"
                                                 Style="width: 100%" />
+                                <DictationButton TargetId="chapter-prose" ProjectId="@ProjectId" Disabled="@isBusy" />
                             </div>
                             @if (chapterDraft.ProseError is not null)
                             {
@@ -237,6 +241,7 @@
                                                 Placeholder="Laissez vide pour partir du résumé du chapitre."
                                                 Disabled="isBusy"
                                                 Style="width: 100%" />
+                                <DictationButton TargetId="chapter-image-prompt" ProjectId="@ProjectId" Disabled="@isBusy" />
                             </div>
                             @if (chapterDraft.ImageError is not null)
                             {

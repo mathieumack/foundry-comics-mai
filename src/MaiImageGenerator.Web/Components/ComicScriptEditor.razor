@@ -89,7 +89,8 @@
     {
         <fieldset disabled="@DraftLocked">
             <legend>Brief</legend>
-            <label class="field">Idée<textarea class="text" rows="2" placeholder="Non renseignée" @bind="draft.Brief.Idea" @bind:event="oninput" @bind:after="BriefChangedAsync"></textarea></label>
+            <label class="field">Idée<textarea id="@(dictationPrefix + "-idea")" class="text" rows="2" placeholder="Non renseignée" @bind="draft.Brief.Idea" @bind:event="oninput" @bind:after="BriefChangedAsync"></textarea></label>
+            <DictationButton TargetId="@(dictationPrefix + "-idea")" ProjectId="@ProjectId" Disabled="@DraftLocked" />
             <label class="field">Format
                 <select class="text" @bind="draft.Brief.Format" @bind:after="FormatChangedAsync">
                     <option value="@ComicScriptFormat.Page">Planche · 6 cases</option>
@@ -114,8 +115,10 @@
                     </select>
                 </label>
             </details>
-            <label class="field">Promesse narrative<textarea class="text" rows="2" placeholder="Non renseignée" @bind="draft.StoryPromise" @bind:event="oninput" @bind:after="ChangedAsync"></textarea></label>
-            <label class="field">Fin<textarea class="text" rows="2" placeholder="Non renseignée" @bind="draft.Ending" @bind:event="oninput" @bind:after="ChangedAsync"></textarea></label>
+            <label class="field">Promesse narrative<textarea id="@(dictationPrefix + "-promise")" class="text" rows="2" placeholder="Non renseignée" @bind="draft.StoryPromise" @bind:event="oninput" @bind:after="ChangedAsync"></textarea></label>
+            <DictationButton TargetId="@(dictationPrefix + "-promise")" ProjectId="@ProjectId" Disabled="@DraftLocked" />
+            <label class="field">Fin<textarea id="@(dictationPrefix + "-ending")" class="text" rows="2" placeholder="Non renseignée" @bind="draft.Ending" @bind:event="oninput" @bind:after="ChangedAsync"></textarea></label>
+            <DictationButton TargetId="@(dictationPrefix + "-ending")" ProjectId="@ProjectId" Disabled="@DraftLocked" />
         </fieldset>
 
         <fieldset disabled="@DraftLocked">
@@ -184,7 +187,8 @@
                             }
                             <button type="button" class="btn quiet" @onclick="() => RemoveAsync(scene.Panels, panel)">Retirer la case</button>
                             <label class="field">Instant représenté<input class="text" placeholder="Non renseigné" @bind="panel.DepictedInstant" @bind:event="oninput" @bind:after="ChangedAsync" /></label>
-                            <label class="field">Action visible<textarea class="text" rows="2" placeholder="Non renseignée" @bind="panel.VisibleAction" @bind:event="oninput" @bind:after="ChangedAsync"></textarea></label>
+                            <label class="field">Action visible<textarea id="@(dictationPrefix + $"-action-{panel.Id:N}")" class="text" rows="2" placeholder="Non renseignée" @bind="panel.VisibleAction" @bind:event="oninput" @bind:after="ChangedAsync"></textarea></label>
+                            <DictationButton TargetId="@(dictationPrefix + $"-action-{panel.Id:N}")" ProjectId="@ProjectId" Disabled="@DraftLocked" />
                             <label class="field">Ce que le lecteur comprend<input class="text" placeholder="Non renseigné" @bind="panel.ReaderTakeaway" @bind:event="oninput" @bind:after="ChangedAsync" /></label>
                             <fieldset>
                                 <legend>Dialogue</legend>
@@ -215,7 +219,8 @@
                                                 }
                                             </select>
                                         </label>
-                                        <label class="field">Texte de la réplique @line.Order<textarea class="text" rows="2" @bind="line.Text" @bind:event="oninput" @bind:after="ChangedAsync"></textarea></label>
+                                        <label class="field">Texte de la réplique @line.Order<textarea id="@DialogueFieldId(line)" class="text" rows="2" @bind="line.Text" @bind:event="oninput" @bind:after="ChangedAsync"></textarea></label>
+                                        <DictationButton TargetId="@DialogueFieldId(line)" ProjectId="@ProjectId" Disabled="@DraftLocked" />
                                         <button type="button" class="btn quiet" disabled="@(line.Order == 1)" @onclick="() => MoveAsync(dialogue, line, -1)">Monter la réplique</button>
                                         <button type="button" class="btn quiet" disabled="@(line.Order == dialogue.Count)" @onclick="() => MoveAsync(dialogue, line, 1)">Descendre la réplique</button>
                                         <button type="button" class="btn quiet" @onclick="() => RemoveAsync(dialogue, line)">Retirer la réplique</button>
@@ -297,6 +302,14 @@
     [Parameter] public EventCallback ContinueToStoryboard { get; set; }
 
     private readonly CancellationTokenSource lifetime = new();
+    private readonly string dictationPrefix = $"script-{Guid.NewGuid():N}";
+    private readonly Dictionary<ComicScriptLine, string> dialogueFieldIds = new(ReferenceEqualityComparer.Instance);
+    private string DialogueFieldId(ComicScriptLine line)
+    {
+        if (!dialogueFieldIds.TryGetValue(line, out var fieldId))
+            dialogueFieldIds[line] = fieldId = $"{dictationPrefix}-line-{Guid.NewGuid():N}";
+        return fieldId;
+    }
     private readonly HashSet<string> creatorCharacterIds = new(StringComparer.Ordinal);
     private ComicScriptDraft? draft;
     private IReadOnlyList<ComicScriptDraft> proposals = [];

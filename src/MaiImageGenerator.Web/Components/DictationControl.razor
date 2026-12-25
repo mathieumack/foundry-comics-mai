@@ -1,0 +1,38 @@
+@if (Available)
+{
+    <div class="dictation-control">
+        <button type="button" class="btn dictation-toggle" disabled="@(Disabled || Busy || Retryable)"
+                aria-pressed="@(Recording ? "true" : "false")" aria-describedby="@HelpId" @onclick="Toggle">
+            @(Recording ? "Arrêter la dictée" : Busy ? "Transcription en cours…" : "Dicter")
+        </button>
+        @if (Recording)
+        {
+            <span class="dictation-recording">● Enregistrement · @TimeSpan.FromSeconds(Elapsed).ToString(@"mm\:ss")</span>
+            <meter class="dictation-level" aria-hidden="true" min="0" max="1" value="@Level"></meter>
+        }
+        <span class="dictation-announcement" aria-live="polite" aria-atomic="true">@Announcement</span>
+        @if (Error is not null) { <p class="error" role="alert">@Error</p> }
+        @if (Retryable)
+        {
+            <button type="button" class="btn" disabled="@Busy" @onclick="Retry">Réessayer la transcription</button>
+            <button type="button" class="btn quiet" disabled="@Busy" @onclick="Abandon">Abandonner</button>
+        }
+        <p id="@HelpId" class="hint">La dictée envoie l'audio à MAI-Transcribe. Il n'est pas conservé.</p>
+    </div>
+}
+
+@code {
+    [Parameter] public bool Available { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public bool Recording { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public bool Retryable { get; set; }
+    [Parameter] public int Elapsed { get; set; }
+    [Parameter] public double Level { get; set; }
+    [Parameter] public string HelpId { get; set; } = string.Empty;
+    [Parameter] public string? Announcement { get; set; }
+    [Parameter] public string? Error { get; set; }
+    [Parameter] public EventCallback Toggle { get; set; }
+    [Parameter] public EventCallback Retry { get; set; }
+    [Parameter] public EventCallback Abandon { get; set; }
+}
