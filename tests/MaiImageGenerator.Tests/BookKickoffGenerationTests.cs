@@ -88,6 +88,7 @@ public sealed class BookKickoffGenerationTests
         await Assert.ThrowsAsync<InvalidOperationException>(fixture.RunAsync);
         Assert.Equal(0, fixture.Model.Calls);
         fixture.Store.AfterSave = null;
+        Assert.Single(fixture.Store.Saved!.BookPlan!.Traces).StartedAt = DateTimeOffset.UnixEpoch;
 
         await fixture.RunAsync();
 
@@ -96,6 +97,50 @@ public sealed class BookKickoffGenerationTests
         Assert.Equal(GenerationStatus.Processing, plan.Status);
         Assert.Equal("reserved", Assert.Single(plan.Traces).Status);
         Assert.Empty(plan.Chapters);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("provider-failed")]
+    public async Task LateModelOutcomeCannotCommitAfterAnExplicitNewRequestIsPersisted(string? error)
+    {
+        var fixture = new Fixture();
+        fixture.Model.Code = error;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Model.Release = release.Task;
+        var original = fixture.RunAsync();
+        var replacement = fixture.Message with { RequestId = Guid.NewGuid().ToString("N") };
+        try
+        {
+            await fixture.Model.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await fixture.RunAsync();
+            Assert.Equal(1, fixture.Model.Calls);
+            var afterRetry = (await fixture.Store.FindAsync(replacement.OwnerId, replacement.ProjectId, default))!;
+            afterRetry.BookPlan!.GenerationRequestId = replacement.RequestId;
+            afterRetry.BookPlan.Status = GenerationStatus.Pending;
+            afterRetry.Characters[0].References.Add(new() { Id = "added-while-running", FileName = "author-photo.png" });
+            Assert.True(await fixture.Store.TrySaveAsync(afterRetry, default));
+        }
+        finally
+        {
+            release.TrySetResult();
+            await original;
+        }
+
+        var current = fixture.Store.Saved!;
+        Assert.Equal(replacement.RequestId, current.BookPlan!.GenerationRequestId);
+        Assert.Equal(GenerationStatus.Pending, current.BookPlan.Status);
+        Assert.Empty(current.BookPlan.Chapters);
+        Assert.Null(current.BookPlan.KickoffAppliedAt);
+        Assert.Single(current.Characters);
+        Assert.Contains(current.Characters[0].References, photo => photo.Id == "added-while-running");
+        await fixture.RunAsync();
+        Assert.Equal(1, fixture.Model.Calls);
+        fixture.Model.Code = null;
+        await fixture.Worker.ProcessAsync(replacement, default);
+        Assert.Equal(2, fixture.Model.Calls);
+        Assert.Equal(GenerationStatus.Completed, fixture.Store.Saved!.BookPlan!.Status);
+        Assert.Single(fixture.Store.Writes, item => item.BookPlan!.KickoffAppliedAt is not null);
     }
 
     [Fact]

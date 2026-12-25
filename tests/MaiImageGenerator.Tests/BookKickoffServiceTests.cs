@@ -109,7 +109,7 @@ public sealed class BookKickoffServiceTests
     }
 
     [Fact]
-    public async Task OldProcessingReservationIsReportedAsUnconfirmedButCannotLaunchAnotherCall()
+    public async Task OldProcessingReservationIsReportedWithoutStartingAnotherCallThroughOrdinaryRoutes()
     {
         var fixture = new Fixture();
         fixture.Project.BookPlan = new()
@@ -127,6 +127,53 @@ public sealed class BookKickoffServiceTests
         await fixture.Service.ResendKickoffAsync(fixture.Project, default);
         Assert.Empty(fixture.Queue.Messages);
         Assert.Empty(fixture.Saves.Writes);
+    }
+
+    [Fact]
+    public async Task UnconfirmedRetryRequiresConfirmationForCurrentPristineRequestAndPreservesItsCount()
+    {
+        var fixture = new Fixture();
+        var previous = Guid.NewGuid().ToString("N");
+        var trace = new AiGenerationTrace { Operation = "book-kickoff", RunId = previous, Status = "reserved",
+            StartedAt = DateTimeOffset.UtcNow };
+        fixture.Project.BookPlan = new()
+        {
+            Kickoff = true, Status = GenerationStatus.Processing, GenerationRequestId = previous,
+            RequestedChapterCount = 13, Traces = [trace]
+        };
+        var service = fixture.Service;
+        var project = fixture.Project;
+        var confirmed = new RetryUnconfirmedBookKickoffRequest(previous, Confirmed: true);
+        Assert.Null(service.GetPlan(project).RetriableKickoffRequestId);
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => service.RetryUnconfirmedKickoffAsync(project, confirmed, default));
+        trace.StartedAt = DateTimeOffset.UnixEpoch;
+        Assert.Equal(previous, service.GetPlan(project).RetriableKickoffRequestId);
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            service.RetryUnconfirmedKickoffAsync(project, confirmed with { Confirmed = false }, default));
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() =>
+            service.RetryUnconfirmedKickoffAsync(project, confirmed with { RequestId = Guid.NewGuid().ToString("N") }, default));
+        project.BookPlan.Chapters.Add(Chapter("author-work"));
+        Assert.Null(service.GetPlan(project).RetriableKickoffRequestId);
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => service.RetryUnconfirmedKickoffAsync(project, confirmed, default));
+        Assert.Single(project.BookPlan.Chapters);
+        Assert.Empty(fixture.Queue.Messages);
+        Assert.Empty(fixture.Saves.Writes);
+        project.BookPlan.Chapters.Clear();
+
+        var result = await service.RetryUnconfirmedKickoffAsync(project, confirmed, default);
+
+        Assert.Equal(GenerationStatus.Pending, result.Status);
+        Assert.Equal(13, result.RequestedChapterCount);
+        Assert.Null(result.RetriableKickoffRequestId);
+        var delivery = Assert.Single(fixture.Queue.Messages);
+        var message = delivery.Body.ToObjectFromJson<BookPlanGenerationRequestMessage>()!;
+        Assert.NotEqual(previous, message.RequestId);
+        Assert.Equal(message.RequestId, delivery.MessageId);
+        Assert.Equal(message.RequestId, Assert.Single(fixture.Saves.Writes).BookPlan!.GenerationRequestId);
+        Assert.Equal(13, message.ChapterCount);
+        Assert.Equal(previous, Assert.Single(project.BookPlan.Traces).RunId);
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => service.RetryUnconfirmedKickoffAsync(project, confirmed, default));
+        Assert.Single(fixture.Queue.Messages);
     }
 
     [Fact]

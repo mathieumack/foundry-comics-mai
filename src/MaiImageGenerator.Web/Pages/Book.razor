@@ -100,7 +100,24 @@
         }
         @if (canResendKickoff)
         {
-            <button type="button" class="btn" disabled="@isResendingKickoff" @onclick="ResendKickoffAsync">Renvoyer la même préparation</button>
+            <button type="button" class="btn" disabled="@isRecoveringKickoff" @onclick="ResendKickoffAsync">Renvoyer la même préparation</button>
+        }
+        @if (retriableKickoffRequestId is not null)
+        {
+            @if (restartConfirmationRequestId is not null)
+            {
+                <div class="surface plan-progress" role="group" aria-labelledby="book-retry-warning">
+                    <p id="book-retry-warning">L’appel précédent a peut-être déjà été exécuté et facturé. Une nouvelle tentative peut entraîner une deuxième facturation.</p>
+                    <div class="header-actions">
+                        <button type="button" class="btn" disabled="@isRecoveringKickoff" @onclick="ConfirmKickoffRestartAsync">Confirmer la nouvelle tentative</button>
+                        <button type="button" class="btn quiet" disabled="@isRecoveringKickoff" @onclick="CancelKickoffRestart">Annuler</button>
+                    </div>
+                </div>
+            }
+            else
+            {
+                <button type="button" class="btn" disabled="@isRecoveringKickoff" @onclick="ShowKickoffRestartConfirmation">Relancer la préparation</button>
+            }
         }
 
         <BookReadinessCard AppliedAt="kickoffAppliedAt" HasGeneratedContent="HasGeneratedContent" ChapterCount="chapters.Count"
@@ -360,8 +377,10 @@
     private string? selectedChapterId;
     private bool isPlanGenerationActive;
     private bool canResendKickoff;
-    private bool isResendingKickoff;
+    private bool isRecoveringKickoff;
     private bool kickoffOutcomeUnconfirmed;
+    private string? retriableKickoffRequestId;
+    private string? restartConfirmationRequestId;
     private int? requestedChapterCount;
     private bool isKickoff;
     private DateTimeOffset? kickoffAppliedAt;
@@ -432,15 +451,33 @@
 
     private Task GeneratePlanAsync() => GeneratePlanCoreAsync(false);
 
-    private async Task ResendKickoffAsync()
+    private Task ResendKickoffAsync() =>
+        canResendKickoff ? RecoverKickoffAsync(null) : Task.CompletedTask;
+
+    private void ShowKickoffRestartConfirmation() => restartConfirmationRequestId = retriableKickoffRequestId;
+
+    private void CancelKickoffRestart() => restartConfirmationRequestId = null;
+
+    private Task ConfirmKickoffRestartAsync() =>
+        restartConfirmationRequestId is { } requestId && requestId == retriableKickoffRequestId
+            ? RecoverKickoffAsync(requestId)
+            : Task.CompletedTask;
+
+    private async Task RecoverKickoffAsync(string? confirmedRequestId)
     {
-        if (!canResendKickoff || isResendingKickoff)
+        if (isRecoveringKickoff)
             return;
-        isResendingKickoff = true;
+        isRecoveringKickoff = true;
         error = null;
         try
         {
-            var plan = await GenerationClient.ResendBookKickoffAsync(ProjectId, cancellation.Token);
+            var plan = confirmedRequestId is null
+                ? await GenerationClient.ResendBookKickoffAsync(ProjectId, cancellation.Token)
+                : await GenerationClient.RetryUnconfirmedBookKickoffAsync(ProjectId,
+                    new(confirmedRequestId, Confirmed: true), cancellation.Token);
+            restartConfirmationRequestId = null;
+            if (confirmedRequestId is not null && retriableKickoffRequestId == confirmedRequestId)
+                retriableKickoffRequestId = null;
             if (!isPlanning)
             {
                 ApplyPlan(plan);
@@ -457,14 +494,16 @@
         }
         catch (Exception exception) when (IsRequestFailure(exception))
         {
-            error = "Le renvoi de la préparation n’a pas été confirmé. Réessayez ou actualisez la page.";
+            error = confirmedRequestId is null
+                ? "Le renvoi de la préparation n’a pas été confirmé. Réessayez ou actualisez la page."
+                : "La nouvelle tentative n’a pas été confirmée. Actualisez la page pour vérifier l’état de la préparation.";
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
         }
         finally
         {
-            isResendingKickoff = false;
+            isRecoveringKickoff = false;
         }
     }
 
@@ -926,6 +965,9 @@
         requestedChapterCount = plan.RequestedChapterCount;
         canResendKickoff = plan.CanResendKickoff;
         kickoffOutcomeUnconfirmed = plan.KickoffOutcomeUnconfirmed;
+        retriableKickoffRequestId = plan.RetriableKickoffRequestId;
+        if (restartConfirmationRequestId != retriableKickoffRequestId)
+            restartConfirmationRequestId = null;
         isPlanGenerationActive = plan.IsGenerating;
         isKickoff = plan.Kickoff;
         kickoffAppliedAt = plan.KickoffAppliedAt;

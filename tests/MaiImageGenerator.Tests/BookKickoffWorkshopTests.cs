@@ -140,6 +140,35 @@ public sealed class BookKickoffWorkshopTests
         Assert.DoesNotContain("Réessayer", html);
     }
 
+    [Fact]
+    public async Task AmbiguousKickoffShowsBillingWarningAndOnlySendsConfirmedRequest()
+    {
+        var requestId = Guid.NewGuid().ToString("N");
+        using var api = new BookApi
+        {
+            Plan = new(GenerationStatus.Processing, true, null, [], Kickoff: true, RequestedChapterCount: 13,
+                KickoffOutcomeUnconfirmed: true, RetriableKickoffRequestId: requestId)
+        };
+        await using var view = new View(api);
+        var book = await view.RenderBookAsync(api.ProjectId);
+        Assert.Contains("Relancer la préparation", await view.HtmlAsync());
+        await view.CallAsync(book, "ConfirmKickoffRestartAsync");
+        await view.CallAsync(book, "ShowKickoffRestartConfirmation");
+        var html = await view.HtmlAsync();
+        Assert.Contains("L’appel précédent a peut-être déjà été exécuté et facturé.", html);
+        Assert.Contains("Une nouvelle tentative peut entraîner une deuxième facturation.", html);
+        Assert.Empty(api.Commands);
+        await view.CallAsync(book, "CancelKickoffRestart");
+        await view.CallAsync(book, "ConfirmKickoffRestartAsync");
+        Assert.Empty(api.Commands);
+
+        await view.CallAsync(book, "ShowKickoffRestartConfirmation");
+        await view.CallAsync(book, "ConfirmKickoffRestartAsync");
+
+        Assert.Equal("POST /book/plan/retry-unconfirmed", Assert.Single(api.Commands));
+        Assert.Equal(new RetryUnconfirmedBookKickoffRequest(requestId, Confirmed: true), api.LastRetry);
+    }
+
     [Theory]
     [InlineData("ready", true)]
     [InlineData("legacy", false)]
@@ -405,6 +434,7 @@ public sealed class BookKickoffWorkshopTests
         public TaskCompletionSource? StartGate { get; set; }
         public TaskCompletionSource StartEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public UpdateBookPlanRequest? LastUpdate { get; private set; }
+        public RetryUnconfirmedBookKickoffRequest? LastRetry { get; private set; }
         public ProjectCharacterResponse[] Cast { get; set; } = [new("lea", "Léa", []), new("pixel", "Pixel", [])];
         public BookPlanResponse Plan { get; set; } = new(GenerationStatus.Completed, false, null,
             [MakeChapter("one", 1, ["lea"]), MakeChapter("two", 2, ["lea", "pixel"])],
@@ -440,6 +470,13 @@ public sealed class BookKickoffWorkshopTests
             }
             if (relative == "/book/plan/resend")
                 return Json(Plan, HttpStatusCode.Accepted);
+            if (relative == "/book/plan/retry-unconfirmed")
+            {
+                LastRetry = await request.Content!.ReadFromJsonAsync<RetryUnconfirmedBookKickoffRequest>(token);
+                Plan = Plan with { Status = GenerationStatus.Pending, KickoffOutcomeUnconfirmed = false,
+                    RetriableKickoffRequestId = null };
+                return Json(Plan, HttpStatusCode.Accepted);
+            }
             if (relative == "/book/plan")
             {
                 LastUpdate = (await request.Content!.ReadFromJsonAsync<UpdateBookPlanRequest>(token))!;

@@ -803,6 +803,32 @@ public sealed class ProjectsController(
             }
         }
 
+        [HttpPost("{projectId:guid}/book/plan/retry-unconfirmed")]
+        public async Task<ActionResult<BookPlanResponse>> RetryUnconfirmedBookKickoff(
+            Guid projectId, RetryUnconfirmedBookKickoffRequest request, CancellationToken cancellationToken)
+        {
+            var result = await GetProjectAsync(projectId, cancellationToken);
+            if (result.Result is not null)
+                return result.Result;
+
+            try
+            {
+                return Accepted(await bookService.RetryUnconfirmedKickoffAsync(result.Project!, request, cancellationToken));
+            }
+            catch (ArgumentException exception)
+            {
+                return InvalidBook(exception);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return Conflict(new ProblemDetails
+                {
+                    Title = "Book kickoff conflict",
+                    Detail = "The unconfirmed book kickoff has changed. Reload before retrying it."
+                });
+            }
+        }
+
         [HttpPut("{projectId:guid}/book/plan")]
         public async Task<ActionResult<BookPlanResponse>> UpdateBookPlan(
             Guid projectId,

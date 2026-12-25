@@ -21,6 +21,7 @@ public sealed record ProjectResponse(
     IReadOnlyList<AiGenerationTrace>? ScaffoldTraces = null);
 
 public sealed record GenerateBookPlanRequest(int ChapterCount = 8, bool Kickoff = false);
+public sealed record RetryUnconfirmedBookKickoffRequest(string RequestId, bool Confirmed = false);
 
 public sealed record UpdateBookPlanRequest(IReadOnlyList<BookChapterRequest> Chapters);
 
@@ -46,7 +47,8 @@ public sealed record BookPlanResponse(
     bool Kickoff = false,
     int? RequestedChapterCount = null,
     bool CanResendKickoff = false,
-    bool KickoffOutcomeUnconfirmed = false);
+    bool KickoffOutcomeUnconfirmed = false,
+    string? RetriableKickoffRequestId = null);
 
 public sealed record BookChapterResponse(
     string Id,

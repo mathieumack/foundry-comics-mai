@@ -81,6 +81,13 @@ public sealed class BookService
                 GenerationRequestId: not null } active && (kickoff || active.Kickoff))
             return ToResponse(project);
 
+        return await SubmitPlanAsync(project, chapterCount, kickoff, cancellationToken);
+    }
+
+    private async Task<BookPlanResponse> SubmitPlanAsync(
+        ProjectDocument project, int chapterCount, bool kickoff, CancellationToken cancellationToken,
+        bool returnActiveOnConflict = true)
+    {
         var requestId = Guid.NewGuid().ToString("N");
         using var operationScope = _logger.BeginScope("OperationId:{OperationId} ProjectId:{ProjectId}",
             OperationTelemetry.Id(requestId), OperationTelemetry.Id(project.Id));
@@ -98,7 +105,7 @@ public sealed class BookService
             await OperationTelemetry.TrackAsync(_logger, "SubmitBookPlan", "PersistPendingPlan", "Database",
                 () => SaveAsync(project, cancellationToken), cancellationToken);
         }
-        catch (DbUpdateConcurrencyException) when (kickoff)
+        catch (DbUpdateConcurrencyException) when (kickoff && returnActiveOnConflict)
         {
             var current = await LoadCurrentProjectAsync(project, cancellationToken);
             if (current?.BookPlan is { Status: GenerationStatus.Pending or GenerationStatus.Processing,
@@ -136,6 +143,19 @@ public sealed class BookService
         return ToResponse(project);
     }
 
+    public Task<BookPlanResponse> RetryUnconfirmedKickoffAsync(
+        ProjectDocument project, RetryUnconfirmedBookKickoffRequest request, CancellationToken cancellationToken)
+    {
+        EnsureBook(project);
+        if (!request.Confirmed || !Guid.TryParseExact(request.RequestId, "N", out _))
+            throw new ArgumentException("Retrying an unconfirmed book kickoff requires explicit confirmation of that request.");
+        if (!string.Equals(RetriableKickoffRequestId(project), request.RequestId, StringComparison.Ordinal) ||
+            project.BookPlan?.RequestedChapterCount is not { } count)
+            throw new DbUpdateConcurrencyException("The unconfirmed kickoff can no longer be retried. Reload the book.");
+
+        return SubmitPlanAsync(project, count, kickoff: true, cancellationToken, returnActiveOnConflict: false);
+    }
+
     private Task EnqueuePlanAsync(
         ProjectDocument project, string requestId, int chapterCount, bool kickoff, CancellationToken cancellationToken)
     {
@@ -158,6 +178,20 @@ public sealed class BookService
             RequestedChapterCount: >= 1 and <= MaximumChapterCount, KickoffRequestedAt: { } requestedAt, Chapters.Count: 0 } &&
         requestedAt <= DateTimeOffset.UtcNow.AddMinutes(-1) &&
         !BookImageGenerationLease.IsActive(project, DateTimeOffset.UtcNow);
+
+    private static bool IsKickoffOutcomeUnconfirmed(BookPlan plan) =>
+        plan is { Kickoff: true, Status: GenerationStatus.Processing, GenerationRequestId: { } requestId } &&
+        plan.Traces.Any(trace => trace.Operation == "book-kickoff" && trace.RunId == requestId &&
+            trace.Status == "reserved" && trace.StartedAt <= DateTimeOffset.UtcNow.AddMinutes(-5));
+
+    private static string? RetriableKickoffRequestId(ProjectDocument project) =>
+        project.DeletionRequestedAt is null &&
+        project.BookPlan is { Chapters.Count: 0, KickoffAppliedAt: null,
+            RequestedChapterCount: >= 1 and <= MaximumChapterCount } plan &&
+        IsKickoffOutcomeUnconfirmed(plan) &&
+        !BookImageGenerationLease.IsActive(project, DateTimeOffset.UtcNow)
+            ? plan.GenerationRequestId
+            : null;
 
     public async Task<BookPlanResponse> UpdatePlanAsync(
         ProjectDocument project,
@@ -714,9 +748,8 @@ public sealed class BookService
             plan.Kickoff,
             plan.RequestedChapterCount,
             CanResendKickoff(project),
-            plan is { Kickoff: true, Status: GenerationStatus.Processing, GenerationRequestId: { } requestId } &&
-                plan.Traces.Any(trace => trace.Operation == "book-kickoff" && trace.RunId == requestId &&
-                    trace.Status == "reserved" && trace.StartedAt <= DateTimeOffset.UtcNow.AddMinutes(-5)));
+            IsKickoffOutcomeUnconfirmed(plan),
+            RetriableKickoffRequestId(project));
     }
 
 }
