@@ -38,6 +38,14 @@ The implemented Blazor control is reusable across comic and book text fields; th
 
 The polite live region announces start, the 30-second warning, transcription and inserted word count, not the elapsed time every second. Specific French errors use `role="alert"`; recoverable errors retain browser-memory audio and expose retry/abandon for at most ten minutes. Other controls are disabled while a dictation owns the page. Typing and existing saves/generation remain independent, and focus returns to the target after insertion. Controls wrap on narrow screens and use the existing light/dark theme tokens. See the [supported fields and keyboard behavior](functional-guide.md#dictate-text-in-comics-and-books); a real microphone permission prompt and screen-reader behavior still need human verification.
 
+## Narration interaction
+
+The shared narration bar appears under the assembled board, beside the selected-panel controls, in the viewer dialog, and in the book chapter's **Le récit** section. It separates idle/loading/playing/paused/error states, keeps Stop available during loading/playback, and exposes only configured language choices. Book playback is disabled for empty saved prose, unsaved changes, or busy/generating chapters, with an explanation. It never saves a draft implicitly.
+
+The exact server-derived transcript is an ordered disclosure available without audio, including when synthesis is disabled. The current unit has `aria-current="true"` and a non-colour-only indication; board/panel images reference transcript items with `aria-describedby`. One polite status region announces only the current panel/clip, not each segment; French failures use `role="alert"`. The visible synthetic-voice/preview notice remains next to playback.
+
+Controls use at least 44 px targets, visible focus, wrapping at 390 px, and existing light/dark tokens. No autoplay or animated highlight; reduced motion avoids smooth scrolling. Viewer closure returns focus to its opener and stops audio. Navigation, chapter switches, component disposal and `pagehide` invalidate pending clips and revoke object URLs. Keyboard, screen-reader, high-contrast, 200% zoom, 320 px reflow and Safari/iOS checks remain distinct from deterministic rendering/JS checks; do not infer WCAG conformance from those tests alone.
+
 ## Findings before the redesign
 
 | Existing surface | Observation | User need | Proposed treatment |

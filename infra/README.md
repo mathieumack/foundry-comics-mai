@@ -14,6 +14,8 @@ Dictation reuses the existing private, Entra-only Foundry account: no Speech mod
 
 Do not call modules directly for normal deployments. Use the root `azd` workflow described in [the deployment guide](../docs/deployment.md). See [the architecture guide](../docs/architecture.md) for resource relationships and security boundaries.
 
+On-demand comic and book-chapter narration uses the same private account and API identity. `SPEECH_NARRATION_ENABLED` defaults to `true`, subject to the fourteen-region MAI-Voice guard; `SPEECH_NARRATION_MODEL` defaults to `MAI-Voice-2.1-Flash` (`MAI-Voice-2.1` is configurable). They map to `Speech__Narration__Enabled` and `Speech__Narration__Model`. The December 2026 spike succeeded from the existing API container with a plain Cognitive Services Entra bearer on `/tts/cognitiveservices/v1` and its existing **Cognitive Services User** role: HTTP 200, `audio/mpeg`, a natively decoded playable MP3. No `Speech__ResourceId`, additional role, key, public-network exception, SDK dependency or model deployment is needed. Provision before deploying to apply settings. See [narration configuration and remaining live checks](../docs/deployment.md#speech-narration) ([Français](../docs/deployment.fr.md#narration-vocale)).
+
 Validate the active graph with:
 
 ```powershell

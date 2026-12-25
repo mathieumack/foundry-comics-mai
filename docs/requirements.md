@@ -47,6 +47,8 @@ Catalog availability does not reserve capacity. Confirm model quota separately i
 
 Speech dictation for comics and books uses `MAI-Transcribe-2.5` through the fast transcription API, not a new model deployment. The existing private Foundry account/custom subdomain and API managed identity are reused, with no key. The default `swedencentral` is supported; the [region guard and settings](deployment.md#speech-dictation) disable dictation elsewhere. Check current availability/preview status, quota (documented default 600 requests/minute, 100 audio hours/day) and pricing before a workshop. Unit tests/compilation do not establish live Speech RBAC, the bearer form, private routing, ingress upload limits or recognition quality. Microphone capture requires a secure browser origin and AudioWorklet support.
 
+On-demand narration for boards, panels and saved book chapters uses the same private account and identity with `MAI-Voice-2.1-Flash` by default; `MAI-Voice-2.1` is configurable. No model deployment or new dependency is needed. The actual private-account spike established the plain Entra REST path and existing **Cognitive Services User** role with playable French Harper MP3 output. The [narration region guard/settings](deployment.md#speech-narration) enable audio only in fourteen supported regions. This is a public preview without an SLA, not recommended for production. A full deployed application, real screen reader and Safari/iOS still require separate checks.
+
 ## Deployment principal
 
 `DEPLOYER_PRINCIPAL_ID` is required because Bicep grants the deploying user data-plane access to provisioned resources. For an interactive Azure CLI user:

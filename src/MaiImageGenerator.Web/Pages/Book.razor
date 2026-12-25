@@ -305,6 +305,11 @@
                                           ButtonStyle="ButtonStyle.Primary"
                                           Disabled="isBusy"
                                           Click="@(() => GenerateProseAsync(chapterDraft.Id))" />
+                            <NarrationBar @key="(ProjectId, chapterDraft.Id)" Source="@(new NarrationSource(ProjectId, ChapterId: chapterDraft.Id))"
+                                          IdPrefix="@($"chapter-narration-{chapterDraft.Id}")"
+                                          ContentVersion="@SavedNarrationVersion(chapterDraft)"
+                                          HasSavedText="@HasSavedProse(chapterDraft)"
+                                          DisabledReason="@NarrationDisabledReason(chapterDraft)" />
                         </section>
 
                         <section class="chapter-section" aria-labelledby="illustration-heading">
@@ -1074,6 +1079,20 @@
     {
         return !savedDrafts.TryGetValue(chapter.Id, out var saved) || ValuesOf(chapter) != saved;
     }
+
+    private bool HasSavedProse(ChapterDraft chapter) =>
+        savedDrafts.TryGetValue(chapter.Id, out var saved) && !string.IsNullOrWhiteSpace(saved.Prose);
+
+    // Used only to invalidate the saved transcript; author text is never sent by the player.
+    private string? SavedNarrationVersion(ChapterDraft chapter) =>
+        savedDrafts.TryGetValue(chapter.Id, out var saved)
+            ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(saved.Title + "\n" + saved.Prose)))
+            : null;
+
+    private string? NarrationDisabledReason(ChapterDraft chapter) =>
+        HasUnsavedChanges ? "Enregistrez vos modifications pour écouter la dernière version." :
+        !HasSavedProse(chapter) ? "Ce chapitre n'a pas encore de texte à lire." :
+        isBusy || chapter.ProseStatus == GenerationStatus.Processing ? "Une génération ou un enregistrement est en cours." : null;
 
     private static ChapterValues ValuesOf(ChapterDraft chapter) => new(
         chapter.Title,

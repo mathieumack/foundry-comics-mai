@@ -39,7 +39,8 @@ public sealed class SpeechController(IHttpContextAccessor context, ProjectServic
     [HttpGet("capabilities")]
     public ActionResult<SpeechCapabilities> Capabilities() =>
         string.IsNullOrWhiteSpace(context.GetUserId()) ? Unauthorized() :
-        Ok(new SpeechCapabilities(new(options.Value.Dictation.Enabled, options.Value.Dictation.MaxAudioSeconds)));
+        Ok(new SpeechCapabilities(new(options.Value.Dictation.Enabled, options.Value.Dictation.MaxAudioSeconds),
+            new(options.Value.Narration.Enabled, options.Value.Narration.Voices.Keys.Order(StringComparer.Ordinal).ToArray())));
 
     [HttpPost("transcriptions")]
     [EnableRateLimiting(SpeechRateLimits.Dictation)]

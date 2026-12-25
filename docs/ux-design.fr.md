@@ -38,6 +38,14 @@ Le contrôle Blazor implémenté est réutilisable dans les champs textuels des 
 
 La région d’annonce polie signale le début, l’avertissement des 30 secondes restantes, la transcription et le nombre de mots insérés, pas chaque seconde écoulée. Les erreurs françaises spécifiques utilisent `role="alert"` ; les échecs récupérables gardent l’audio en mémoire du navigateur et proposent réessai/abandon pendant au plus dix minutes. Les autres contrôles sont désactivés tant qu’une dictée occupe la page. La saisie et les actions de sauvegarde/génération restent indépendantes, et le focus revient au champ après insertion. Les contrôles passent à la ligne sur petit écran et utilisent les couleurs de thème clair/sombre existantes. Consultez les [champs pris en charge et le clavier](functional-guide.fr.md#dicter-du-texte-dans-les-bd-et-les-livres) ; l’invite réelle d’autorisation du micro et le lecteur d’écran nécessitent encore une vérification humaine.
 
+## Interaction de narration
+
+La barre de narration partagée apparaît sous la planche assemblée, près des contrôles de la case choisie, dans la visionneuse et dans **Le récit** du chapitre de livre. Elle sépare repos/chargement/lecture/pause/erreur, conserve Arrêter pendant le chargement/la lecture et n'affiche que les langues configurées. La lecture d'un livre est désactivée lorsque la prose enregistrée est vide, les modifications non sauvegardées ou le chapitre occupé/en génération, avec une explication. Aucun brouillon n'est enregistré implicitement.
+
+La transcription exacte calculée côté serveur est une liste ordonnée dépliable accessible sans audio, même lorsque la synthèse est désactivée. Le passage courant possède `aria-current="true"` et un repère qui ne dépend pas uniquement de la couleur ; les images de planche/case pointent vers la transcription avec `aria-describedby`. Une seule région polie annonce uniquement la case/le passage courant, pas chaque segment ; les erreurs françaises utilisent `role="alert"`. La mention visible de voix synthétique/préversion reste à côté de la lecture.
+
+Les contrôles utilisent des cibles d'au moins 44 px, un focus visible, un retour à la ligne à 390 px et les couleurs clair/sombre existantes. Ni lecture automatique ni surbrillance animée ; la réduction des mouvements évite le défilement fluide. Fermer la visionneuse rend le focus au bouton d'ouverture et arrête l'audio. Navigation, changement de chapitre, destruction du composant et `pagehide` invalident les passages en attente et libèrent les URL d'objet. Clavier, lecteur d'écran, contraste élevé, zoom 200 %, redistribution à 320 px et Safari/iOS restent des vérifications distinctes des tests déterministes de rendu/JS ; ces derniers ne prouvent pas seuls la conformité WCAG.
+
 ## Constats avant la refonte
 
 | Surface existante | Observation | Besoin utilisateur | Traitement proposé |

@@ -15,6 +15,7 @@ public partial class BoardLetteringEditor
     [Parameter] public Guid BoardId { get; set; }
     [Parameter] public bool IsArtworkBusy { get; set; }
     [Parameter] public Func<int, string?>? PanelImage { get; set; }
+    [Parameter] public Func<int, string?>? PanelDescriptionId { get; set; }
     [Parameter] public EventCallback<bool> DirtyChanged { get; set; }
     [Parameter] public EventCallback<int> RevisionObserved { get; set; }
 

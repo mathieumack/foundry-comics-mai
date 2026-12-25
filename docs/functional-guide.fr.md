@@ -41,6 +41,18 @@ MAI-Transcribe insère un texte lisible au curseur, remplace uniquement la séle
 
 Le refus du microphone, son absence/le silence, les quotas et les indisponibilités temporaires produisent des alertes françaises spécifiques ; la saisie reste possible. Après un échec récupérable, choisissez **Réessayer la transcription**, en respectant un éventuel `Retry-After`, ou **Abandonner**. L’audio reste uniquement en mémoire du navigateur, au plus dix minutes, puis disparaît après réussite, abandon, retrait du chapitre/composant ou navigation. La fonction désactivée ou un navigateur incompatible masque le contrôle sans changer la saisie. Consultez la [confidentialité](responsible-ai.fr.md#quelles-données-la-dictée-traite-t-elle) et le [déploiement](deployment.fr.md#dictée-vocale).
 
+## Écouter une planche, une case ou un chapitre de livre
+
+Dans Résultat, **Écouter la planche** lit la planche enregistrée dans l'ordre des cases ; **Écouter la case N** lit seulement la case sélectionnée. La visionneuse plein écran propose les mêmes contrôles. **Mettre en pause**, **Arrêter** et **Vitesse** (0,75×, 1×, 1,25×, 1,5×, 2×) contrôlent la lecture sans nouvelle synthèse. Seule la vitesse est mémorisée dans le stockage du navigateur. Rien ne démarre automatiquement.
+
+**Lire la transcription** expose le texte exact prononcé sans nécessiter d'audio : en-tête de la case, instant représenté et action visible approuvés, puis légendes et dialogues dans l'ordre du lettrage, avec les noms des locuteurs connus. Si le scénario a changé depuis l'approbation de la planche, la description utilise le prompt de case enregistré par l'auteur, jamais un scénario ultérieur ni le prompt effectif d'image enrichi par le système. La case ou le passage courant reçoit un repère textuel et `aria-current` ; les images sont reliées à leur alternative textuelle. Fermer la visionneuse rend le focus et arrête la lecture.
+
+Pour un livre, **Écouter le chapitre** dans **Le récit** lit l'en-tête et la **prose enregistrée** du chapitre choisi, en passages de 4 000 caractères au plus, sans couper de mot. Résumé, continuité, évolution des personnages et consignes d'illustration/prose ne sont pas lus ; les illustrations ne sont pas décrites. Enregistrez d'abord les modifications en attente. Un chapitre vide, non enregistré ou en cours de génération explique pourquoi la lecture est désactivée. Au-delà de 30 000 caractères normalisés, un chapitre ne peut pas être narré.
+
+Les alertes françaises distinguent un contenu modifié (recharger la planche/le chapitre), trop de demandes (patienter), un refus de lecture du navigateur (cliquer à nouveau) et une indisponibilité temporaire. La transcription reste accessible si l'audio est désactivé ou échoue. Changer de chapitre, naviguer, retirer le lecteur ou `pagehide` arrête l'audio et libère les passages/URL d'objet temporaires. Un seul passage est préchargé à l'avance ; une nouvelle lecture réutilise les passages uniquement dans la session courante du navigateur.
+
+La mention visible **Voix de synthèse (MAI Voice), générée par IA** identifie la voix synthétique. MAI-Voice est en préversion publique sans SLA, non recommandé pour la production. Il n'y a ni repli vers une voix du navigateur, ni audio persisté, ni analyse d'image, ni appel supplémentaire pour écrire une narration. Consultez la [confidentialité](responsible-ai.fr.md#quelles-données-la-narration-traite-t-elle) et le [déploiement](deployment.fr.md#narration-vocale).
+
 ## Créer une BD
 
 1. Commencez une nouvelle histoire, saisissez l’idée et choisissez le format BD.

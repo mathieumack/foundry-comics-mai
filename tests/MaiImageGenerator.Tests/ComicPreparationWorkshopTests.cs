@@ -437,6 +437,8 @@ public sealed partial class ComicPreparationWorkshopTests
         await using var workshop = await WorkshopRenderer.OpenAsync(api);
         await workshop.OpenProjectAsync(api.ProjectId, api.BoardId);
         Assert.Equal(0, api.ImpactReads);
+        Assert.Equal(1, api.NarrationReads);
+        Assert.Contains("Case 1 sur 3. Scene 1.", await workshop.TextAsync());
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         api.BeforeImpactReturns = async token =>
@@ -619,6 +621,8 @@ public sealed partial class ComicPreparationWorkshopTests
         {
             await workshop.OpenProjectAsync(api.ProjectId, api.BoardId);
             Assert.Equal(0, api.LetteringReads);
+            Assert.Equal(1, api.NarrationReads);
+            Assert.Contains("Case 1 sur 3. Scene 1.", await workshop.TextAsync());
             await workshop.ClickAsync("Ouvrir le lettrage");
             Assert.Contains("Aucun calque enregistré.", await workshop.TextAsync());
             await workshop.ClickAsync("Importer les dialogues approuvés");
@@ -677,6 +681,7 @@ public sealed partial class ComicPreparationWorkshopTests
         public ComicContinuityTests.Fixture? Continuity;
         public BoardLetteringWorkspace? Lettering;
         public int LetteringReads;
+        public int NarrationReads;
         public int ContinuityReads;
         public VisualBible Bible = new(1, 0, []);
         public VisualBibleImpact? Impact;
@@ -711,6 +716,8 @@ public sealed partial class ComicPreparationWorkshopTests
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (request.Method == HttpMethod.Get && path == "/api/speech/capabilities")
+                return Json(new SpeechCapabilities(new(false, 300), new(true, ["fr-FR"])));
             if (request.Method == HttpMethod.Get && path == $"/api/generations/{BoardId:D}")
                 return Json(new GenerationResponse(BoardId, "Saved board", null, null, DateTimeOffset.UnixEpoch, false,
                     BoardTemplate.Storyline, [], GenerationStatus.Completed, 3, 3,
@@ -746,6 +753,13 @@ public sealed partial class ComicPreparationWorkshopTests
                 case ("GET", _) when !isOtherProject && suffix == $"/boards/{BoardId:D}/lettering":
                     LetteringReads++;
                     return Json(Assert.IsType<BoardLetteringWorkspace>(Lettering));
+                case ("GET", _) when !isOtherProject && suffix == $"/boards/{BoardId:D}/narration":
+                    Assert.Equal("?locale=fr-FR", request.RequestUri.Query);
+                    NarrationReads++;
+                    // The mounted bar reads its transcript without synthesis. Keep audio POSTs unexpected.
+                    return Json(new NarrationPlanResponse("fr-FR", "synthetic-board-plan",
+                        Enumerable.Range(1, 3).Select(number => new NarrationUnitResponse(number,
+                            $"Case {number} sur 3. Scene {number}.", $"synthetic-unit-{number}")).ToArray()));
                 case ("PUT", _) when !isOtherProject && suffix == $"/boards/{BoardId:D}/lettering":
                     var layer = Assert.IsType<BoardLetteringWorkspace>(Lettering);
                     var lettering = Assert.IsType<SaveBoardLetteringRequest>(

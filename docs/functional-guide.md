@@ -41,6 +41,18 @@ MAI-Transcribe inserts readable text at the caret, replacing only the selection,
 
 Microphone refusal, missing microphone/silence, quota and temporary service failures have specific French alerts; typing remains available. On a recoverable failure, choose **Réessayer la transcription**, respecting any `Retry-After`, or **Abandonner**. The recording stays only in browser memory for at most ten minutes and is discarded on success, abandonment, chapter/component removal or navigation. Unsupported browsers or disabled dictation hide the control without changing typing. See [privacy](responsible-ai.md#what-data-does-dictation-process) and [deployment](deployment.md#speech-dictation).
 
+## Listen to a board, panel, or book chapter
+
+In Result, **Écouter la planche** reads the saved board in panel order; **Écouter la case N** reads only the selected panel. The full-screen viewer has the same controls. **Mettre en pause**, **Arrêter**, and **Vitesse** (0.75×, 1×, 1.25×, 1.5×, 2×) control playback without another synthesis request. Only the speed preference is remembered in browser storage. Nothing plays automatically.
+
+**Lire la transcription** exposes the exact spoken text without requiring audio: panel heading, approved depicted instant and visible action, then captions and dialogue in lettering order, with known speaker names. If the script has changed since board approval, the description uses the saved author's panel prompt, never a later script or the system's effective image prompt. The current panel/clip has a textual highlight and `aria-current`; images are linked to their text alternatives. Closing the viewer restores focus and stops playback.
+
+For a book, **Écouter le chapitre** in **Le récit** reads the heading and the selected chapter's **saved prose**, split into clips of at most 4,000 characters without cutting words. Summary, continuity, character events and illustration/prose prompts are not read; illustrations are not described. Save pending edits first. Empty, unsaved or currently generated chapters explain why playback is disabled. A chapter beyond 30,000 normalized characters cannot be narrated.
+
+French alerts distinguish stale content (reload the board/chapter), throttling (wait), browser playback refusal (click again), and temporary unavailability. The transcript remains available when audio is disabled or fails. Changing chapter, navigating, removing the player or `pagehide` stops audio and releases transient clips/object URLs. There is at most one clip prefetched ahead; replay reuses clips only in the current browser session.
+
+The visible **Voix de synthèse (MAI Voice), générée par IA** notice identifies a synthetic voice. MAI-Voice is a public preview without an SLA, not recommended for production. There is no browser-voice fallback, persisted audio, image analysis, or extra narration-writing model call. See [privacy](responsible-ai.md#what-data-does-narration-process) and [deployment](deployment.md#speech-narration).
+
 ## Create a comic
 
 1. Start a new story, enter the idea, and select the comic format.

@@ -142,6 +142,22 @@ The adapter's server-built multipart `definition` is:
 
 Automatic language detection is default; only language-identification failure retries once with `"locales":["fr"]`. Project hints are added by the backend, not the browser. Monitor `MaiStudio.Speech` outcomes, audio seconds and latency for throttling, availability and `auth_failed`. The documented resource defaults are 600 requests/minute and 100 audio hours/day; the per-instance limiter is not a global quota guarantee. Preview/availability, current pricing and real output quality require separate confirmation. See [architecture](architecture.md#speech-dictation) and [privacy](responsible-ai.md#what-data-does-dictation-process).
 
+## Speech narration
+
+Comic/panel and book-chapter narration reuse the existing private Foundry account, custom subdomain and API managed identity. No model deployment, resource, additional role, key, SDK dependency or microphone/autoplay policy change is required. The fourteen supported regions are `francecentral`, `eastasia`, `southeastasia`, `eastus`, `canadacentral`, `eastus2`, `westus`, `westeurope`, `northeurope`, `westus2`, `westus3`, `centralindia`, `swedencentral`, `japaneast`. `main.bicep` combines the explicit flag with that region guard.
+
+| azd setting | Default | API configuration |
+| --- | --- | --- |
+| `SPEECH_NARRATION_ENABLED` | `true`, subject to the region guard | `Speech__Narration__Enabled` |
+| `SPEECH_NARRATION_MODEL` | `MAI-Voice-2.1-Flash` (`MAI-Voice-2.1` selectable) | `Speech__Narration__Model` |
+| Existing Foundry output | Private custom-subdomain endpoint | `Speech__Endpoint` |
+
+API local narration defaults are disabled, `fr-FR`, prebuilt `fr-FR-Harper`/`en-US-Harper` with `narrator`, `audio-24khz-96kbitrate-mono-mp3`, 4,000 characters/clip, 30,000 normalized characters/chapter, and 20 synthesis requests/minute/owner/instance. Optional `Speech:Narration` overrides are validated at startup. `GET /api/speech/capabilities` reports audio enablement and allowed locales; transcript plan GETs remain available when synthesis is disabled. Provision before deploying to apply Bicep settings. For a reviewed maintenance rollback, set `SPEECH_NARRATION_ENABLED false` and provision; dictation remains independently configured.
+
+**Observed spike, 25 December 2026:** an authorized console in the existing API container used its current managed identity on **`POST /tts/cognitiveservices/v1`**, with **plain `Authorization: Bearer <Entra-token>`** for Cognitive Services. The account's existing **Cognitive Services User** role was sufficient; no Speech User assignment existed or was added. The requested French Harper Flash voice returned HTTP 200 `audio/mpeg`: 22,464 bytes / 1,872 ms without a style, and 10,080 bytes / 840 ms with `narrator`. Both were decoded and passed stopped/playing/stopped checks through the native Windows MP3 decoder using muted playback. Public access remained disabled and local authentication remained disabled. The first documented variant succeeded, so neither `aad#`/`Speech__ResourceId` nor the SDK fallback was needed. Tokens, resource IDs and private content were not recorded.
+
+The spike is not an end-to-end check of the new deployed routes or a voice-quality evaluation. After the reviewed deployment, use an approved private-network context and authenticated synthetic comic/book to verify capabilities, owner-scoped plan/audio endpoints, saved-text staleness, and a real playlist. Record browser, keyboard and screen-reader evidence separately, including Safari/iOS when available; unit/rendering/JS tests do not prove these. The public-preview model has no SLA and is not recommended for production; failure leaves the transcript usable. Monitor `MaiStudio.Speech` outcomes, synthesized character counts and latency without body logging. See [architecture](architecture.md#on-demand-narration), [user controls](functional-guide.md#listen-to-a-board-panel-or-book-chapter) and [privacy](responsible-ai.md#what-data-does-narration-process).
+
 ## Redeploy
 
 Use `azd deploy` for application-only changes and `azd provision` when infrastructure changes. `azd up` performs both.

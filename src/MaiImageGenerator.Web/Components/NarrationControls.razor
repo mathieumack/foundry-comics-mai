@@ -1,0 +1,75 @@
+@using System.Globalization
+
+<section class="narration" aria-label="Narration audio">
+    <div class="narration-actions" role="group" aria-label="Lecture de la narration">
+        <button id="@ButtonId" type="button" class="btn" data-narration-action="@Action"
+                disabled="@(DisabledReason is not null || Plan is not { Units.Count: > 0 } || State == NarrationState.Loading)"
+                aria-describedby="@(IdPrefix + "-help")" @onclick="Toggle">
+            <RadzenIcon Icon="@(State == NarrationState.Playing ? "pause" : "play_arrow")" aria-hidden="true" />
+            @(State == NarrationState.Playing ? "Mettre en pause" : State == NarrationState.Paused ? "Reprendre la lecture" : ListenLabel)
+        </button>
+        <button type="button" class="btn quiet" @onclick="Stop" disabled="@(State == NarrationState.Idle)">Arrêter</button>
+        <label class="narration-choice" for="@(IdPrefix + "-rate")">Vitesse
+            <select id="@(IdPrefix + "-rate")" value="@Rate.ToString(CultureInfo.InvariantCulture)" @onchange="RateChanged">
+                <option value="0.75">0,75×</option><option value="1">1×</option><option value="1.25">1,25×</option>
+                <option value="1.5">1,5×</option><option value="2">2×</option>
+            </select>
+        </label>
+        @if (Locales.Count > 1)
+        {
+            <label class="narration-choice" for="@(IdPrefix + "-locale")">Langue de narration
+                <select id="@(IdPrefix + "-locale")" value="@Locale" @onchange="LocaleChanged">
+                    @foreach (var locale in Locales) { <option value="@locale">@(locale == "fr-FR" ? "Français" : locale == "en-US" ? "Anglais" : locale)</option> }
+                </select>
+            </label>
+        }
+    </div>
+    <p id="@(IdPrefix + "-help")" class="hint">@DisabledReason</p>
+    <p class="narration-notice">Voix de synthèse (MAI Voice), générée par IA. Version de prévisualisation publique, sans SLA.</p>
+    <p role="status" aria-live="polite" aria-atomic="true" class="visually-hidden">@(TranscriptLoading ? "Chargement de la transcription…" : Announcement)</p>
+    @if (Error is not null) { <p class="error" role="alert">@Error</p> }
+    @if (Plan is null && !TranscriptLoading && CanRetryTranscript)
+    {
+        <button type="button" class="btn quiet" @onclick="RetryTranscript">Réessayer la transcription</button>
+    }
+    <details class="narration-transcript">
+        <summary>Lire la transcription</summary>
+        @if (Plan is { Units.Count: > 0 })
+        {
+            <ol id="@(IdPrefix + "-transcript")" lang="@Plan.Locale">
+                @foreach (var unit in Plan.Units)
+                {
+                    <li id="@($"{IdPrefix}-unit-{unit.Number}")" value="@unit.Number"
+                        aria-current="@(unit.Number == CurrentUnit ? "true" : null)">
+                        @if (unit.Number == CurrentUnit) { <span class="narration-current" aria-hidden="true">▶ En cours · </span> }
+                        @unit.Text
+                    </li>
+                }
+            </ol>
+        }
+        else if (!TranscriptLoading) { <p class="hint">Aucun texte à lire.</p> }
+    </details>
+</section>
+
+@code {
+    [Parameter] public string IdPrefix { get; set; } = "narration";
+    [Parameter] public string ButtonId { get; set; } = "narration-play";
+    [Parameter] public string ListenLabel { get; set; } = "Écouter la planche";
+    [Parameter] public NarrationPlanResponse? Plan { get; set; }
+    [Parameter] public NarrationState State { get; set; }
+    [Parameter] public int? CurrentUnit { get; set; }
+    [Parameter] public string? DisabledReason { get; set; }
+    [Parameter] public string? Announcement { get; set; }
+    [Parameter] public string? Error { get; set; }
+    [Parameter] public bool TranscriptLoading { get; set; }
+    [Parameter] public bool CanRetryTranscript { get; set; }
+    [Parameter] public double Rate { get; set; } = 1;
+    [Parameter] public string Locale { get; set; } = "fr-FR";
+    [Parameter] public IReadOnlyList<string> Locales { get; set; } = [];
+    [Parameter] public EventCallback Toggle { get; set; }
+    [Parameter] public EventCallback Stop { get; set; }
+    [Parameter] public EventCallback RetryTranscript { get; set; }
+    [Parameter] public EventCallback<ChangeEventArgs> RateChanged { get; set; }
+    [Parameter] public EventCallback<ChangeEventArgs> LocaleChanged { get; set; }
+    private string Action => State == NarrationState.Playing ? "pause" : State == NarrationState.Paused ? "resume" : "play";
+}

@@ -48,7 +48,30 @@ The browser opens `getUserMedia` only during capture, at the device's sample rat
 
 The fixed-window limiter defaults to six requests/minute per authenticated owner per API instance, with no waiting queue. It is best effort across 0–3 replicas, not a distributed quota ledger. `MaiStudio.Speech` counts outcomes and records audio seconds and provider latency; logs contain only safe lifecycle/status metadata, never voices, transcript, hints or project text. The resource's documented default ceilings are 600 requests/minute and 100 audio hours/day: monitor aggregate seconds and throttling, not only per-user limits. Nothing is persisted or queued; inserted text becomes an ordinary draft and is saved only through existing author actions. Browser-memory retries expire after ten minutes. Navigation, component disposal and `pagehide` stop tracks and discard capture.
 
-See [MAI-Transcribe documentation](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe), [deployment gates and unverified live boundaries](deployment.md#speech-dictation) and [privacy](responsible-ai.md#what-data-does-dictation-process). Streaming, narration, diarization and automatic generation are outside this implementation.
+See [MAI-Transcribe documentation](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe), [deployment gates and unverified live boundaries](deployment.md#speech-dictation) and [privacy](responsible-ai.md#what-data-does-dictation-process). Streaming, diarization and automatic generation are outside dictation. On-demand narration is described below.
+
+## On-demand narration
+
+```mermaid
+flowchart LR
+  Reader["Reader: explicit listen"] --> Plan["Owner-scoped saved text"]
+  Plan --> Transcript["Exact text transcript"]
+  Plan --> SSML["Hash-checked XML SSML"]
+  SSML --> Voice["Private MAI-Voice / managed identity"]
+  Voice --> Clip["Transient MP3 clip"]
+  Clip --> Player["Shared board/chapter player"]
+  Player --> Stop["Stop / navigate / dispose"]
+```
+
+`NarrationPlanBuilder` projects the saved board's ordered panels through `BoardLetteringService`. Only an exactly matching approved script revision supplies the depicted instant and visible action; otherwise the saved author's panel `Prompt` is used, never `EffectivePrompt`. Lettering captions/dialogue follow reading order with speaker names; absent lettering falls back to the matching script's dialogue. Technical authoring metadata is not read. `BookNarrationPlanBuilder` uses only the chapter heading and **saved prose**, normalizes NFC, controls, whitespace and Markdown markers, and packs whole paragraphs/sentences into neutral `NarrationUnit` clips. Whitespace is the last split boundary; a word is never cut. Empty prose or a chapter beyond 30,000 normalized characters returns 422. Each clip is bounded to 4,000 characters.
+
+`NarrationPlanResponse` contains `Locale`, `Hash` and ordered `Units` (`Number`, exact `Text`, `Hash`). Canonical hashes bind text, locale, configured voice/style/model and chapter identity. The only audio request fields are `UnitNumber`, `Locale` and the **whole plan** `PlanHash`; the API recomputes it, so any saved-text change gives `409 narration_stale`. Board routes are `/api/projects/{projectId}/boards/{boardId}/narration`; book routes are `/api/projects/{projectId}/book/chapters/{chapterId}/narration`, with `GET` for the plan and `POST /audio` for one clip. Authentication derives the owner and Cosmos lookups remain owner-partitioned; foreign resources and non-book chapter routes return 404. **GET never synthesizes and remains available when audio is disabled**, prioritizing the always-available transcript guardrail over the issue's illustrative disabled-GET sketch. Only audio is gated.
+
+`NarrationSsml` uses `XElement`/`XText`, removes XML-forbidden controls and never interprets stored text as markup. Configuration alone supplies voice, style, model and format; headings pause 600 ms, paragraphs 700 ms, other segments 350 ms. `ISpeechSynthesizer` isolates the keyless REST adapter. The December 2026 spike from the existing API container succeeded on the existing private custom domain's **`POST /tts/cognitiveservices/v1`**, using a **plain Cognitive Services Entra bearer** and the existing **Cognitive Services User** role. French Harper with `MAI-Voice-2.1-Flash` produced HTTP 200 `audio/mpeg`; both plain and `narrator`-style samples were decoded and played by the native Windows MP3 decoder. No `aad#` resource-ID token, added role, SDK dependency, model deployment, key or public-network exception was needed.
+
+Audio responses are private/no-store and nothing is persisted or queued. The shared Speech fixed-window limiter defaults to 20 synthesis requests/minute/owner/API instance, without waiting; 429 includes `Retry-After`. Size/empty errors are 422, disabled/availability failures 503, and upstream authentication failures 502 without provider details. `MaiStudio.Speech` records synthesis outcomes, character counts and latency through the existing lifecycle instrumentation, never text/SSML/audio.
+
+`NarrationBar` reuses authenticated `SpeechApiClient` and `DotNetStreamReference`. It plays ordered panel/chapter clips only after an explicit gesture, pauses/stops, changes speed locally and prefetches at most one clip ahead. Only speed enters local storage; clips remain in session memory. Transcript/current-unit ARIA and image descriptions work without audio. Unsaved/busy/empty book chapters cannot start playback. Navigation, dialog close, chapter switch, disposal and `pagehide` invalidate late clips and release object URLs. See [user controls](functional-guide.md#listen-to-a-board-panel-or-book-chapter), [configuration and remaining live checks](deployment.md#speech-narration) and [privacy/preview disclosure](responsible-ai.md#what-data-does-narration-process).
 
 ## Frontend workshop
 
@@ -731,5 +754,13 @@ Two xUnit/VSTest projects are included in the solution: [`src/MaiImageGenerator.
 dotnet test .\src\MaiImageGenerator.Tests\MaiImageGenerator.Tests.csproj --filter "FullyQualifiedName~ImageGenerationCoordinatorTests|FullyQualifiedName~ImageGenerationRetryTests"
 dotnet test .\tests\MaiImageGenerator.Tests\MaiImageGenerator.Main.Tests.csproj --filter "FullyQualifiedName~SceneProgressRenderingTests|FullyQualifiedName~ImageGeneration_PreservesProviderRetryAfter"
 ```
+
+The Validate build/test job also runs the credential-free [narration media lifecycle checks](../src/MaiImageGenerator.Web/Verification/narration.lifecycle.test.cjs). With Node.js available, run:
+
+```powershell
+node --test .\src\MaiImageGenerator.Web\Verification\narration.lifecycle.test.cjs
+```
+
+These checks execute the production classic script with mocked native media; they do not replace real browser or screen-reader verification. Node.js is a validation tool, not an application runtime dependency.
 
 The scene-rendering tests exercise the real Razor markup with mocked API responses: a completed image appears while the board is still `Processing`, even while another download remains pending. They do not prove live Entra or SignalR delivery. There is no complete local Azure-service emulator setup or automated live end-to-end suite. A build does not validate live quota, private DNS, Entra permissions, or generation. Use [deployment smoke checks](deployment.md#5-verify) in an authorized training environment. Do not deploy or remove resources merely to validate documentation.

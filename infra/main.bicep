@@ -62,6 +62,16 @@ param speechDictationModel string = 'MAI-Transcribe-2.5'
 @description('Speech fast-transcription REST API version.')
 param speechDictationApiVersion string = '2025-10-15'
 
+@description('Enable on-demand narration only when the primary region supports MAI-Voice.')
+param speechNarrationRequested bool = true
+
+@allowed([
+  'MAI-Voice-2.1-Flash'
+  'MAI-Voice-2.1'
+])
+@description('Speech narration model selected by the configured voice suffix; not a model deployment.')
+param speechNarrationModel string = 'MAI-Voice-2.1-Flash'
+
 // Generate unique suffix based on resource group
 var suffix = substring(uniqueString(resourceGroup().id, environmentName), 0, 3)
 
@@ -79,6 +89,23 @@ var maiTranscribeRegions = [
   'westus2'
 ]
 var speechDictationEnabled = speechDictationRequested && contains(maiTranscribeRegions, normalizedLocation)
+var maiVoiceRegions = [
+  'francecentral'
+  'eastasia'
+  'southeastasia'
+  'eastus'
+  'canadacentral'
+  'eastus2'
+  'westus'
+  'westeurope'
+  'northeurope'
+  'westus2'
+  'westus3'
+  'centralindia'
+  'swedencentral'
+  'japaneast'
+]
+var speechNarrationEnabled = speechNarrationRequested && contains(maiVoiceRegions, normalizedLocation)
 var locationAbbreviation = abbrs.locationAbbreviations[normalizedLocation]
 var regionalSuffix = '${locationAbbreviation}-${suffix}'
 var compactRegionalSuffix = '${locationAbbreviation}${suffix}'
@@ -496,6 +523,8 @@ module apiContainerApp 'modules/hosting/container-app.bicep' = {
     speechDictationEnabled: speechDictationEnabled
     speechDictationModel: speechDictationModel
     speechDictationApiVersion: speechDictationApiVersion
+    speechNarrationEnabled: speechNarrationEnabled
+    speechNarrationModel: speechNarrationModel
     foundryImageDeploymentName: foundry.outputs.imageDeploymentName
     maxParallelImages: imageGenerationMaxParallelism
     azureAISearchEndpoint: aiSearch.outputs.searchServiceEndpoint

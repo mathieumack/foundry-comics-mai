@@ -28,7 +28,7 @@ public partial class Home
     private void InvalidateBoardPreview()
     {
         if (boardDataUrl is not null && viewerImageUrl == boardDataUrl)
-            CloseImageViewer();
+            _ = CloseImageViewer(); // The close path observes interop failures and stops audio before removing the viewer.
         boardDataUrl = null;
         loadedBoardUri = null;
         letteringWarnings = [];
