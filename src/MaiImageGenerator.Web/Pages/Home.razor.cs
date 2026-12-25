@@ -22,6 +22,7 @@ public partial class Home : IAsyncDisposable
     [Inject] private NotificationService NotificationService { get; set; } = default!;
     [Inject] private DialogService Dialogs { get; set; } = default!;
     [Inject] private IJSRuntime JS { get; set; } = default!;
+    [Inject] private IServiceProvider Services { get; set; } = default!;
     [Parameter] public Guid? ProjectId { get; set; }
     [Parameter] public Guid? BoardId { get; set; }
     [SupplyParameterFromQuery(Name = "generationId")] public Guid? GenerationId { get; set; }
@@ -44,6 +45,17 @@ public partial class Home : IAsyncDisposable
     private string? storyDescription, projectDescription, context, boardDataUrl, progressMessage, projectError, workspaceError, viewerImageUrl, viewerImageAlt;
     private string baseline = string.Empty, characterBaseline = string.Empty;
     private int generatedPanelCount, selectedPanel;
+    private int? viewerPanelNumber;
+    private Guid? legacyNarrationProjectId;
+    private CancellationTokenSource? narrationLookupCancellation;
+    private Task narrationLookupTask = Task.CompletedTask;
+    private string? narrationLookupError;
+    private NarrationSource? BoardNarrationSource => (project?.ProjectId ?? legacyNarrationProjectId) is { } projectId && generationResult is { } board
+        ? new(projectId, board.GenerationId) : null;
+    private string ResultNarrationPrefix => $"result-narration-{activeGenerationId:N}";
+    private string PanelNarrationPrefix => $"panel-narration-{activeGenerationId:N}";
+    private string ViewerNarrationPrefix => $"viewer-narration-{activeGenerationId:N}";
+    private string NarrationContentVersion => $"{generationResult?.Revision}/{generationResult?.LetteringRevision}";
     private BoardTemplate selectedTemplate;
     private StudioTab activeTab;
     private bool initialized, rewritePrompt = true, isGenerating, isSubmitting, isRefreshing, isScaffolding, isProjectLoading, isBoardLoading = true, isCharacterSaving;
@@ -235,7 +247,7 @@ public partial class Home : IAsyncDisposable
     {
         var requestedId = BoardId ?? GenerationId;
         if (initialized && loadedProjectId == ProjectId && loadedGenerationId == requestedId) return;
-        CloseImageViewer();
+        await CloseImageViewer();
         boardCancellation?.Cancel();
         boardCancellation?.Dispose();
         boardCancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
@@ -289,6 +301,7 @@ public partial class Home : IAsyncDisposable
                     CharacterIds = p.CharacterIds.Where(id => characters.Any(c => c.Id == id)).ToArray()
                 }));
                 await ApplyGenerationAsync(generation, token);
+                BeginNarrationProjectLookup(generation.GenerationId, token);
                 activeTab = StudioTab.Preview;
                 baseline = CaptureDraft();
                 characterBaseline = CaptureCharacters();
@@ -324,7 +337,7 @@ public partial class Home : IAsyncDisposable
     {
         if (!viewerOpening) return;
         viewerOpening = false;
-        await JS.InvokeVoidAsync("maiStudio.showModal", imageViewerDialog);
+        await JS.InvokeVoidAsync("maiNarration.showViewer", imageViewerDialog);
     }
 
     private void ResetBoard()
@@ -332,6 +345,9 @@ public partial class Home : IAsyncDisposable
         ResetPanelVersionState();
         activeGenerationId = null;
         generationResult = null;
+        legacyNarrationProjectId = null;
+        narrationLookupError = null;
+        narrationLookupCancellation?.Cancel();
         scaffoldTraces = null;
         scaffoldId = null;
         boardTitle = "Nouvelle planche";
@@ -499,6 +515,7 @@ public partial class Home : IAsyncDisposable
             baseline = CaptureDraft();
             characterBaseline = CaptureCharacters();
             await ApplyGenerationAsync(generation, lifetime.Token);
+            BeginNarrationProjectLookup(generation.GenerationId, lifetime.Token);
             activeTab = StudioTab.Preview;
             allowNavigation = true;
             Navigation.NavigateTo(ProjectId is Guid id
@@ -672,10 +689,11 @@ public partial class Home : IAsyncDisposable
         var slot = DisplayTemplateDefinition.Slots[index];
         return $"grid-column:{slot.Column + 1}/span {slot.ColumnSpan};grid-row:{slot.Row + 1}/span {slot.RowSpan};";
     }
-    private void OpenImageViewer(string imageUrl, string alt)
+    private void OpenImageViewer(string imageUrl, string alt, int? panelNumber = null)
     {
         viewerImageUrl = imageUrl;
         viewerImageAlt = alt;
+        viewerPanelNumber = panelNumber;
         viewerOpening = true;
     }
     private void OpenBoardImageViewer()
@@ -684,15 +702,63 @@ public partial class Home : IAsyncDisposable
     }
     private void OpenPanelImageViewer(int index)
     {
-        if (panels[index].ImageDataUrl is { } imageDataUrl) OpenImageViewer(imageDataUrl, $"Case {index + 1} générée");
+        if (panels[index].ImageDataUrl is { } imageDataUrl) OpenImageViewer(imageDataUrl, $"Case {index + 1} générée", panels[index].GenerationPanelNumber);
     }
-    private void CloseImageViewer()
+    private async Task CloseImageViewer()
     {
+        if (viewerImageUrl is not null)
+        {
+            try { await JS.InvokeVoidAsync("maiNarration.closeViewer", imageViewerDialog); }
+            catch (JSDisconnectedException) { /* Navigation has already released the dialog and audio. */ }
+            catch (JSException) { workspaceError = "La fermeture du lecteur audio a échoué. Rechargez la page."; }
+        }
         viewerImageUrl = viewerImageAlt = null;
+        viewerPanelNumber = null;
         viewerOpening = false;
     }
     private void SelectPanel(int index) { selectedPanel = index; activeTab = StudioTab.Scenes; }
     private string? LetteringPanelImage(int number) => panels.FirstOrDefault(panel => panel.GenerationPanelNumber == number)?.ImageDataUrl;
+    private string? LetteringPanelDescription(int number) => BoardNarrationSource is null ? null : $"{ResultNarrationPrefix}-unit-{number}";
+    private void BeginNarrationProjectLookup(Guid boardId, CancellationToken token)
+    {
+        if (project is not null || Services.GetService<SpeechApiClient>() is null) return;
+        narrationLookupCancellation?.Cancel();
+        narrationLookupCancellation?.Dispose();
+        narrationLookupCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
+        narrationLookupCancellation.CancelAfter(TimeSpan.FromSeconds(20));
+        legacyNarrationProjectId = null;
+        narrationLookupError = null;
+        narrationLookupTask = ResolveNarrationProjectAsync(boardId, narrationLookupCancellation.Token);
+    }
+
+    private async Task ResolveNarrationProjectAsync(Guid boardId, CancellationToken token)
+    {
+        const string guidance = "Pour écouter cette planche et lire sa transcription, ouvrez-la depuis Mes histoires.";
+        try
+        {
+            // Legacy generation responses omit the project ID. Resolve it from owned library records;
+            // never guess an ID, trust a query-string owner, or hold up independent image downloads.
+            var projects = await GenerationClient.ListProjectsAsync(token);
+            foreach (var candidate in projects.Where(item => item.Type == ProjectType.Comic).Take(32))
+            {
+                var boards = await GenerationClient.ListBoardsAsync(candidate.ProjectId, token);
+                if (!boards.Any(board => board.GenerationId == boardId)) continue;
+                if (activeGenerationId == boardId && !token.IsCancellationRequested)
+                {
+                    legacyNarrationProjectId = candidate.ProjectId;
+                    await InvokeAsync(StateHasChanged);
+                }
+                return;
+            }
+            if (activeGenerationId == boardId) narrationLookupError = guidance;
+        }
+        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or JsonException or
+            AccessTokenNotAvailableException or OperationCanceledException)
+        {
+            if (activeGenerationId == boardId && !lifetime.IsCancellationRequested) narrationLookupError = guidance;
+        }
+        if (!lifetime.IsCancellationRequested) await InvokeAsync(StateHasChanged);
+    }
     private ComicPanelDraft PanelForGenerationNumber(int number) =>
         panels.FirstOrDefault(panel => panel.GenerationPanelNumber == number) ?? panels[number - 1];
     private void MovePanel(int offset)
@@ -848,9 +914,13 @@ public partial class Home : IAsyncDisposable
     private sealed record PanelNotification(string BoardId, int PanelNumber);
     public async ValueTask DisposeAsync()
     {
+        await CloseImageViewer();
         lifetime.Cancel();
+        narrationLookupCancellation?.Cancel();
         boardCancellation?.Cancel();
         await statusRefreshTask;
+        await narrationLookupTask;
+        narrationLookupCancellation?.Dispose();
         boardCancellation?.Dispose();
         if (notificationConnection is not null) await notificationConnection.DisposeAsync();
         lifetime.Dispose();

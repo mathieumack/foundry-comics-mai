@@ -179,11 +179,17 @@
                             @if (panels.Count > 0)
                             {
                                 var panel = panels[selectedPanel];
+                                @if (BoardNarrationSource is { } panelNarration)
+                                {
+                                    <NarrationBar @key="(panelNarration.BoardId, panel.GenerationPanelNumber)" Source="@(panelNarration with { PanelNumber = panel.GenerationPanelNumber })"
+                                                  IdPrefix="@PanelNarrationPrefix" ContentVersion="@NarrationContentVersion" />
+                                }
                                 <figure class="scene-illustration">
                                     @if (panel.ImageDataUrl is not null)
                                     {
                                         <button type="button" class="board-image" @onclick="() => OpenPanelImageViewer(selectedPanel)" aria-label="@($"Agrandir la case {selectedPanel + 1}")">
-                                            <img src="@panel.ImageDataUrl" alt="@($"Case {selectedPanel + 1} générée")" />
+                                            <img src="@panel.ImageDataUrl" alt="@($"Case {selectedPanel + 1} générée")"
+                                                 aria-describedby="@(BoardNarrationSource is null ? null : $"{PanelNarrationPrefix}-unit-{panel.GenerationPanelNumber}")" />
                                         </button>
                                     }
                                     else
@@ -272,7 +278,8 @@
                                         <span class="panel-number">@(index + 1)</span>
                                         @if (panel.ImageDataUrl is not null)
                                         {
-                                            <img src="@panel.ImageDataUrl" alt="@($"Case {index + 1} générée")" />
+                                            <img src="@panel.ImageDataUrl" alt="@($"Case {index + 1} générée")"
+                                                 aria-describedby="@(BoardNarrationSource is null ? null : $"{PanelNarrationPrefix}-unit-{panel.GenerationPanelNumber}")" />
                                         }
                                         else
                                         {
@@ -398,7 +405,8 @@
                                         <div class="result-panel-slot @PanelStatusClass(panel.Status)">
                                             @if (panel.ImageDataUrl is { } panelImage)
                                             {
-                                                <img src="@panelImage" alt="@($"Case {panel.GenerationPanelNumber} générée")" />
+                                                <img src="@panelImage" alt="@($"Case {panel.GenerationPanelNumber} générée")"
+                                                     aria-describedby="@(BoardNarrationSource is null ? null : $"{ResultNarrationPrefix}-unit-{panel.GenerationPanelNumber}")" />
                                             }
                                             <span>Case @panel.GenerationPanelNumber · @(panel.Status == PanelUiStatus.Generating ? "En cours" : panel.Status == PanelUiStatus.Ready ? "Illustrée" : "En attente")</span>
                                         </div>
@@ -420,7 +428,8 @@
                         {
                             <section class="board-images" aria-label="Planche assemblée">
                                 <button type="button" class="board-image board-image-composite" @onclick="OpenBoardImageViewer" aria-label="Agrandir la planche générée">
-                                    <img src="@CurrentBoardImage" alt="Planche de bande dessinée générée" />
+                                    <img src="@CurrentBoardImage" alt="Planche de bande dessinée générée"
+                                         aria-describedby="@(BoardNarrationSource is null ? null : $"{ResultNarrationPrefix}-transcript")" />
                                 </button>
                             </section>
                             @if (AcceptedStoryboard is { } approved)
@@ -438,6 +447,15 @@
                             <button class="btn quiet" @onclick="RefreshGenerationAsync" disabled="@isRefreshing">Actualiser la planche</button>
                         </section>
                     }
+                    @if (BoardNarrationSource is { } boardNarration)
+                    {
+                        <NarrationBar @key="boardNarration.BoardId" Source="boardNarration"
+                                      IdPrefix="@ResultNarrationPrefix" ContentVersion="@NarrationContentVersion" />
+                    }
+                    else if (narrationLookupError is not null)
+                    {
+                        <p class="hint">@narrationLookupError <a href="/projects">Mes histoires</a></p>
+                    }
                 }
                 @if (generationResult is { } detailsResult && (project is not null || HasGenerationDetailsContent))
                 {
@@ -452,6 +470,7 @@
                                                           ProjectId="letteringProject.ProjectId" BoardId="detailsResult.GenerationId"
                                                           IsArtworkBusy="@(isGenerating || isPanelCommandSubmitting || detailsResult.PendingCommandId is not null)"
                                                           PanelImage="LetteringPanelImage" DirtyChanged="dirty => isLetteringDirty = dirty"
+                                                          PanelDescriptionId="LetteringPanelDescription"
                                                           RevisionObserved="ObserveLetteringRevisionAsync" />
                                 </div>
                             </details>
@@ -518,11 +537,17 @@
     }
     @if (viewerImageUrl is not null)
     {
-        <dialog @ref="imageViewerDialog" class="image-viewer" @onclose="CloseImageViewer" aria-label="Image en plein écran">
+        <dialog @ref="imageViewerDialog" class="image-viewer image-viewer-narrated" @onclose="CloseImageViewer" @oncancel="CloseImageViewer" aria-label="Image en plein écran">
             <form method="dialog">
                 <button type="submit" class="btn image-viewer-close" aria-label="Fermer l'image en plein écran" autofocus><RadzenIcon Icon="close" />Fermer</button>
             </form>
-            <img src="@viewerImageUrl" alt="@viewerImageAlt" />
+            <img src="@viewerImageUrl" alt="@viewerImageAlt"
+                 aria-describedby="@(BoardNarrationSource is null ? null : viewerPanelNumber is { } number ? $"{ViewerNarrationPrefix}-unit-{number}" : $"{ViewerNarrationPrefix}-transcript")" />
+            @if (BoardNarrationSource is { } viewerNarration)
+            {
+                <NarrationBar @key="(viewerNarration.BoardId, viewerPanelNumber)" Source="@(viewerNarration with { PanelNumber = viewerPanelNumber })"
+                              IdPrefix="@ViewerNarrationPrefix" ContentVersion="@NarrationContentVersion" />
+            }
         </dialog>
     }
 </main>

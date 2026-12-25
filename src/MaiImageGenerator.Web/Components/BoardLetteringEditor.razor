@@ -52,10 +52,11 @@
                     @if (ActivePanel is { } active)
                     {
                         <div class="lettering-placement" style="@($"aspect-ratio: {active.Slot.ColumnSpan} / {active.Slot.RowSpan}")"
-                             aria-hidden="true">
+                             role="img" aria-label="@($"Repères de placement · case {active.Number}")"
+                             aria-describedby="@PanelDescriptionId?.Invoke(active.Number)">
                             @if (PanelImage?.Invoke(active.Number) is { } image)
                             {
-                                <img src="@image" alt="" />
+                                <img src="@image" alt="" aria-describedby="@PanelDescriptionId?.Invoke(active.Number)" />
                             }
                             @foreach (var item in blocks.Where(item => item.PanelNumber == active.Number && item.Box.FitsPanel()))
                             {

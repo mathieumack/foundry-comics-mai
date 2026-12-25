@@ -48,7 +48,30 @@ Le navigateur n’ouvre `getUserMedia` que pendant la capture, à la fréquence 
 
 Le limiteur à fenêtre fixe autorise par défaut six requêtes/minute par propriétaire authentifié et instance API, sans file d’attente. C’est une protection au mieux sur 0–3 réplicas, pas un registre distribué de quotas. `MaiStudio.Speech` compte les résultats et mesure les secondes d’audio et la latence fournisseur ; les journaux ne contiennent que des métadonnées sûres de cycle/état, jamais voix, transcription, indices ou texte de projet. Les plafonds par défaut documentés de la ressource sont 600 requêtes/minute et 100 heures d’audio/jour : surveillez les secondes agrégées et les limitations, pas uniquement les limites par utilisateur. Rien n’est persisté ni mis en file ; le texte inséré devient un brouillon normal, enregistré seulement par les actions existantes de l’auteur. Les réessais en mémoire du navigateur expirent après dix minutes. Navigation, destruction de composant et `pagehide` arrêtent les pistes et suppriment la capture.
 
-Consultez la [documentation MAI-Transcribe](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe), les [gardes de déploiement et limites non vérifiées en conditions réelles](deployment.fr.md#dictée-vocale) et la [confidentialité](responsible-ai.fr.md#quelles-données-la-dictée-traite-t-elle). Streaming, narration, diarisation et génération automatique sont hors de cette implémentation.
+Consultez la [documentation MAI-Transcribe](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/mai-transcribe), les [gardes de déploiement et limites non vérifiées en conditions réelles](deployment.fr.md#dictée-vocale) et la [confidentialité](responsible-ai.fr.md#quelles-données-la-dictée-traite-t-elle). Streaming, diarisation et génération automatique restent hors de la dictée. La narration à la demande est décrite ci-dessous.
+
+## Narration à la demande
+
+```mermaid
+flowchart LR
+  Reader["Lecteur : écouter explicitement"] --> Plan["Texte enregistré du propriétaire"]
+  Plan --> Transcript["Transcription textuelle exacte"]
+  Plan --> SSML["SSML XML / empreinte vérifiée"]
+  SSML --> Voice["MAI-Voice privé / identité managée"]
+  Voice --> Clip["Passage MP3 temporaire"]
+  Clip --> Player["Lecteur partagé planche/chapitre"]
+  Player --> Stop["Arrêter / naviguer / détruire"]
+```
+
+`NarrationPlanBuilder` projette les cases enregistrées et ordonnées de la planche via `BoardLetteringService`. Seule une révision de scénario exactement identique à celle approuvée fournit l'instant représenté et l'action visible ; sinon le `Prompt` de case enregistré par l'auteur est utilisé, jamais `EffectivePrompt`. Les légendes et dialogues suivent l'ordre du lettrage avec les noms des locuteurs. Les dialogues du scénario correspondant ne sont repris que si aucun calque de lettrage n'a été enregistré ; un calque enregistré vide ou une case sans blocs dans un calque enregistré ne rétablit pas les dialogues du scénario. Les métadonnées techniques ne sont pas lues. `BookNarrationPlanBuilder` utilise uniquement l'en-tête du chapitre et la **prose enregistrée**, normalise NFC, contrôles, espaces et marqueurs Markdown, puis regroupe paragraphes/phrases entiers en passages neutres `NarrationUnit`. L'espace est la dernière limite de découpage ; aucun mot n'est coupé. Une prose vide ou un chapitre au-delà de 30 000 caractères normalisés renvoie 422. Chaque passage est limité à 4 000 caractères.
+
+`NarrationPlanResponse` contient `Locale`, `Hash` et `Units` ordonnés (`Number`, `Text` exact, `Hash`). Les empreintes canoniques lient texte, langue, voix/style/modèle configurés et identité du chapitre. Une requête audio contient seulement `UnitNumber`, `Locale` et `PlanHash` du **plan entier** ; l'API le recalcule, donc tout changement de texte enregistré produit `409 narration_stale`. Les routes BD sont `/api/projects/{projectId}/boards/{boardId}/narration` ; celles des livres `/api/projects/{projectId}/book/chapters/{chapterId}/narration`, avec `GET` pour le plan et `POST /audio` pour un passage. L'authentification détermine le propriétaire et les lectures Cosmos restent dans sa partition ; ressources étrangères et routes de chapitre sur un projet non livre renvoient 404. **GET ne synthétise jamais et reste disponible si l'audio est désactivé**, privilégiant l'exigence de transcription toujours accessible à l'esquisse illustrative de GET désactivé dans l'issue. Seul l'audio est conditionné.
+
+`NarrationSsml` utilise `XElement`/`XText`, retire les contrôles interdits par XML et n'interprète jamais le texte enregistré comme du balisage. Seule la configuration fournit voix, style, modèle et format ; les pauses sont de 600 ms après l'en-tête, 700 ms après un paragraphe et 350 ms après les autres segments. `ISpeechSynthesizer` isole l'adaptateur REST sans clé. Le spike de décembre 2026 depuis le conteneur API existant a réussi sur **`POST /tts/cognitiveservices/v1`** du sous-domaine privé existant, avec un **bearer Entra Cognitive Services simple** et le rôle existant **Cognitive Services User**. Harper en français avec `MAI-Voice-2.1-Flash` a produit HTTP 200 `audio/mpeg` ; les échantillons sans style et avec `narrator` ont été décodés et lus par le décodeur MP3 natif Windows. Aucun jeton `aad#` avec ID de ressource, rôle ajouté, SDK, déploiement de modèle, clé ou exception de réseau public n'a été nécessaire.
+
+Les réponses audio sont privées/no-store, sans persistance ni file d'attente. Le limiteur Speech partagé à fenêtre fixe autorise par défaut 20 requêtes de synthèse/minute/propriétaire/instance API, sans attente ; 429 inclut `Retry-After`. Taille/texte vide renvoient 422, désactivation/indisponibilité 503 et authentification fournisseur 502 sans détails amont. `MaiStudio.Speech` mesure résultats de synthèse, nombres de caractères et latence via l'instrumentation existante, jamais texte/SSML/audio.
+
+`NarrationBar` réutilise `SpeechApiClient` authentifié et `DotNetStreamReference`. Il lit les passages de cases/chapitre uniquement après un geste explicite, permet pause/arrêt/vitesse locale et ne précharge qu'un passage à l'avance. Seule la vitesse entre dans le stockage local ; les passages restent en mémoire de session. Transcription/ARIA du passage courant et descriptions d'images fonctionnent sans audio. Les chapitres non sauvegardés/occupés/vides ne peuvent pas démarrer la lecture. Navigation, fermeture de visionneuse, changement de chapitre, destruction et `pagehide` invalident les passages tardifs et libèrent les URL d'objet. Consultez les [contrôles utilisateur](functional-guide.fr.md#écouter-une-planche-une-case-ou-un-chapitre-de-livre), la [configuration et les contrôles réels restants](deployment.fr.md#narration-vocale) et la [confidentialité/préversion](responsible-ai.fr.md#quelles-données-la-narration-traite-t-elle).
 
 ## Atelier frontend
 
@@ -733,5 +756,13 @@ Deux projets xUnit/VSTest sont inclus dans la solution : [`src/MaiImageGenerator
 dotnet test .\src\MaiImageGenerator.Tests\MaiImageGenerator.Tests.csproj --filter "FullyQualifiedName~ImageGenerationCoordinatorTests|FullyQualifiedName~ImageGenerationRetryTests"
 dotnet test .\tests\MaiImageGenerator.Tests\MaiImageGenerator.Main.Tests.csproj --filter "FullyQualifiedName~SceneProgressRenderingTests|FullyQualifiedName~ImageGeneration_PreservesProviderRetryAfter"
 ```
+
+La tâche de compilation/tests Validate exécute aussi les [vérifications du cycle audio de narration](../src/MaiImageGenerator.Web/Verification/narration.lifecycle.test.cjs), sans informations d'identification. Avec Node.js disponible, exécutez :
+
+```powershell
+node --test .\src\MaiImageGenerator.Web\Verification\narration.lifecycle.test.cjs
+```
+
+Ces vérifications exécutent le script classique de production avec un média natif simulé ; elles ne remplacent pas les contrôles réels de navigateur ou lecteur d'écran. Node.js est un outil de validation, pas une dépendance d'exécution de l'application.
 
 Les tests de rendu des scènes exercent le véritable balisage Razor avec des réponses API simulées : une image terminée apparaît alors que la planche est encore `Processing`, même si un autre téléchargement reste en attente. Ils ne prouvent pas le fonctionnement réel d’Entra ni la livraison SignalR. Il n’existe ni configuration locale complète d’émulation des services Azure ni suite automatisée de bout en bout en conditions réelles. Une compilation ne valide pas les quotas réels, le DNS privé, les autorisations Entra ni la génération. Utilisez les [vérifications de bon fonctionnement du déploiement](deployment.fr.md#5-vérifier) dans un environnement de formation autorisé. Ne déployez ni ne supprimez de ressources uniquement pour valider la documentation.

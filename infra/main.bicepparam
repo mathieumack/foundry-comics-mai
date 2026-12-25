@@ -10,6 +10,8 @@ param generationJobMaxExecutions = int(readEnvironmentVariable('GENERATION_JOB_M
 param speechDictationRequested = toLower(readEnvironmentVariable('SPEECH_DICTATION_ENABLED', 'true')) == 'true'
 param speechDictationModel = readEnvironmentVariable('SPEECH_DICTATION_MODEL', 'MAI-Transcribe-2.5')
 param speechDictationApiVersion = readEnvironmentVariable('SPEECH_DICTATION_API_VERSION', '2025-10-15')
+param speechNarrationRequested = toLower(readEnvironmentVariable('SPEECH_NARRATION_ENABLED', 'true')) == 'true'
+param speechNarrationModel = readEnvironmentVariable('SPEECH_NARRATION_MODEL', 'MAI-Voice-2.1-Flash')
 
 param apiContainerImage = readEnvironmentVariable(
 	'SERVICE_API_IMAGE_NAME',

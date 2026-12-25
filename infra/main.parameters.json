@@ -29,6 +29,12 @@
     "speechDictationApiVersion": {
       "value": "${SPEECH_DICTATION_API_VERSION=2025-10-15}"
     },
+    "speechNarrationRequested": {
+      "value": "${SPEECH_NARRATION_ENABLED=true}"
+    },
+    "speechNarrationModel": {
+      "value": "${SPEECH_NARRATION_MODEL=MAI-Voice-2.1-Flash}"
+    },
     "apiContainerImage": {
       "value": "${SERVICE_API_IMAGE_NAME=mcr.microsoft.com/dotnet/samples:aspnetapp@sha256:b8e94412a96b19ac12c78a7064af1bb0a6f584e752b9de7cc31ca4d45ead36b0}"
     },

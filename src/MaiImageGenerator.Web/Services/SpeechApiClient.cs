@@ -25,6 +25,35 @@ public sealed class SpeechApiException(string code, int? status = null, TimeSpan
 
 public sealed class SpeechApiClient(HttpClient http)
 {
+    public async Task<NarrationPlanResponse> GetNarrationPlanAsync(NarrationSource source, string locale, CancellationToken token)
+    {
+        using var response = await http.GetAsync($"{source.Route}?locale={Uri.EscapeDataString(locale)}", token);
+        await EnsureNarrationSuccessAsync(response, source.IsChapter, token);
+        return await response.Content.ReadFromJsonAsync<NarrationPlanResponse>(token)
+            ?? throw new NarrationApiException("narration_unavailable", source.IsChapter);
+    }
+
+    public async Task<byte[]> GetNarrationAudioAsync(NarrationSource source, NarrationAudioRequest request, CancellationToken token)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, $"{source.Route}/audio") { Content = JsonContent.Create(request) };
+        using var response = await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, token);
+        await EnsureNarrationSuccessAsync(response, source.IsChapter, token);
+        const int maxBytes = 8 * 1024 * 1024;
+        if (response.Content.Headers.ContentType?.MediaType != "audio/mpeg" ||
+            response.Content.Headers.ContentLength > maxBytes)
+            throw new NarrationApiException("narration_unavailable", source.IsChapter);
+        await using var stream = await response.Content.ReadAsStreamAsync(token);
+        using var content = new MemoryStream();
+        var buffer = new byte[16384];
+        int read;
+        while ((read = await stream.ReadAsync(buffer, token)) > 0)
+        {
+            if (content.Length + read > maxBytes) throw new NarrationApiException("narration_unavailable", source.IsChapter);
+            await content.WriteAsync(buffer.AsMemory(0, read), token);
+        }
+        return content.Length > 0 ? content.ToArray() : throw new NarrationApiException("narration_unavailable", source.IsChapter);
+    }
+
     public async Task<SpeechCapabilities> GetCapabilitiesAsync(CancellationToken token)
     {
         using var response = await http.GetAsync("api/speech/capabilities", token);
@@ -62,4 +91,50 @@ public sealed class SpeechApiClient(HttpClient http)
         var retry = response.Headers.RetryAfter;
         throw new SpeechApiException(code, (int)response.StatusCode, retry?.Delta ?? (retry?.Date - DateTimeOffset.UtcNow));
     }
+
+    private static async Task EnsureNarrationSuccessAsync(HttpResponseMessage response, bool chapter, CancellationToken token)
+    {
+        if (response.IsSuccessStatusCode) return;
+        var code = (int)response.StatusCode switch
+        {
+            401 => "unauthenticated",
+            404 => "narration_not_found",
+            409 => "narration_stale",
+            429 => "rate_limited",
+            _ => "narration_unavailable"
+        };
+        try
+        {
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
+            if (json.RootElement.TryGetProperty("code", out var value) && value.ValueKind == JsonValueKind.String)
+                code = value.GetString() ?? code;
+        }
+        catch (JsonException) { /* Keep the safe status-based message for non-JSON ingress failures. */ }
+        var retry = response.Headers.RetryAfter;
+        throw new NarrationApiException(code, chapter, (int)response.StatusCode,
+            retry?.Delta ?? (retry?.Date - DateTimeOffset.UtcNow));
+    }
+}
+
+public sealed class NarrationApiException(string code, bool chapter = false, int? status = null, TimeSpan? retryAfter = null)
+    : Exception(MessageFor(code, chapter))
+{
+    public string Code { get; } = code;
+    public TimeSpan? RetryAfter { get; } = retryAfter;
+    public bool Retryable => status is 429 or >= 500 || status is null;
+    public static string MessageFor(string code, bool chapter = false) => code switch
+    {
+        "rate_limited" => "Trop de demandes. Réessayez dans un instant.",
+        "narration_stale" => chapter ? "Ce chapitre a changé : rechargez-le pour l'écouter." :
+            "Cette planche a changé : rechargez-la pour l'écouter.",
+        "narration_empty" when chapter => "Ce chapitre n'a pas encore de texte à lire.",
+        "narration_too_long" => chapter ? "Ce chapitre est trop long pour être lu d'un seul bloc." :
+            "Cette case est trop longue pour être lue d'un seul bloc.",
+        "playback_blocked" or "gesture_required" => "Le navigateur a bloqué la lecture. Appuyez de nouveau sur Écouter.",
+        "playback_error" => "La lecture audio a échoué. Appuyez de nouveau sur Écouter.",
+        "unauthenticated" => "Reconnectez-vous pour écouter. La transcription reste disponible.",
+        "narration_not_found" => chapter ? "Ce chapitre n'est plus disponible. Rechargez le livre." :
+            "Cette planche n'est plus disponible. Rechargez le projet.",
+        _ => "La narration est momentanément indisponible. La transcription reste disponible."
+    };
 }

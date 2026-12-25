@@ -1,0 +1,12 @@
+@implements IAsyncDisposable
+@inject IServiceProvider Services
+@inject IJSRuntime JS
+@inject NavigationManager Navigation
+@using Microsoft.JSInterop
+
+<NarrationControls IdPrefix="@IdPrefix" ButtonId="@buttonId" ListenLabel="@Source.ListenLabel"
+                   Plan="plan" State="state" CurrentUnit="currentUnit" Rate="rate" Locale="@locale" Locales="locales"
+                   DisabledReason="@(DisabledReason ?? playbackUnavailable)" Error="@error" Announcement="@announcement"
+                   TranscriptLoading="transcriptLoading" CanRetryTranscript="@HasSavedText"
+                   Toggle="ToggleAsync" Stop="StopAsync" RetryTranscript="LoadPlanAsync"
+                   RateChanged="SetRateAsync" LocaleChanged="SetLocaleAsync" />

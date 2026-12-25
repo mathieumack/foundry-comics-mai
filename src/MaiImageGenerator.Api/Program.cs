@@ -61,12 +61,22 @@ builder.Services.AddOptions<SpeechOptions>()
             string.IsNullOrEmpty(uri.UserInfo) && string.IsNullOrEmpty(uri.Query) && string.IsNullOrEmpty(uri.Fragment)),
         "Speech dictation configuration is invalid.")
     .ValidateOnStart();
+builder.Services.AddOptions<SpeechOptions>()
+    .Validate(NarrationConfiguration.IsValid, "Speech narration configuration is invalid.")
+    .ValidateOnStart();
 builder.Services.AddHttpClient(MaiSpeechTranscriber.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(60))
     .RemoveAllLoggers();
 builder.Services.AddScoped<ISpeechTranscriber, MaiSpeechTranscriber>();
+builder.Services.AddHttpClient(MaiSpeechSynthesizer.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(60))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+    .RemoveAllLoggers();
+builder.Services.AddScoped<ISpeechSynthesizer, MaiSpeechSynthesizer>();
+builder.Services.AddScoped<INarrationPlanSource, NarrationPlanSource>();
 builder.Services.AddRateLimiter(SpeechRateLimits.Configure);
 builder.Services.Configure<Microsoft.AspNetCore.Mvc.ApiBehaviorOptions>(
     MaiImageGenerator.Api.Controllers.SpeechController.ConfigureModelBinding);
+builder.Services.Configure<Microsoft.AspNetCore.Mvc.ApiBehaviorOptions>(
+    MaiImageGenerator.Api.Controllers.NarrationControllerBase.ConfigureModelBinding);
 
 builder.Services.AddGenerationBudgetOptions(builder.Configuration);
 builder.Services.AddOpenTelemetry().WithTracing(tracing => tracing.AddSource(OperationTelemetry.SourceName));
