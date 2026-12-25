@@ -136,6 +136,28 @@ test("pause/resume retains clip URL; speed preserves pitch and persists only val
     assert.equal(f.plays(), plays + 1);
     assert.equal(await f.api.resume("a", 1), "playing");
     assert.equal(f.audio().src, src);
+    f.api.dispose("a");
+    f.register("restored");
+    await f.start("restored");
+    await f.api.play("restored", 1, bytes);
+    assert.equal(f.audio().playbackRate, 2, "initial playback uses the restored preference");
+    f.api.dispose("restored");
+});
+
+test("a rate change during stream reading wins over the captured playback rate", async () => {
+    const f = fixture(); f.register("a"); await f.start("a");
+    let resolve;
+    const pending = f.api.play("a", 1, {
+        arrayBuffer: () => new Promise(done => { resolve = done; })
+    }, 1);
+    f.api.setRate("a", 2);
+    const saved = [...f.storage];
+    resolve(new Uint8Array([1, 2, 3]).buffer);
+    assert.equal(await pending, "playing");
+    assert.equal(f.audio().playbackRate, 2);
+    assert.deepEqual([...f.storage], saved);
+    assert.deepEqual(saved, [["mai-narration-rate", "2"]]);
+    f.api.stop("a");
 });
 
 test("media errors notify the matching lifecycle and pagehide clears active audio", async () => {

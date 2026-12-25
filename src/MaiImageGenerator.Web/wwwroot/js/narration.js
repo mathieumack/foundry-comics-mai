@@ -112,7 +112,7 @@ window.maiNarration = (() => {
         entry.run = run;
         return await entry.prime;
     }
-    async function play(id, run, streamRef, rate) {
+    async function play(id, run, streamRef) {
         const entry = players.get(id), version = epoch;
         if (!entry || !alive(entry, version, run)) return "stale";
         const bytes = await streamRef.arrayBuffer();
@@ -121,7 +121,7 @@ window.maiNarration = (() => {
         if (url) URL.revokeObjectURL(url);
         url = URL.createObjectURL(new Blob([bytes], { type: "audio/mpeg" }));
         audio.src = url;
-        audio.playbackRate = rates.includes(rate) ? rate : entry.rate;
+        audio.playbackRate = entry.rate;
         audio.preservesPitch = true;
         const ended = () => { if (alive(entry, version, run)) notify(entry, "OnClipEnded", run); };
         const failed = () => { if (alive(entry, version, run)) notify(entry, "OnPlaybackFailed", run, "playback_error"); };

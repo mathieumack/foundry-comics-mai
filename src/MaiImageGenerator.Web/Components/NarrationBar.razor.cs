@@ -200,14 +200,14 @@ public partial class NarrationBar
                 clipEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 await InvokeAsync(StateHasChanged);
                 var clip = aheadNumber == unit.Number && ahead is not null ? await ahead : await FetchClipAsync(source, playlist, unit, token);
-                ahead = null;
-                aheadNumber = null;
                 token.ThrowIfCancellationRequested();
                 if (thisRun != run || disposed) return;
+                ahead = null;
+                aheadNumber = null;
                 if (clip.Error is not null) throw clip.Error;
                 using var stream = new MemoryStream(clip.Bytes!, writable: false);
                 using var reference = new DotNetStreamReference(stream);
-                var result = await JS.InvokeAsync<string>("maiNarration.play", token, id, thisRun, reference, rate);
+                var result = await JS.InvokeAsync<string>("maiNarration.play", token, id, thisRun, reference);
                 token.ThrowIfCancellationRequested();
                 if (thisRun != run) return;
                 if (result != "playing") { await FailAsync(result); return; }

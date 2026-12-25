@@ -249,6 +249,57 @@ public sealed class NarrationRenderingTests
     }
 
     [Fact]
+    public async Task Bar_StoppedRunCannotEraseRestartedRunsPendingPrefetch()
+    {
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var aheadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseAhead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var posts = new List<int>();
+        using var http = Client(async (request, token) =>
+        {
+            if (request.Method != HttpMethod.Post)
+                return request.RequestUri!.AbsolutePath.EndsWith("/capabilities") ? Capabilities() : Json(Plan);
+            var payload = await request.Content!.ReadFromJsonAsync<NarrationAudioRequest>(token);
+            posts.Add(payload!.UnitNumber);
+            if (posts.Count == 1)
+            {
+                firstStarted.SetResult();
+                await releaseFirst.Task; // A late response deliberately ignores the stopped run's cancellation.
+            }
+            else if (payload.UnitNumber == 2)
+            {
+                aheadStarted.TrySetResult();
+                await releaseAhead.Task;
+            }
+            return Audio();
+        });
+        await using var fixture = new Fixture(http);
+        await fixture.RenderBar();
+        await fixture.Register();
+        using var firstCancellation = new CancellationTokenSource();
+        await fixture.SetPlaybackCancellation(firstCancellation);
+        var firstPlayback = fixture.Call("PlayAsync", Plan, new NarrationSource(ProjectId, BoardId),
+            fixture.Run, firstCancellation.Token);
+        await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await fixture.Component!.StopAsync();
+        Assert.True(firstCancellation.IsCancellationRequested);
+        await fixture.Call("ToggleAsync");
+        await aheadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await fixture.Until(() => fixture.Js.PlayCount == 1);
+
+        releaseFirst.SetResult();
+        await firstPlayback.WaitAsync(TimeSpan.FromSeconds(5));
+        await fixture.Component.OnClipEnded(fixture.Run);
+        await fixture.Until(() => fixture.CurrentUnit == 2 && fixture.State == NarrationState.Loading);
+        releaseAhead.SetResult();
+        await fixture.Until(() => fixture.Js.PlayCount == 2);
+
+        Assert.Single(posts, number => number == 2);
+        await fixture.Component.StopAsync();
+    }
+
+    [Fact]
     public async Task Bar_StopDuringLoadingCancelsAndLateClipNeverPlays()
     {
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -518,7 +569,11 @@ public sealed class NarrationRenderingTests
             Component!.RenderForTest();
         });
         public int Run => (int)Field("run")!;
+        public int? CurrentUnit => (int?)Field("currentUnit");
         public NarrationState State => (NarrationState)Field("state")!;
+        public Task SetPlaybackCancellation(CancellationTokenSource cancellation) => renderer.Dispatcher.InvokeAsync(() =>
+            typeof(NarrationBar).GetField("playbackCancellation", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(Component, cancellation));
         private object? Field(string name) => typeof(NarrationBar).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(Component);
         public async Task Until(Func<bool> condition)
         {
