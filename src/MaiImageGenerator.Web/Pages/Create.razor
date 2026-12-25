@@ -1,4 +1,5 @@
 @page "/new"
+@using MaiImageGenerator.Shared.Comics
 @attribute [Authorize]
 @implements IDisposable
 @inject GenerationApiClient GenerationClient
@@ -24,8 +25,12 @@
                 <button class="choice" aria-pressed="@(type == ProjectType.Book ? "true" : "false")" @onclick="() => type = ProjectType.Book"><RadzenIcon Icon="auto_stories" /><strong>Livre illustré</strong><small>Des chapitres pour aller plus loin.</small></button>
             </div>
             <label class="field" for="story-idea">Et si… <span class="muted">(votre idée, en quelques mots)</span></label>
-            <textarea id="story-idea" class="text" @bind="idea" @bind:event="oninput" rows="5" maxlength="12000" placeholder="Une astronaute découvre la dernière graine de la galaxie…"></textarea>
+            <textarea id="story-idea" class="text" @bind="idea" @bind:event="oninput" rows="5" maxlength="12000" aria-describedby="@(type == ProjectType.Comic ? "kickoff-budget" : null)" placeholder="Une astronaute découvre la dernière graine de la galaxie…"></textarea>
             <DictationButton TargetId="story-idea" Disabled="@isBusy" />
+            @if (type == ProjectType.Comic)
+            {
+                <p class="hint" id="kickoff-budget">Pour tout préparer avec MAI : 10 000 caractères maximum et 32 768 octets maximum pour l’idée encodée deux fois, le brief et le contexte. Certaines écritures occupent plus d’octets. Actuellement : @KickoffSize octets sur 32 768.</p>
+            }
             <button class="link-btn" @onclick="Inspire">Besoin d'un déclic ? Essayez une idée.</button>
         }
         else if (step == 2)
@@ -58,6 +63,7 @@
             @if (type == ProjectType.Comic)
             {
                 <p class="hint">MAI écrit le scénario, crée les personnages et prépare le storyboard. Il ne vous restera qu'à ajouter les photos.</p>
+                <p class="hint">Pour tout préparer avec MAI : @KickoffSize octets sur 32 768 pour l’idée encodée deux fois, le brief et le contexte (10 000 caractères maximum pour l’idée).</p>
             }
         }
         @if (error is not null) { <div class="error" role="alert">@error</div> }
@@ -98,6 +104,8 @@
     private bool isBusy, allowNavigation;
     private ProjectResponse? createdProject;
     private const string UnconfirmedPreparation = "La préparation n’a pas été confirmée. Réessayez ou ouvrez le scénario pour vérifier son état.";
+    private string Context => $"{artStyle}. {artNotes}".Trim();
+    private int KickoffSize => ComicKickoffBudgetPreview.Measure(idea, Context, template);
     private bool HasUnsavedChanges => !allowNavigation && (isBusy || !string.IsNullOrWhiteSpace(idea) || !string.IsNullOrWhiteSpace(title));
 
     protected override void OnInitialized() { if (Inspired) Inspire(); }
@@ -131,13 +139,17 @@
         isBusy = true;
         try
         {
-            var context = $"{artStyle}. {artNotes}".Trim();
-            if (type == ProjectType.Comic && prepareComic && idea.Trim().Length > 10000)
+            if (type == ProjectType.Comic && prepareComic && idea.Trim().Length > ComicKickoffBudget.MaxIdeaLength)
             {
                 error = "Limitez l’idée à 10 000 caractères pour tout préparer avec MAI.";
                 return;
             }
-            createdProject ??= await GenerationClient.CreateProjectAsync(new CreateProjectRequest(title.Trim(), context, type, idea.Trim()), cancellation.Token);
+            if (type == ProjectType.Comic && prepareComic && KickoffSize > ComicKickoffBudget.MaxSerializedBytes)
+            {
+                error = ComicKickoffBudgetPreview.SizeMessage;
+                return;
+            }
+            createdProject ??= await GenerationClient.CreateProjectAsync(new CreateProjectRequest(title.Trim(), Context, type, idea.Trim()), cancellation.Token);
             if (type == ProjectType.Book)
                 await GenerationClient.GenerateBookPlanAsync(createdProject.ProjectId, new GenerateBookPlanRequest(chapterCount), cancellation.Token);
             else
@@ -161,7 +173,9 @@
         catch (OperationCanceledException exception)
         {
             if (!cancellation.IsCancellationRequested)
-                error = prepareComic && createdProject is not null ? UnconfirmedPreparation : exception.Message;
+                error = prepareComic && createdProject is not null ? UnconfirmedPreparation :
+                    type == ProjectType.Comic ? "La création du projet n’a pas été confirmée. Vérifiez votre liste de projets et raccourcissez votre idée avant de réessayer." :
+                    exception.Message;
         }
         finally { isBusy = false; }
     }
