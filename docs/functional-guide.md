@@ -29,6 +29,18 @@ Light/dark themes follow the browser preference initially; an explicit selection
 
 The [editable Excalidraw source](images/functional-workflow.excalidraw) accompanies this overview. Detailed processing flows below distinguish what continues in the background from actions that require keeping the book editor open.
 
+## Dictate text in comics and books
+
+When enabled in a supported browser and Azure region, **Dicter** appears beside the shared wizard idea (comic or book); comic script idea, narrative promise, ending, visible action and dialogue; and book chapter summary, character events, continuity, prose (**Votre texte, toujours modifiable**) and illustration prompt. Titles, character names, chapter counts, comic image prompts and lettering are not dictation targets.
+
+Browser support requires a secure origin, AudioWorklet and native undoable text insertion. Otherwise the control is hidden and manual typing remains unchanged.
+
+Place the caret or select text, then activate **Dicter** with the mouse, Enter or Space. It is a toggle: activate **Arrêter la dictée** to finish. Recording shows an elapsed timer and text indicator. A polite announcement warns at 4:30, and capture stops automatically at five minutes. Only one recording/transcription can run at a time. The microphone is stopped before the upload.
+
+MAI-Transcribe inserts readable text at the caret, replacing only the selection, and returns focus to the same field. The normal Blazor/Radzen binding receives the edit. **Ctrl+Z** removes the insertion through the browser's native undo stack; review recognition errors before saving. An existing `maxlength` is respected, with a warning when the transcript is truncated (the wizard idea allows 12,000 characters). Chapter prose has no new artificial text limit. Dictation never saves, prepares, approves or generates anything: use the existing separate actions afterwards.
+
+Microphone refusal, missing microphone/silence, quota and temporary service failures have specific French alerts; typing remains available. On a recoverable failure, choose **Réessayer la transcription**, respecting any `Retry-After`, or **Abandonner**. The recording stays only in browser memory for at most ten minutes and is discarded on success, abandonment, chapter/component removal or navigation. Unsupported browsers or disabled dictation hide the control without changing typing. See [privacy](responsible-ai.md#what-data-does-dictation-process) and [deployment](deployment.md#speech-dictation).
+
 ## Create a comic
 
 1. Start a new story, enter the idea, and select the comic format.

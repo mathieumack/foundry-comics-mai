@@ -918,6 +918,7 @@ public sealed partial class ComicPreparationWorkshopTests
             var client = new HttpClient(api, disposeHandler: false) { BaseAddress = new("https://workshop.test") };
             var services = new ServiceCollection().AddLogging()
                 .AddSingleton(_ => client).AddSingleton<GenerationApiClient>().AddSingleton<StoryDraftState>()
+                .AddSingleton<SpeechApiClient>().AddSingleton<DictationSession>()
                 .AddSingleton<NavigationManager, TestNavigation>().AddSingleton<IAccessTokenProvider, NoTokenProvider>()
                 .AddSingleton<IConfiguration>(new ConfigurationBuilder().Build()).AddSingleton<IJSRuntime, NoJsRuntime>()
                 .AddSingleton<NotificationService>().AddSingleton<DialogService>().BuildServiceProvider();

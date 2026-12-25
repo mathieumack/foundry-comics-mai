@@ -115,6 +115,29 @@ Use synthetic inputs and a small chapter/panel count to limit cost. Do not delib
 
 The storage account intentionally disables blob soft delete so confirmed project deletion is permanent. Blob versioning remains enabled for ordinary overwrites; the deletion API removes every version and snapshot under the project-owned prefixes before deleting Cosmos records. Re-provision the infrastructure before relying on this behavior in an existing environment.
 
+## Speech dictation
+
+Dictation for comics and books reuses the private, Entra-only Foundry account and API managed identity. **There is no MAI-Transcribe model deployment**, additional resource, queue, secret or role assignment. The documented supported regions are `centralindia`, `centralus`, `eastus`, `northeurope`, `southeastasia`, `swedencentral`, `westeurope`, `westus`, `westus2`; `main.bicep` disables the feature everywhere else.
+
+| azd setting | Default | API configuration |
+| --- | --- | --- |
+| `SPEECH_DICTATION_ENABLED` | `true`, subject to the region guard | `Speech__Dictation__Enabled` |
+| `SPEECH_DICTATION_MODEL` | `MAI-Transcribe-2.5` (`MAI-Transcribe-2` fallback) | `Speech__Dictation__Model` |
+| `SPEECH_DICTATION_API_VERSION` | `2025-10-15` | `Speech__Dictation__ApiVersion` |
+| Existing Foundry output | Private custom-subdomain endpoint | `Speech__Endpoint` |
+
+The API's local defaults are disabled, five minutes, 500 hints (200 for model 2), and six requests/minute/owner/instance. Optional configuration overrides are bounded by startup validation. Provision before deploying to apply Bicep settings; a rollback/maintenance gate is `azd env set SPEECH_DICTATION_ENABLED false` followed by reviewed provisioning. The Web's `Permissions-Policy` permits `microphone=(self)` while camera/geolocation remain disabled. The browser needs HTTPS or loopback, `getUserMedia`, AudioContext and AudioWorklet; unsupported clients continue typing without a dictation button.
+
+The HTTP adapter starts with `Authorization: Bearer <Entra-token>` for scope `https://cognitiveservices.azure.com/.default`, never a subscription key. **Not verified live:** the exact bearer form, private Speech routing, whether the existing **Cognitive Services User** assignment is sufficient, and a 10 MB multipart upload through Container Apps ingress. From an approved environment inside the private network, verify `GET /api/speech/capabilities` and transcribe synthetic PCM16 mono 16 kHz WAV through the authenticated API. Record status, token form and RBAC sufficiency without recording token/audio/transcript. If service evidence requires the Speech `aad#<resourceId>#<token>` form, adjust only `ISpeechTranscriber`'s adapter and its HTTP-double tests; if a 403 proves the existing role insufficient, review **Cognitive Services Speech User**, never enable keys/public access or add duplicate grants blindly.
+
+The adapter's server-built multipart `definition` is:
+
+```json
+{"enhancedMode":{"enabled":true,"model":"MAI-Transcribe-2.5","modelOptions":{"transcribeStyle":"clean","timestamps":"none"}}}
+```
+
+Automatic language detection is default; only language-identification failure retries once with `"locales":["fr"]`. Project hints are added by the backend, not the browser. Monitor `MaiStudio.Speech` outcomes, audio seconds and latency for throttling, availability and `auth_failed`. The documented resource defaults are 600 requests/minute and 100 audio hours/day; the per-instance limiter is not a global quota guarantee. Preview/availability, current pricing and real output quality require separate confirmation. See [architecture](architecture.md#speech-dictation) and [privacy](responsible-ai.md#what-data-does-dictation-process).
+
 ## Redeploy
 
 Use `azd deploy` for application-only changes and `azd provision` when infrastructure changes. `azd up` performs both.

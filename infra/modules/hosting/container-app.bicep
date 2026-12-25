@@ -61,6 +61,18 @@ param comicPreparationQueueName string
 @description('Azure Foundry endpoint')
 param azureFoundryEndpoint string
 
+@description('Existing private Foundry account endpoint for Speech.')
+param speechEndpoint string
+
+@description('Dictation feature enabled only in supported regions.')
+param speechDictationEnabled bool = false
+
+@description('Speech model selected in the transcription request.')
+param speechDictationModel string = 'MAI-Transcribe-2.5'
+
+@description('Speech fast-transcription REST API version.')
+param speechDictationApiVersion string = '2025-10-15'
+
 @description('Microsoft Foundry image deployment name')
 param foundryImageDeploymentName string
 
@@ -172,6 +184,22 @@ resource containerApp 'Microsoft.App/containerApps@2025-07-01' = {
               {
                 name: 'Foundry__Endpoint'
                 value: azureFoundryEndpoint
+              }
+              {
+                name: 'Speech__Endpoint'
+                value: speechEndpoint
+              }
+              {
+                name: 'Speech__Dictation__Enabled'
+                value: speechDictationEnabled ? 'true' : 'false'
+              }
+              {
+                name: 'Speech__Dictation__Model'
+                value: speechDictationModel
+              }
+              {
+                name: 'Speech__Dictation__ApiVersion'
+                value: speechDictationApiVersion
               }
               {
                 name: 'Foundry__PromptModel'

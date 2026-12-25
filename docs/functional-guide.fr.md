@@ -29,6 +29,18 @@ Le thème clair ou sombre suit d’abord la préférence du navigateur. Un choix
 
 La [source Excalidraw modifiable](images/functional-workflow.excalidraw) accompagne ce schéma. Les flux ci-dessous distinguent les traitements en arrière-plan des actions qui nécessitent de laisser l’éditeur de livre ouvert.
 
+## Dicter du texte dans les BD et les livres
+
+Lorsque la fonction est activée dans une région Azure et un navigateur compatibles, **Dicter** apparaît à côté de l’idée dans l’assistant partagé (BD ou livre) ; de l’idée, de la promesse narrative, de la fin, de l’action visible et des dialogues du scénario BD ; et du résumé, de l’évolution des personnages, de la continuité, de la prose (**Votre texte, toujours modifiable**) et de la consigne d’illustration d’un chapitre de livre. Les titres, noms de personnages, nombres de chapitres, prompts d’images BD et textes de lettrage n’ont pas de dictée.
+
+Le navigateur doit disposer d’une origine sécurisée, d’AudioWorklet et d’une insertion de texte native annulable. Sinon le contrôle est masqué et la saisie manuelle reste inchangée.
+
+Placez le curseur ou sélectionnez du texte, puis activez **Dicter** à la souris, avec Entrée ou Espace. C’est un bouton à bascule : activez **Arrêter la dictée** pour terminer. Un minuteur et un indicateur textuel signalent l’enregistrement. Une annonce polie avertit à 4:30 et la capture s’arrête automatiquement à cinq minutes. Une seule dictée/transcription est active à la fois. Le microphone est arrêté avant l’envoi.
+
+MAI-Transcribe insère un texte lisible au curseur, remplace uniquement la sélection et rend le focus au même champ. La liaison Blazor/Radzen habituelle reçoit la modification. **Ctrl+Z** retire l’insertion via l’historique d’annulation natif du navigateur ; corrigez les erreurs de reconnaissance avant d’enregistrer. Un `maxlength` existant est respecté, avec un avertissement si la transcription est tronquée (12 000 caractères pour l’idée de l’assistant). Aucune nouvelle limite artificielle n’est ajoutée à la prose d’un chapitre. La dictée ne sauvegarde, ne prépare, n’approuve et ne génère rien : utilisez ensuite les actions distinctes existantes.
+
+Le refus du microphone, son absence/le silence, les quotas et les indisponibilités temporaires produisent des alertes françaises spécifiques ; la saisie reste possible. Après un échec récupérable, choisissez **Réessayer la transcription**, en respectant un éventuel `Retry-After`, ou **Abandonner**. L’audio reste uniquement en mémoire du navigateur, au plus dix minutes, puis disparaît après réussite, abandon, retrait du chapitre/composant ou navigation. La fonction désactivée ou un navigateur incompatible masque le contrôle sans changer la saisie. Consultez la [confidentialité](responsible-ai.fr.md#quelles-données-la-dictée-traite-t-elle) et le [déploiement](deployment.fr.md#dictée-vocale).
+
 ## Créer une BD
 
 1. Commencez une nouvelle histoire, saisissez l’idée et choisissez le format BD.

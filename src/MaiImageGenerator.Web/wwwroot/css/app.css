@@ -1,3 +1,11 @@
+.dictation-control { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0 16px; }
+.dictation-control .dictation-toggle { min-height: 44px; min-width: 44px; white-space: normal; }
+.dictation-control .hint, .dictation-control .error { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
+.dictation-recording { color: var(--cp-text); font-weight: 600; }
+.dictation-level { width: 70px; height: 12px; transition: opacity .1s; }
+.dictation-announcement { color: var(--cp-text-muted); overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) { .dictation-level { transition: none; } }
+
 :root {
     color-scheme: light;
     --cp-bg: #edf3f7;

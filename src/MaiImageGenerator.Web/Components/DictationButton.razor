@@ -1,0 +1,230 @@
+@implements IAsyncDisposable
+@inject IServiceProvider Services
+
+<DictationControl Available="@available" Disabled="@(Disabled || session?.ActiveId is { } active && active != id)"
+                  Recording="@recording" Busy="@busy" Retryable="@retryable" Elapsed="@elapsed" Level="@level"
+                  HelpId="@(id + "-help")" Announcement="@announcement" Error="@error"
+                  Toggle="ToggleAsync" Retry="TranscribeAsync" Abandon="AbandonAsync" />
+@if (!available && error is not null) { <p class="error" role="alert">@error</p> }
+
+@code {
+    [Parameter, EditorRequired] public string TargetId { get; set; } = string.Empty;
+    [Parameter] public Guid? ProjectId { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    private readonly string id = $"dictation-{Guid.NewGuid():N}";
+    private readonly CancellationTokenSource lifetime = new();
+    private IJSRuntime js = null!;
+    private SpeechApiClient client = null!;
+    private DictationSession? session;
+    private DotNetObjectReference<DictationButton>? callback;
+    private IJSStreamReference? audio;
+    private bool available, recording, busy, retryable, disposed, warned;
+    private int elapsed, maxSeconds;
+    private double level;
+    private string? error, announcement;
+    private DateTimeOffset? retryAt;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        // Interop and capabilities are interactive-only; static rendering must not open a microphone or require browser services.
+        js = Services.GetRequiredService<IJSRuntime>();
+        client = Services.GetRequiredService<SpeechApiClient>();
+        session = Services.GetRequiredService<DictationSession>();
+        session.Changed += SessionChanged;
+        try
+        {
+            if (!await js.InvokeAsync<bool>("maiDictation.supported", lifetime.Token)) return;
+            var capabilities = await session.CapabilitiesAsync(lifetime.Token);
+            if (disposed) return;
+            available = capabilities.Dictation.Enabled;
+            maxSeconds = Math.Clamp(capabilities.Dictation.MaxSeconds, 1, 300);
+            callback = DotNetObjectReference.Create(this);
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return; }
+        catch (Exception exception) when (exception is SpeechApiException or HttpRequestException or JSException or
+            System.Text.Json.JsonException or AccessTokenNotAvailableException or OperationCanceledException)
+        { error = SpeechApiException.MessageFor("dictation_unavailable"); }
+        StateHasChanged();
+    }
+
+    private void SessionChanged() { if (!disposed) _ = InvokeAsync(StateHasChanged); }
+
+    private async Task ToggleAsync()
+    {
+        if (disposed || busy || Disabled || retryable) return;
+        error = null;
+        if (recording) { await StopAsync(); return; }
+        if (session?.TryAcquire(id) != true) return;
+        busy = true;
+        try
+        {
+            var result = await js.InvokeAsync<string?>("maiDictation.start", lifetime.Token, id, maxSeconds, callback);
+            if (disposed) return;
+            if (result is not null) { error = SpeechApiException.MessageFor(result); session.Release(id); return; }
+            recording = true;
+            warned = false;
+            elapsed = 0;
+            announcement = "Enregistrement en cours";
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (JSException) { error = SpeechApiException.MessageFor("dictation_unavailable"); session.Release(id); }
+        finally { busy = false; }
+    }
+
+    [JSInvokable]
+    public Task OnProgress(int seconds, double rms) => InvokeAsync(() =>
+    {
+        if (disposed || !recording) return;
+        elapsed = seconds;
+        level = Math.Clamp(rms, 0, 1);
+        if (!warned && seconds >= maxSeconds - 30 && maxSeconds > 30)
+        {
+            warned = true;
+            announcement = "Il reste 30 secondes";
+        }
+        StateHasChanged();
+    });
+
+    [JSInvokable]
+    public Task OnLimitReached() => InvokeAsync(async () =>
+    {
+        if (!disposed && recording && !busy) { await StopAsync(); StateHasChanged(); }
+    });
+
+    [JSInvokable]
+    public Task OnCaptureFailed() => InvokeAsync(async () =>
+    {
+        if (disposed) return;
+        await AbandonAsync();
+        error = SpeechApiException.MessageFor("dictation_unavailable");
+        StateHasChanged();
+    });
+
+    private async Task StopAsync()
+    {
+        busy = true;
+        recording = false;
+        announcement = "Enregistrement terminé. Transcription en cours";
+        StateHasChanged();
+        try
+        {
+            audio = await js.InvokeAsync<IJSStreamReference?>("maiDictation.stop", lifetime.Token, id);
+            if (disposed) { await DiscardAudioAsync(); return; }
+            if (audio is null)
+            {
+                error = SpeechApiException.MessageFor("no_speech");
+                session?.Release(id);
+                return;
+            }
+            _ = ExpireAudioAsync(audio);
+            await TranscribeAsync();
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (JSException) { error = SpeechApiException.MessageFor("dictation_unavailable"); session?.Release(id); }
+        finally { busy = false; }
+    }
+
+    private async Task TranscribeAsync()
+    {
+        if (audio is null || disposed) return;
+        var requestAudio = audio;
+        if (retryAt is { } time && time > DateTimeOffset.UtcNow)
+        {
+            error = SpeechApiException.MessageFor("rate_limited");
+            return;
+        }
+        busy = true;
+        error = null;
+        announcement = "Transcription en cours";
+        StateHasChanged();
+        try
+        {
+            var transcript = await client.TranscribeAsync(requestAudio, ProjectId, lifetime.Token);
+            if (disposed || audio != requestAudio) return;
+            var result = await js.InvokeAsync<InsertionResult>("maiDictation.insertText", lifetime.Token, TargetId, transcript.Text);
+            if (result.Inserted == 0)
+                error = result.Truncated ? "Le texte dicté a été tronqué : la limite du champ est atteinte." :
+                    "Le champ n'est plus disponible. Vous pouvez continuer à écrire.";
+            else
+            {
+                announcement = $"Texte dicté ajouté ({result.Words} mots)";
+                if (result.Truncated) error = "Le texte dicté a été tronqué : la limite du champ est atteinte.";
+            }
+            await DiscardAudioAsync();
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (SpeechApiException exception)
+        {
+            if (disposed || audio != requestAudio) return;
+            error = exception.Message;
+            retryable = exception.Retryable && audio is not null;
+            retryAt = exception.RetryAfter is { } delay ? DateTimeOffset.UtcNow + delay : null;
+            if (!retryable) await DiscardAudioAsync();
+        }
+        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or
+            System.Text.Json.JsonException or AccessTokenNotAvailableException or JSException)
+        {
+            if (disposed || audio != requestAudio) return;
+            error = SpeechApiException.MessageFor("dictation_unavailable");
+            retryable = audio is not null;
+        }
+        finally
+        {
+            busy = false;
+            if (!retryable) session?.Release(id);
+        }
+    }
+
+    private async Task ExpireAudioAsync(IJSStreamReference recordingAudio)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromMinutes(10), lifetime.Token);
+            await InvokeAsync(async () =>
+            {
+                if (disposed || audio != recordingAudio) return;
+                await AbandonAsync();
+                error = "L'enregistrement a été effacé après dix minutes. Réessayez la dictée.";
+                StateHasChanged();
+            });
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+    }
+
+    private async Task DiscardAudioAsync()
+    {
+        var previous = audio;
+        audio = null;
+        retryable = false;
+        retryAt = null;
+        if (previous is not null) await previous.DisposeAsync();
+    }
+
+    private async Task AbandonAsync()
+    {
+        await js.InvokeVoidAsync("maiDictation.cancel", id);
+        await DiscardAudioAsync();
+        recording = false;
+        announcement = "Enregistrement abandonné";
+        error = null;
+        session?.Release(id);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        disposed = true;
+        lifetime.Cancel();
+        if (session is not null)
+        {
+            session.Changed -= SessionChanged;
+            session.Release(id);
+            try { await js.InvokeVoidAsync("maiDictation.cancel", id); await DiscardAudioAsync(); }
+            catch (JSDisconnectedException) { /* Browser memory and tracks disappear with the disconnected page. */ }
+        }
+        callback?.Dispose();
+        lifetime.Dispose();
+    }
+
+    private sealed record InsertionResult(int Inserted, bool Truncated, int Words);
+}

@@ -10,6 +10,8 @@ Application-only `azd deploy` does not apply Bicep environment-variable or Dapr-
 
 The active graph includes the shared **Comics operations** Azure Monitor Workbook, linked to Application Insights. See the [telemetry and access guidance](../docs/architecture.md#async-telemetry) ([Français](../docs/architecture.fr.md#télémétrie-asynchrone)).
 
+Dictation reuses the existing private, Entra-only Foundry account: no Speech model deployment, resource, queue or additional role assignment. `SPEECH_DICTATION_ENABLED` defaults to `true`, but `main.bicep` enables it only in the nine supported MAI-Transcribe regions. `SPEECH_DICTATION_MODEL` defaults to `MAI-Transcribe-2.5` (fallback `MAI-Transcribe-2`); `SPEECH_DICTATION_API_VERSION` is `2025-10-15`. These map to `Speech__Endpoint` and `Speech__Dictation__*` on the API. Provision before deploying to apply them. The Web microphone policy allows only its own origin. See the [Speech deployment checks](../docs/deployment.md#speech-dictation) ([Français](../docs/deployment.fr.md#dictée-vocale)) for private-network, managed-identity/RBAC and ingress checks that compilation cannot establish.
+
 Do not call modules directly for normal deployments. Use the root `azd` workflow described in [the deployment guide](../docs/deployment.md). See [the architecture guide](../docs/architecture.md) for resource relationships and security boundaries.
 
 Validate the active graph with:
