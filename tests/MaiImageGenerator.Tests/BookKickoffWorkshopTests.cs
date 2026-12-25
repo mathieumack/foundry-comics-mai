@@ -95,6 +95,51 @@ public sealed class BookKickoffWorkshopTests
         Assert.Empty(api.Commands);
     }
 
+    [Fact]
+    public async Task FailedKickoffReloadRetriesWithTheOriginallyRequestedCount()
+    {
+        using var api = new BookApi
+        {
+            Plan = new(GenerationStatus.Failed, false, "Sanitized", [], ErrorCode: "invalid-output",
+                Kickoff: true, RequestedChapterCount: 13)
+        };
+        await using var view = new View(api);
+        var book = await view.RenderBookAsync(api.ProjectId);
+        Assert.Contains("value=\"13\"", await view.HtmlAsync());
+
+        await view.CallAsync(book, "GeneratePlanCoreAsync", true);
+
+        Assert.Equal(new GenerateBookPlanRequest(13, Kickoff: true), Assert.Single(api.Starts));
+    }
+
+    [Fact]
+    public async Task PendingResendUsesOnlyTheDedicatedRouteAndUnconfirmedCallShowsNoRetry()
+    {
+        using var api = new BookApi
+        {
+            Plan = new(GenerationStatus.Pending, true, null, [], Kickoff: true, RequestedChapterCount: 13,
+                CanResendKickoff: true)
+        };
+        await using var view = new View(api);
+        var book = await view.RenderBookAsync(api.ProjectId);
+        Assert.Contains("Renvoyer la même préparation", await view.HtmlAsync());
+        await view.CallAsync(book, "ResendKickoffAsync");
+        Assert.Equal("POST /book/plan/resend", Assert.Single(api.Commands));
+        Assert.Empty(api.Starts);
+
+        using var processing = new BookApi
+        {
+            Plan = new(GenerationStatus.Processing, true, null, [], Kickoff: true, RequestedChapterCount: 13,
+                KickoffOutcomeUnconfirmed: true)
+        };
+        await using var processingView = new View(processing);
+        await processingView.RenderBookAsync(processing.ProjectId);
+        var html = await processingView.HtmlAsync();
+        Assert.Contains("Le résultat de la préparation n’est pas confirmé.", html);
+        Assert.DoesNotContain("Renvoyer la même préparation", html);
+        Assert.DoesNotContain("Réessayer", html);
+    }
+
     [Theory]
     [InlineData("ready", true)]
     [InlineData("legacy", false)]
@@ -393,6 +438,8 @@ public sealed class BookKickoffWorkshopTests
                 if (StartGate is not null) { StartEntered.TrySetResult(); await StartGate.Task.WaitAsync(token); }
                 return Json(Plan, HttpStatusCode.Accepted);
             }
+            if (relative == "/book/plan/resend")
+                return Json(Plan, HttpStatusCode.Accepted);
             if (relative == "/book/plan")
             {
                 LastUpdate = (await request.Content!.ReadFromJsonAsync<UpdateBookPlanRequest>(token))!;

@@ -155,6 +155,11 @@ public sealed class ProjectService(MaiImageGeneratorDbContext dbContext, Scaffol
             throw new ArgumentException("This character is used by a comic script or the script version is unsupported. Update the script first.");
 
         project.Characters.Remove(character);
+        if (project.BookPlan is { } book)
+        {
+            foreach (var chapter in book.Chapters)
+                chapter.CharacterIds.RemoveAll(id => string.Equals(id, characterId, StringComparison.Ordinal));
+        }
         project.UpdatedAt = DateTimeOffset.UtcNow;
         await SaveAsync(project, cancellationToken);
         return true;

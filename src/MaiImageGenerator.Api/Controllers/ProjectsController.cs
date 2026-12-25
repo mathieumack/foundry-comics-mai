@@ -785,6 +785,24 @@ public sealed class ProjectsController(
             }
         }
 
+        [HttpPost("{projectId:guid}/book/plan/resend")]
+        public async Task<ActionResult<BookPlanResponse>> ResendBookKickoff(
+            Guid projectId, CancellationToken cancellationToken)
+        {
+            var result = await GetProjectAsync(projectId, cancellationToken);
+            if (result.Result is not null)
+                return result.Result;
+
+            try
+            {
+                return Accepted(await bookService.ResendKickoffAsync(result.Project!, cancellationToken));
+            }
+            catch (ArgumentException exception)
+            {
+                return InvalidBook(exception);
+            }
+        }
+
         [HttpPut("{projectId:guid}/book/plan")]
         public async Task<ActionResult<BookPlanResponse>> UpdateBookPlan(
             Guid projectId,

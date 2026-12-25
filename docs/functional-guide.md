@@ -351,7 +351,9 @@ The readiness card, **Your book is ready to be written and illustrated** (`Votre
 
 **Write and illustrate the book** (`Rédiger et illustrer le livre`) uses the existing sequence: save, write unfinished chapters sequentially, then batch their missing illustrations. Keep this page open. Unsaved chapter/name edits and active operations disable the action with a visible reason. A named inline confirmation lets the author proceed when characters have no photo; photos are optional and cannot guarantee identity fidelity. The readiness card disappears as soon as any chapter has text or an image.
 
-Failed kickoff shows a specific French reason and **Retry** or **Create the plan without characters**. Retry starts a new text request, which can incur charges. Invalid output or changed inputs do not partially apply the plan/cast/links or replace author work. Kickoff cannot run over an existing plan; ordinary **Recreate the plan** remains separate. A duplicate completed or terminal delivery does not repeat the reserved call. Process loss after reservation can leave uncertain progress; this is not an exactly-once billing guarantee.
+If kickoff is still waiting to start after one minute, choose **Resend the same preparation** (`Renvoyer la même préparation`). This resends the existing request, not a new model attempt. If a model call was reserved but its outcome remains unconfirmed after five minutes, it is not retried automatically or treated as failed: the provider may already have executed it.
+
+Failed kickoff shows a specific French reason and **Retry** or **Create the plan without characters**. Reopening retains the requested chapter count. Retry starts a new text request, which can incur charges. Invalid output or changed inputs do not partially apply the plan/cast/links or replace author work. Kickoff cannot run over an existing plan; ordinary **Recreate the plan** remains separate. A duplicate completed or terminal delivery does not repeat the reserved call.
 
 ### Book and chapter image flow
 

@@ -84,12 +84,23 @@
             <p class="hint" role="status">Toutes les modifications sont enregistrées.</p>
         }
 
-        @if (isPlanning)
+        @if (isPlanning || kickoffOutcomeUnconfirmed)
         {
             <div class="surface plan-progress" role="status" aria-live="polite">
-                <RadzenProgressBar Mode="ProgressBarMode.Indeterminate" ShowValue="false" />
-                <p>@(isKickoff ? "MAI prépare votre livre : plan, personnages et scènes à illustrer. Vous pouvez quitter cette page, la préparation continue." : "Votre plan de chapitres se prépare. Vous pourrez revenir ici plus tard.")</p>
+                @if (kickoffOutcomeUnconfirmed)
+                {
+                    <p>Le résultat de la préparation n’est pas confirmé. L’appel a peut-être déjà été effectué ; aucune nouvelle requête n’est lancée automatiquement.</p>
+                }
+                else
+                {
+                    <RadzenProgressBar Mode="ProgressBarMode.Indeterminate" ShowValue="false" />
+                    <p>@(isKickoff ? "MAI prépare votre livre : plan, personnages et scènes à illustrer. Vous pouvez quitter cette page, la préparation continue." : "Votre plan de chapitres se prépare. Vous pourrez revenir ici plus tard.")</p>
+                }
             </div>
+        }
+        @if (canResendKickoff)
+        {
+            <button type="button" class="btn" disabled="@isResendingKickoff" @onclick="ResendKickoffAsync">Renvoyer la même préparation</button>
         }
 
         <BookReadinessCard AppliedAt="kickoffAppliedAt" HasGeneratedContent="HasGeneratedContent" ChapterCount="chapters.Count"
@@ -348,6 +359,10 @@
     private string? planError;
     private string? selectedChapterId;
     private bool isPlanGenerationActive;
+    private bool canResendKickoff;
+    private bool isResendingKickoff;
+    private bool kickoffOutcomeUnconfirmed;
+    private int? requestedChapterCount;
     private bool isKickoff;
     private DateTimeOffset? kickoffAppliedAt;
     private string chapterCountText = "8";
@@ -416,6 +431,42 @@
     }
 
     private Task GeneratePlanAsync() => GeneratePlanCoreAsync(false);
+
+    private async Task ResendKickoffAsync()
+    {
+        if (!canResendKickoff || isResendingKickoff)
+            return;
+        isResendingKickoff = true;
+        error = null;
+        try
+        {
+            var plan = await GenerationClient.ResendBookKickoffAsync(ProjectId, cancellation.Token);
+            if (!isPlanning)
+            {
+                ApplyPlan(plan);
+                if (isPlanGenerationActive)
+                {
+                    isPlanning = true;
+                    await PollPlanAsync();
+                }
+            }
+        }
+        catch (AccessTokenNotAvailableException exception)
+        {
+            exception.Redirect();
+        }
+        catch (Exception exception) when (IsRequestFailure(exception))
+        {
+            error = "Le renvoi de la préparation n’a pas été confirmé. Réessayez ou actualisez la page.";
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            isResendingKickoff = false;
+        }
+    }
 
     private async Task GeneratePlanCoreAsync(bool kickoff)
     {
@@ -869,6 +920,12 @@
 
     private void ApplyPlan(BookPlanResponse plan, bool markSaved = false, HashSet<string>? refreshImageIds = null)
     {
+        if (plan.Chapters.Count == 0 && plan.RequestedChapterCount is { } count &&
+            (requestedChapterCount != count || isPlanGenerationActive && !plan.IsGenerating))
+            chapterCountText = count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        requestedChapterCount = plan.RequestedChapterCount;
+        canResendKickoff = plan.CanResendKickoff;
+        kickoffOutcomeUnconfirmed = plan.KickoffOutcomeUnconfirmed;
         isPlanGenerationActive = plan.IsGenerating;
         isKickoff = plan.Kickoff;
         kickoffAppliedAt = plan.KickoffAppliedAt;

@@ -59,6 +59,77 @@ public sealed class BookKickoffServiceTests
     }
 
     [Fact]
+    public async Task PendingKickoffCanResendOriginalRequestAfterApiProcessLoss()
+    {
+        var fixture = new Fixture();
+        fixture.Saves.LoseProcessAfterNextWrite = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.Service.GeneratePlanAsync(fixture.Project, 13, default, kickoff: true));
+        var reloaded = Assert.Single(fixture.Saves.Writes);
+        var plan = Assert.IsType<BookPlan>(reloaded.BookPlan);
+        Assert.Equal(GenerationStatus.Pending, plan.Status);
+        Assert.Empty(fixture.Queue.Messages);
+        plan.KickoffRequestedAt = DateTimeOffset.UnixEpoch;
+        Assert.True(fixture.Service.GetPlan(reloaded).CanResendKickoff);
+
+        await fixture.Service.GeneratePlanAsync(reloaded, 8, default, kickoff: true);
+        Assert.Empty(fixture.Queue.Messages);
+        fixture.Queue.Fail = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.Service.ResendKickoffAsync(reloaded, default));
+        Assert.Equal(GenerationStatus.Pending, plan.Status);
+        Assert.Single(fixture.Saves.Writes);
+        fixture.Queue.Fail = false;
+        await fixture.Service.ResendKickoffAsync(reloaded, default);
+
+        var delivery = Assert.Single(fixture.Queue.Messages);
+        var message = delivery.Body.ToObjectFromJson<BookPlanGenerationRequestMessage>()!;
+        Assert.Equal(13, message.ChapterCount);
+        Assert.Equal(plan.GenerationRequestId, message.RequestId);
+        Assert.Equal(message.RequestId, delivery.MessageId);
+        Assert.Single(fixture.Saves.Writes);
+        plan.Status = GenerationStatus.Failed;
+        await fixture.Service.ResendKickoffAsync(reloaded, default);
+        Assert.Single(fixture.Queue.Messages);
+        Assert.Single(fixture.Saves.Writes);
+    }
+
+    [Fact]
+    public async Task FailedKickoffKeepsOriginalCountInReloadResponse()
+    {
+        var fixture = new Fixture();
+        fixture.Queue.Fail = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.Service.GeneratePlanAsync(fixture.Project, 13, default, kickoff: true));
+
+        var response = JsonSerializer.SerializeToElement(fixture.Service.GetPlan(fixture.Saves.Writes[^1]),
+            JsonSerializerOptions.Web);
+        Assert.True(response.TryGetProperty("requestedChapterCount", out var count));
+        Assert.Equal(13, count.GetInt32());
+    }
+
+    [Fact]
+    public async Task OldProcessingReservationIsReportedAsUnconfirmedButCannotLaunchAnotherCall()
+    {
+        var fixture = new Fixture();
+        fixture.Project.BookPlan = new()
+        {
+            Kickoff = true, Status = GenerationStatus.Processing, GenerationRequestId = "request-id",
+            Traces = [new() { Operation = "book-kickoff", RunId = "request-id", Status = "reserved",
+                StartedAt = DateTimeOffset.UnixEpoch }]
+        };
+
+        var status = await fixture.Service.GeneratePlanAsync(fixture.Project, 13, default, kickoff: true);
+        Assert.True(status.IsGenerating);
+        Assert.True(status.KickoffOutcomeUnconfirmed);
+        Assert.False(status.CanResendKickoff);
+        await fixture.Service.GeneratePlanAsync(fixture.Project, 13, default);
+        await fixture.Service.ResendKickoffAsync(fixture.Project, default);
+        Assert.Empty(fixture.Queue.Messages);
+        Assert.Empty(fixture.Saves.Writes);
+    }
+
+    [Fact]
     public async Task SavingOmittedLinksPreservesThemAndExplicitLinksReplaceOrClear()
     {
         var fixture = new Fixture();
@@ -83,17 +154,28 @@ public sealed class BookKickoffServiceTests
     {
         var fixture = new Fixture();
         fixture.Project.Characters = [
-            new() { Id = "linked", Name = "Linked", References = [new() { Id = "photo" }] },
-            new() { Id = "companion", Name = "Companion", References = [new() { Id = "photo" }] },
+            new() { Id = "linked", Name = "Linked", References = [new() { Id = "red" }, new() { Id = "blue" }] },
+            new() { Id = "companion", Name = "Companion", References = [new() { Id = "red" }, new() { Id = "green" }] },
+            new() { Id = "no-photo", Name = "No photo" },
             new() { Id = "other", Name = "Other", References = [new() { Id = "unlinked-photo" }] }];
-        fixture.Reader.Photos["photo"] = Png(SKColors.Red);
-        fixture.Project.BookPlan = new() { Status = GenerationStatus.Completed, Chapters = [Chapter("chapter", ["linked", "companion"])] };
+        fixture.Reader.Photos["red"] = Png(SKColors.Red);
+        fixture.Reader.Photos["blue"] = Png(SKColors.Blue);
+        fixture.Reader.Photos["green"] = Png(SKColors.Green);
+        fixture.Project.BookPlan = new() { Status = GenerationStatus.Completed,
+            Chapters = [Chapter("chapter", ["linked", "companion", "no-photo"])] };
         await fixture.Service.GenerateImageAsync(fixture.Project, "chapter", default);
         var request = Assert.Single(fixture.Images.Requests);
         Assert.NotNull(request.Sheet);
-        Assert.Equal("Use the reference sheet only as identity guidance for Linked, Companion. Preserve their identity and create this new scene: Author scene", request.Prompt);
-        Assert.Equal([("owner-a", "photo")], fixture.Reader.Reads);
-        Assert.True(Assert.Single(fixture.Reader.Streams).Disposed);
+        using var sheet = SKBitmap.Decode(request.Sheet);
+        Assert.Equal(SKColors.Red, sheet.GetPixel(sheet.Width / 4, sheet.Height / 4));
+        Assert.Equal(SKColors.Blue, sheet.GetPixel(sheet.Width * 3 / 4, sheet.Height / 4));
+        Assert.Equal(SKColors.Green, sheet.GetPixel(sheet.Width / 4, sheet.Height * 3 / 4));
+        Assert.Contains("row 1, column 1: [\"Linked\",\"Companion\"]", request.Prompt);
+        Assert.Contains("row 1, column 2: [\"Linked\"]", request.Prompt);
+        Assert.Contains("row 2, column 1: [\"Companion\"]", request.Prompt);
+        Assert.DoesNotContain("No photo", request.Prompt);
+        Assert.Equal([("owner-a", "red"), ("owner-a", "blue"), ("owner-a", "green")], fixture.Reader.Reads);
+        Assert.All(fixture.Reader.Streams, stream => Assert.True(stream.Disposed));
         Assert.Equal("Author scene", fixture.Project.BookPlan.Chapters[0].ImagePrompt);
         Assert.Equal(GenerationStatus.Completed, fixture.Project.BookPlan.Chapters[0].ImageStatus);
     }
@@ -133,15 +215,49 @@ public sealed class BookKickoffServiceTests
     }
 
     [Fact]
-    public async Task DeletedCharacterDoesNotSilentlyDropIdentityOrAbortOtherChapters()
+    public async Task ParallelProviderWorkDoesNotOverlapReferenceDbReadWithCheckpoint()
     {
         var fixture = new Fixture();
+        var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var overlap = false;
+        fixture.Saves.OnSave = () => overlap |= fixture.Reader.IsReading;
+        fixture.Reader.BeforeRead = async token =>
+        {
+            reading.SetResult();
+            await Task.Delay(TimeSpan.FromMilliseconds(300), token);
+        };
+        fixture.Images.BeforeGenerate = token => reading.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+        fixture.Reader.Photos["photo"] = Png(SKColors.Blue);
+        fixture.Project.Characters = [new() { Id = "linked", Name = "Linked",
+            References = [new() { Id = "photo" }] }];
         fixture.Project.BookPlan = new() { Status = GenerationStatus.Completed,
-            Chapters = [Chapter("failed", ["deleted"]), Chapter("success")] };
+            Chapters = [Chapter("unlinked"), Chapter("linked", ["linked"])] };
+
         await fixture.Service.GenerateRemainingImagesAsync(fixture.Project, default);
-        Assert.Equal(GenerationStatus.Failed, fixture.Project.BookPlan.Chapters[0].ImageStatus);
-        Assert.Equal(GenerationStatus.Completed, fixture.Project.BookPlan.Chapters[1].ImageStatus);
-        Assert.Single(fixture.Images.Requests);
+
+        Assert.Equal(2, fixture.Images.Requests.Count);
+        Assert.False(overlap);
+        Assert.All(fixture.Project.BookPlan.Chapters, chapter => Assert.Equal(GenerationStatus.Completed, chapter.ImageStatus));
+    }
+
+    [Fact]
+    public async Task DeletingCharacterUnlinksChaptersWithoutDiscardingProseOrPreventingSaveAndIllustration()
+    {
+        var fixture = new Fixture();
+        fixture.Project.Characters = [new() { Id = "deleted", Name = "Removed" }, new() { Id = "kept", Name = "Kept" }];
+        fixture.Project.BookPlan = new() { Status = GenerationStatus.Completed,
+            Chapters = [Chapter("chapter", ["deleted", "kept"])] };
+        fixture.Project.BookPlan.Chapters[0].Prose = "Preserved prose";
+        Assert.True(await fixture.Projects.DeleteCharacterAsync(fixture.Project, "deleted", default));
+        var saved = Assert.Single(fixture.Saves.Writes).BookPlan!.Chapters.Single();
+        Assert.Equal(["kept"], saved.CharacterIds);
+        Assert.Equal("Preserved prose", saved.Prose);
+        await fixture.Service.UpdatePlanAsync(fixture.Project, new([
+            new("chapter", 1, "Title", "Summary", "Events", "Notes", saved.Prose, saved.ImagePrompt, saved.CharacterIds)
+        ]), default);
+        await fixture.Service.GenerateImageAsync(fixture.Project, "chapter", default);
+        Assert.Equal(GenerationStatus.Completed, fixture.Project.BookPlan.Chapters.Single().ImageStatus);
+        Assert.Null(Assert.Single(fixture.Images.Requests).Sheet);
     }
 
     private static BookChapter Chapter(string id, List<string>? characters = null) => new()
@@ -159,12 +275,14 @@ public sealed class BookKickoffServiceTests
         public Images Images { get; } = new();
         public Reader Reader { get; } = new();
         public BookService Service { get; }
+        public ProjectService Projects { get; }
         public Fixture()
         {
             var db = new MaiImageGeneratorDbContext(new DbContextOptionsBuilder<MaiImageGeneratorDbContext>()
                 .UseCosmos("https://localhost:8081", Convert.ToBase64String(new byte[64]), "unused")
                 .AddInterceptors(Saves).Options);
             db.Attach(Project);
+            Projects = new(db, new ScaffoldTraceStore(new Blobs(), NullLogger<ScaffoldTraceStore>.Instance));
             var options = Options.Create(new FoundryOptions { PromptModel = "test", ImageModel = "test",
                 MaxParallelImages = 2, ImageRetryCount = 0 });
             Service = new(new OpenAIClient(new ApiKeyCredential("unused-test-value")), options, db, Images,
@@ -176,11 +294,19 @@ public sealed class BookKickoffServiceTests
     private sealed class Saves : SaveChangesInterceptor
     {
         public List<ProjectDocument> Writes { get; } = [];
+        public bool LoseProcessAfterNextWrite { get; set; }
+        public Action? OnSave { get; set; }
         public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData data,
             InterceptionResult<int> result, CancellationToken token = default)
         {
+            OnSave?.Invoke();
             Writes.Add(JsonSerializer.Deserialize<ProjectDocument>(
                 JsonSerializer.Serialize(((MaiImageGeneratorDbContext)data.Context!).Projects.Local.Single()))!);
+            if (LoseProcessAfterNextWrite)
+            {
+                LoseProcessAfterNextWrite = false;
+                throw new InvalidOperationException("Synthetic process loss after committed Pending");
+            }
             return ValueTask.FromResult(InterceptionResult<int>.SuppressWithResult(1));
         }
     }
@@ -202,14 +328,22 @@ public sealed class BookKickoffServiceTests
         public Dictionary<string, byte[]> Photos { get; } = [];
         public List<(string Owner, string Reference)> Reads { get; } = [];
         public List<PhotoStream> Streams { get; } = [];
-        public Task<Stream?> OpenReadAsync(string ownerId, string referenceId, CancellationToken token)
+        public Func<CancellationToken, Task>? BeforeRead { get; set; }
+        public bool IsReading { get; private set; }
+        public async Task<Stream?> OpenReadAsync(string ownerId, string referenceId, CancellationToken token)
         {
+            if (BeforeRead is not null)
+            {
+                IsReading = true;
+                try { await BeforeRead(token); }
+                finally { IsReading = false; }
+            }
             Reads.Add((ownerId, referenceId));
             if (!Photos.TryGetValue(referenceId, out var bytes))
-                return Task.FromResult<Stream?>(null);
+                return null;
             var stream = new PhotoStream(bytes);
             Streams.Add(stream);
-            return Task.FromResult<Stream?>(stream);
+            return stream;
         }
     }
 
@@ -222,10 +356,13 @@ public sealed class BookKickoffServiceTests
     private sealed class Images : IImageGenerator
     {
         public List<(string Prompt, byte[]? Sheet)> Requests { get; } = [];
-        public Task<byte[]> GenerateAsync(string prompt, byte[]? sheet, CancellationToken token, AiGenerationTrace? trace = null)
+        public Func<CancellationToken, Task>? BeforeGenerate { get; set; }
+        public async Task<byte[]> GenerateAsync(string prompt, byte[]? sheet, CancellationToken token, AiGenerationTrace? trace = null)
         {
+            if (BeforeGenerate is not null)
+                await BeforeGenerate(token);
             lock (Requests) Requests.Add((prompt, sheet));
-            return Task.FromResult(Png(SKColors.Green));
+            return Png(SKColors.Green);
         }
     }
 

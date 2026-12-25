@@ -43,7 +43,10 @@ public sealed record BookPlanResponse(
     IReadOnlyList<AiGenerationTrace>? Traces = null,
     DateTimeOffset? KickoffAppliedAt = null,
     string? ErrorCode = null,
-    bool Kickoff = false);
+    bool Kickoff = false,
+    int? RequestedChapterCount = null,
+    bool CanResendKickoff = false,
+    bool KickoffOutcomeUnconfirmed = false);
 
 public sealed record BookChapterResponse(
     string Id,

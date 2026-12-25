@@ -57,10 +57,45 @@ public sealed class BookKickoffGenerationTests
     public async Task ConcurrentDeliveriesReserveOnlyOneCallAndObsoleteRequestDoesNothing()
     {
         var fixture = new Fixture();
-        await Task.WhenAll(fixture.RunAsync(), fixture.RunAsync());
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Model.Release = release.Task;
+        var original = fixture.RunAsync();
+        try
+        {
+            await fixture.Model.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await fixture.RunAsync();
+            Assert.Equal(GenerationStatus.Processing, fixture.Store.Saved!.BookPlan!.Status);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await original;
+        }
         Assert.Equal(1, fixture.Model.Calls);
         await fixture.Worker.ProcessAsync(fixture.Message with { RequestId = Guid.NewGuid().ToString("N") }, default);
         Assert.Equal(1, fixture.Model.Calls);
+    }
+
+    [Fact]
+    public async Task ProcessLossAfterReservationMakesRedeliveryIndistinguishableFromAnActiveCall()
+    {
+        var fixture = new Fixture();
+        fixture.Store.AfterSave = project =>
+        {
+            if (project.BookPlan!.Status == GenerationStatus.Processing)
+                throw new InvalidOperationException("Synthetic process loss after committed reservation");
+        };
+        await Assert.ThrowsAsync<InvalidOperationException>(fixture.RunAsync);
+        Assert.Equal(0, fixture.Model.Calls);
+        fixture.Store.AfterSave = null;
+
+        await fixture.RunAsync();
+
+        Assert.Equal(0, fixture.Model.Calls);
+        var plan = fixture.Store.Saved!.BookPlan!;
+        Assert.Equal(GenerationStatus.Processing, plan.Status);
+        Assert.Equal("reserved", Assert.Single(plan.Traces).Status);
+        Assert.Empty(plan.Chapters);
     }
 
     [Fact]
@@ -204,6 +239,7 @@ public sealed class BookKickoffGenerationTests
         public ProjectDocument? Saved { get; set; }
         public List<ProjectDocument> Writes { get; } = [];
         public Action<ProjectDocument>? BeforeSave { get; set; }
+        public Action<ProjectDocument>? AfterSave { get; set; }
         public Task<ProjectDocument?> FindAsync(string ownerId, string projectId, CancellationToken token) =>
             Task.FromResult(Saved?.OwnerId == ownerId && Saved.Id == projectId ? Clone(Saved) : null);
         public Task<bool> TrySaveAsync(ProjectDocument project, CancellationToken token)
@@ -214,6 +250,7 @@ public sealed class BookKickoffGenerationTests
             project.ETag = Guid.NewGuid().ToString("N");
             Saved = Clone(project);
             Writes.Add(Clone(project));
+            AfterSave?.Invoke(project);
             return Task.FromResult(true);
         }
         private static ProjectDocument Clone(ProjectDocument project) =>
@@ -225,11 +262,18 @@ public sealed class BookKickoffGenerationTests
         public int Calls { get; private set; }
         public List<string> Requests { get; } = [];
         public string? Code { get; set; }
+        public Task? Release { get; set; }
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public string Output { get; set; } = BookKickoffGenerationTests.Output;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             Calls++;
             Requests.Add(await request.Content!.ReadAsStringAsync(token));
+            if (Release is not null)
+            {
+                Entered.TrySetResult();
+                await Release.WaitAsync(token);
+            }
             if (Code == "provider-timeout")
                 throw new TimeoutException("Synthetic timeout");
             if (Code == "provider-failed")
