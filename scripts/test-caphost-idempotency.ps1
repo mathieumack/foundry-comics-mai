@@ -68,12 +68,13 @@ function az {
         return $scenario.Group
     }
     if ($args[0] -eq 'cognitiveservices') {
+        if ($scenario.AccountJson) { return $scenario.AccountJson }
         switch ($scenario.Accounts) {
             'absent' { return '[]' }
             'ambiguous' { return '[{"name":"one","kind":"AIServices","tags":{"azd-env-name":"test"}},{"name":"two","kind":"AIServices","tags":{"azd-env-name":"test"}}]' }
             'untagged' { return '[{"name":"one","kind":"AIServices"}]' }
             'malformed' { return '{}' }
-            default { return '[{"name":"cog-foundry-test","kind":"AIServices","tags":{"azd-env-name":"test"}}]' }
+            default { return '[{"name":"cog-foundry-test-swc-01-abc","kind":"AIServices"}]' }
         }
     }
     if ($args[0] -eq 'deployment') {
@@ -239,6 +240,49 @@ try {
             Assert-Fails { Invoke-CapabilityHostDetection } 'verify|malformed'
         }
     }
+    Test-Case 'untagged deterministic-name account is selected' {
+            Invoke-CapabilityHostDetection
+            if (($calls -join "`n") -notmatch '/accounts/cog-foundry-test-swc-01-abc/') { throw 'Template-name account was not probed.' }
+        }
+        Test-Case 'tagged account with another name is selected' {
+            $scenario.AccountJson = '[{"name":"another-account","kind":"AIServices","tags":{"azd-env-name":"test"}}]'
+            Invoke-CapabilityHostDetection
+            if (($calls -join "`n") -notmatch '/accounts/another-account/') { throw 'Tagged account was not probed.' }
+        }
+        Test-Case 'untagged non-matching name stops and reports discovered names' {
+            $scenario.AccountJson = '[{"name":"unmatched-account","kind":"AIServices"}]'
+            Assert-Fails { Invoke-CapabilityHostDetection } 'AIServices accounts found: unmatched-account'
+            Assert-Equal @($calls | Where-Object { $_ -match 'az rest|azd env set' }).Count 0 'Unsafe probes or writes'
+        }
+        Test-Case 'test cannot cross-match test-dev' {
+            $scenario.AccountJson = '[{"name":"cog-foundry-test-dev-swc-01-abc","kind":"AIServices"}]'
+            Assert-Fails { Invoke-CapabilityHostDetection } 'do not match'
+            $env:AZURE_ENV_NAME = 'test-dev'
+            $scenario.AccountJson = '[{"name":"cog-foundry-test-swc-01-abc","kind":"AIServices"}]'
+            Assert-Fails { Invoke-CapabilityHostDetection } 'do not match'
+        }
+        Test-Case 'tag and deterministic-name matches together are ambiguous' {
+            $scenario.AccountJson = '[{"name":"tagged-account","kind":"AIServices","tags":{"azd-env-name":"test"}},{"name":"cog-foundry-test-swc-01-abc","kind":"AIServices"}]'
+            Assert-Fails { Invoke-CapabilityHostDetection } 'AIServices accounts found: tagged-account, cog-foundry-test-swc-01-abc'
+            Assert-Equal @($calls | Where-Object { $_ -match 'az rest|azd env set' }).Count 0 'Unsafe probes or writes'
+        }
+        Test-Case 'deterministic-name matching is case-insensitive and escapes the environment' {
+            $scenario.AccountJson = '[{"name":"COG-FOUNDRY-TEST-SWC-01-ABC","kind":"AIServices"}]'
+            Invoke-CapabilityHostDetection
+            $env:AZURE_ENV_NAME = 'test.dev'
+            $scenario.AccountJson = '[{"name":"cog-foundry-testXdev-swc-01-abc","kind":"AIServices"}]'
+            Assert-Fails { Invoke-CapabilityHostDetection } 'do not match'
+        }
+        Test-Case 'detector assumptions remain aligned with the active Bicep naming contracts' {
+            $main = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\infra\main.bicep') -Raw
+            $hostModule = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\infra\modules\foundry\foundry-capability-host.bicep') -Raw
+            if (-not $main.Contains('name: ''${abbrs.cognitiveServices}foundry-${environmentName}-${locationAbbreviation}-01-${suffix}''') -or
+                -not $main.Contains("projectName: 'foundry-iq-project'") -or
+                -not $hostModule.Contains("param accountCapHost string = 'caphostacc'") -or
+                -not $hostModule.Contains("param projectCapHost string = 'caphostproj'")) {
+                throw 'Active Bicep naming contracts drifted; review capability-host detection before deployment.'
+            }
+        }
     Test-Case 'skip override is distinct and visible' {
         $scenario.Mode = 'skip'
         $log = Invoke-CapabilityHostDetection 6>&1 | Out-String

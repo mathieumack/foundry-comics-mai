@@ -234,11 +234,18 @@ function Invoke-CapabilityHostDetection {
     $accounts = Convert-CliJson $raw 'Foundry account discovery'
     if ($accounts -isnot [array]) { throw 'Foundry account discovery is malformed; provisioning stopped.' }
     $foundryAccounts = @($accounts | Where-Object kind -eq 'AIServices')
-    $matches = @($foundryAccounts | Where-Object { $_.tags.'azd-env-name' -eq $envName })
+    $abbreviations = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\infra\abbreviations.json') -Raw | ConvertFrom-Json
+    $prefix = [string] $abbreviations.cognitiveServices
+    if ([string]::IsNullOrWhiteSpace($prefix)) { throw 'Foundry account naming prefix is unresolved; provisioning stopped.' }
+    $namePattern = '^' + [regex]::Escape("${prefix}foundry-$envName") + '-[a-z0-9]+-01-[a-z0-9]{3}$'
+    $matches = @($foundryAccounts | Where-Object {
+        $_.tags.'azd-env-name' -eq $envName -or $_.name -match $namePattern
+    })
+    $accountNames = Protect-CliDetail (($foundryAccounts | ForEach-Object name) -join ', ')
     if ($matches.Count -eq 0 -and $foundryAccounts.Count -gt 0) {
-        throw 'Existing Foundry accounts do not match the azd environment tag; owner must verify the target. Provisioning stopped.'
+        throw "Existing Foundry accounts do not match the environment tag or template name; owner must verify the target. AIServices accounts found: $accountNames. Provisioning stopped."
     }
-    if ($matches.Count -gt 1) { throw 'Multiple Foundry accounts match the environment; owner must verify the target.' }
+    if ($matches.Count -gt 1) { throw "Multiple Foundry accounts match the environment; owner must verify the target. AIServices accounts found: $accountNames." }
     if ($matches.Count -eq 0) {
         Write-Host 'Foundry probe: account outcome=NotFound'
         Set-Flag (Get-CapabilityHostDecision $absent $absent $mode)
