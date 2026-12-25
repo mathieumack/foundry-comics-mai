@@ -171,7 +171,7 @@ public sealed class BookPlanGenerationService
             return;
         if (plan.Chapters.Count != 0 || BookImageGenerationLease.IsActive(project, DateTimeOffset.UtcNow))
         {
-            await FailKickoffAsync(request, "inputs-changed", null);
+            await FailKickoffAsync(request, "inputs-changed", null, plan.KickoffDispatchId);
             return;
         }
 
@@ -189,7 +189,7 @@ public sealed class BookPlanGenerationService
         project.UpdatedAt = DateTimeOffset.UtcNow;
         if (!await _kickoffStore.TrySaveAsync(project, token))
         {
-            await FailKickoffAsync(request, "inputs-changed", null);
+            await FailKickoffAsync(request, "inputs-changed", null, plan.KickoffDispatchId);
             return;
         }
 
@@ -230,23 +230,25 @@ public sealed class BookPlanGenerationService
 
             project.UpdatedAt = DateTimeOffset.UtcNow;
             if (!await _kickoffStore.TrySaveAsync(project, CancellationToken.None))
-                await FailKickoffAsync(request, "inputs-changed", trace);
+                await FailKickoffAsync(request, "inputs-changed", trace, plan.KickoffDispatchId);
         }
         catch (Exception exception) when (exception is JsonException or FormatException or ClientResultException or
             FoundryGenerationException or HttpRequestException or IOException or OperationCanceledException or
             TimeoutException or DbUpdateConcurrencyException)
         {
-            await FailKickoffAsync(request, FailureCode(exception), trace);
+            await FailKickoffAsync(request, FailureCode(exception), trace, plan.KickoffDispatchId);
         }
     }
 
-    private async Task FailKickoffAsync(BookPlanGenerationRequestMessage request, string code, AiGenerationTrace? trace)
+    private async Task FailKickoffAsync(
+        BookPlanGenerationRequestMessage request, string code, AiGenerationTrace? trace, string? dispatchId)
     {
         for (var attempt = 0; attempt < 4; attempt++)
         {
             var current = await _kickoffStore.FindAsync(request.OwnerId, request.ProjectId, CancellationToken.None);
             if (current?.BookPlan is not { } plan || current.DeletionRequestedAt is not null ||
-                plan.GenerationRequestId != request.RequestId || plan.KickoffAppliedAt is not null ||
+                plan.GenerationRequestId != request.RequestId || plan.KickoffDispatchId != dispatchId ||
+                plan.KickoffAppliedAt is not null ||
                 plan.Status == GenerationStatus.Completed)
                 return;
             if (trace is null && plan.Status == GenerationStatus.Processing &&

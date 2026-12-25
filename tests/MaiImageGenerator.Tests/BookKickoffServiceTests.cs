@@ -1,4 +1,6 @@
 using System.ClientModel;
+using System.ClientModel.Primitives;
+using System.Net;
 using System.Text.Json;
 using Azure;
 using Azure.Messaging.ServiceBus;
@@ -7,6 +9,7 @@ using Azure.Storage.Blobs.Models;
 using MaiImageGenerator.Api.Configuration;
 using MaiImageGenerator.Api.Contracts;
 using MaiImageGenerator.Api.Services;
+using MaiImageGenerator.Jobs.BookPlanGeneration.Services;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Messages;
@@ -65,33 +68,41 @@ public sealed class BookKickoffServiceTests
         fixture.Saves.LoseProcessAfterNextWrite = true;
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             fixture.Service.GeneratePlanAsync(fixture.Project, 13, default, kickoff: true));
-        var reloaded = Assert.Single(fixture.Saves.Writes);
+        Assert.Single(fixture.Saves.Writes);
+        var reloaded = fixture.Saves.Read();
         var plan = Assert.IsType<BookPlan>(reloaded.BookPlan);
         Assert.Equal(GenerationStatus.Pending, plan.Status);
         Assert.Empty(fixture.Queue.Messages);
         plan.KickoffRequestedAt = DateTimeOffset.UnixEpoch;
-        Assert.True(fixture.Service.GetPlan(reloaded).CanResendKickoff);
+        var resend = new Fixture(reloaded, fixture.Saves, fixture.Queue);
+        Assert.True(resend.Service.GetPlan(reloaded).CanResendKickoff);
 
-        await fixture.Service.GeneratePlanAsync(reloaded, 8, default, kickoff: true);
+        await resend.Service.GeneratePlanAsync(reloaded, 8, default, kickoff: true);
         Assert.Empty(fixture.Queue.Messages);
         fixture.Queue.Fail = true;
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            fixture.Service.ResendKickoffAsync(reloaded, default));
+            resend.Service.ResendKickoffAsync(reloaded, default));
         Assert.Equal(GenerationStatus.Pending, plan.Status);
-        Assert.Single(fixture.Saves.Writes);
+        Assert.Equal(2, fixture.Saves.Writes.Count);
+        Assert.False(resend.Service.GetPlan(reloaded).CanResendKickoff);
+        reloaded = fixture.Saves.Read();
+        plan = reloaded.BookPlan!;
+        plan.KickoffRequestedAt = DateTimeOffset.UnixEpoch;
+        var retry = new Fixture(reloaded, fixture.Saves, fixture.Queue);
         fixture.Queue.Fail = false;
-        await fixture.Service.ResendKickoffAsync(reloaded, default);
+        await retry.Service.ResendKickoffAsync(reloaded, default);
 
         var delivery = Assert.Single(fixture.Queue.Messages);
         var message = delivery.Body.ToObjectFromJson<BookPlanGenerationRequestMessage>()!;
         Assert.Equal(13, message.ChapterCount);
         Assert.Equal(plan.GenerationRequestId, message.RequestId);
-        Assert.Equal(message.RequestId, delivery.MessageId);
-        Assert.Single(fixture.Saves.Writes);
+        Assert.NotEqual(message.RequestId, delivery.MessageId);
+        Assert.Equal(plan.KickoffDispatchId, delivery.MessageId);
+        Assert.Equal(3, fixture.Saves.Writes.Count);
         plan.Status = GenerationStatus.Failed;
-        await fixture.Service.ResendKickoffAsync(reloaded, default);
+        await retry.Service.ResendKickoffAsync(reloaded, default);
         Assert.Single(fixture.Queue.Messages);
-        Assert.Single(fixture.Saves.Writes);
+        Assert.Equal(3, fixture.Saves.Writes.Count);
     }
 
     [Fact]
@@ -106,6 +117,115 @@ public sealed class BookKickoffServiceTests
             JsonSerializerOptions.Web);
         Assert.True(response.TryGetProperty("requestedChapterCount", out var count));
         Assert.Equal(13, count.GetInt32());
+    }
+
+    [Fact]
+    public async Task DeadLetteredSendCanBeResentInsideBrokerDedupWindowAndReservesOneModelCall()
+    {
+        var fixture = new Fixture();
+        await fixture.Service.GeneratePlanAsync(fixture.Project, 1, default, kickoff: true);
+        var original = Assert.Single(fixture.Queue.Messages);
+        fixture.Queue.DeadLetter(original);
+        var pending = fixture.Saves.Read();
+        pending.BookPlan!.KickoffRequestedAt = DateTimeOffset.UtcNow.AddMinutes(-2);
+        var resend = new Fixture(pending, fixture.Saves, fixture.Queue);
+
+        await resend.Service.ResendKickoffAsync(resend.Project, default);
+
+        Assert.Equal(2, fixture.Queue.Messages.Count);
+        var delivery = Assert.Single(fixture.Queue.Available);
+        Assert.NotEqual(original.MessageId, delivery.MessageId);
+        Assert.Equal(fixture.Saves.Read().BookPlan!.KickoffDispatchId, delivery.MessageId);
+        var request = original.Body.ToObjectFromJson<BookPlanGenerationRequestMessage>()!;
+        Assert.Equal(request.RequestId, delivery.Body.ToObjectFromJson<BookPlanGenerationRequestMessage>()!.RequestId);
+        await fixture.Service.GeneratePlanAsync(fixture.Project, 1, default, kickoff: true);
+        Assert.Equal(2, fixture.Queue.Messages.Count);
+
+        var model = new KickoffModel();
+        var worker = CreateWorker(fixture.Saves, model);
+        await worker.ProcessAsync(delivery.Body.ToObjectFromJson<BookPlanGenerationRequestMessage>()!, default);
+        await worker.ProcessAsync(request, default);
+        Assert.Equal(1, model.Calls);
+        Assert.Equal(GenerationStatus.Completed, fixture.Saves.Read().BookPlan!.Status);
+        Assert.Single(fixture.Saves.Writes, project => project.BookPlan!.Status == GenerationStatus.Processing);
+        Assert.Single(fixture.Saves.Writes, project => project.BookPlan!.KickoffAppliedAt is not null);
+    }
+
+    [Fact]
+    public async Task StaleConcurrentResendCannotEnqueueOrOverwriteNewerAttempt()
+    {
+        var fixture = new Fixture();
+        await fixture.Service.GeneratePlanAsync(fixture.Project, 1, default, kickoff: true);
+        var first = fixture.Saves.Read();
+        var second = fixture.Saves.Read();
+        first.BookPlan!.KickoffRequestedAt = DateTimeOffset.UnixEpoch;
+        second.BookPlan!.KickoffRequestedAt = DateTimeOffset.UnixEpoch;
+        var winner = new Fixture(first, fixture.Saves, fixture.Queue);
+        var stale = new Fixture(second, fixture.Saves, fixture.Queue);
+        await winner.Service.ResendKickoffAsync(first, default);
+
+        await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => stale.Service.ResendKickoffAsync(second, default));
+
+        Assert.Equal(2, fixture.Queue.Messages.Count);
+        Assert.Equal(2, fixture.Saves.Writes.Count);
+        Assert.Equal(first.BookPlan.KickoffDispatchId, fixture.Saves.Read().BookPlan!.KickoffDispatchId);
+        Assert.Equal(first.BookPlan.KickoffDispatchId, fixture.Queue.Messages[1].MessageId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OlderBlockedSendFailureCannotCancelPersistedResend(bool resendFails)
+    {
+        var fixture = new Fixture();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.Queue.BeforeSend = async (_, token) =>
+        {
+            entered.TrySetResult();
+            await release.Task.WaitAsync(token);
+            throw new InvalidOperationException("Synthetic delayed original send failure");
+        };
+        var original = fixture.Service.GeneratePlanAsync(fixture.Project, 1, default, kickoff: true);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var pending = fixture.Saves.Read();
+            pending.BookPlan!.KickoffRequestedAt = DateTimeOffset.UtcNow.AddMinutes(-2);
+            var resend = new Fixture(pending, fixture.Saves, fixture.Queue);
+            fixture.Queue.BeforeSend = null;
+            fixture.Queue.Fail = resendFails;
+            if (resendFails)
+                await Assert.ThrowsAsync<InvalidOperationException>(() => resend.Service.ResendKickoffAsync(resend.Project, default));
+            else
+                await resend.Service.ResendKickoffAsync(resend.Project, default);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await Assert.ThrowsAsync<InvalidOperationException>(() => original);
+        }
+
+        var current = fixture.Saves.Read();
+        Assert.Equal(GenerationStatus.Pending, current.BookPlan!.Status);
+        Assert.Null(current.BookPlan.ErrorCode);
+        Assert.Equal(2, fixture.Saves.Writes.Count);
+        Assert.NotEqual(fixture.Saves.Writes[0].ETag, current.ETag);
+        Assert.Equal(fixture.Saves.Writes[0].BookPlan!.GenerationRequestId, current.BookPlan.GenerationRequestId);
+        if (resendFails)
+        {
+            Assert.Empty(fixture.Queue.Available);
+            current.BookPlan.KickoffRequestedAt = DateTimeOffset.UtcNow.AddMinutes(-2);
+            var retry = new Fixture(current, fixture.Saves, fixture.Queue);
+            fixture.Queue.Fail = false;
+            Assert.True(retry.Service.GetPlan(current).CanResendKickoff);
+            await retry.Service.ResendKickoffAsync(retry.Project, default);
+        }
+        var model = new KickoffModel();
+        await CreateWorker(fixture.Saves, model).ProcessAsync(
+            Assert.Single(fixture.Queue.Available).Body.ToObjectFromJson<BookPlanGenerationRequestMessage>()!, default);
+        Assert.Equal(1, model.Calls);
+        Assert.Equal(GenerationStatus.Completed, fixture.Saves.Read().BookPlan!.Status);
     }
 
     [Fact]
@@ -315,16 +435,19 @@ public sealed class BookKickoffServiceTests
 
     private sealed class Fixture
     {
-        public ProjectDocument Project { get; } = new()
-            { Id = Guid.NewGuid().ToString("D"), OwnerId = "owner-a", Type = ProjectType.Book, SourceIdea = "Synthetic idea" };
-        public Saves Saves { get; } = new();
-        public Queue Queue { get; } = new();
+        public ProjectDocument Project { get; }
+        public Saves Saves { get; }
+        public Queue Queue { get; }
         public Images Images { get; } = new();
         public Reader Reader { get; } = new();
         public BookService Service { get; }
         public ProjectService Projects { get; }
-        public Fixture()
+        public Fixture(ProjectDocument? project = null, Saves? saves = null, Queue? queue = null)
         {
+            Project = project ?? new()
+                { Id = Guid.NewGuid().ToString("D"), OwnerId = "owner-a", Type = ProjectType.Book, SourceIdea = "Synthetic idea" };
+            Saves = saves ?? new();
+            Queue = queue ?? new();
             var db = new MaiImageGeneratorDbContext(new DbContextOptionsBuilder<MaiImageGeneratorDbContext>()
                 .UseCosmos("https://localhost:8081", Convert.ToBase64String(new byte[64]), "unused")
                 .AddInterceptors(Saves).Options);
@@ -338,8 +461,9 @@ public sealed class BookKickoffServiceTests
         }
     }
 
-    private sealed class Saves : SaveChangesInterceptor
+    private sealed class Saves : SaveChangesInterceptor, IBookPlanGenerationStore
     {
+        private ProjectDocument? committed;
         public List<ProjectDocument> Writes { get; } = [];
         public bool LoseProcessAfterNextWrite { get; set; }
         public Action? OnSave { get; set; }
@@ -347,8 +471,9 @@ public sealed class BookKickoffServiceTests
             InterceptionResult<int> result, CancellationToken token = default)
         {
             OnSave?.Invoke();
-            Writes.Add(JsonSerializer.Deserialize<ProjectDocument>(
-                JsonSerializer.Serialize(((MaiImageGeneratorDbContext)data.Context!).Projects.Local.Single()))!);
+            var project = ((MaiImageGeneratorDbContext)data.Context!).Projects.Local.Single();
+            if (!Commit(project))
+                throw new DbUpdateConcurrencyException("Synthetic stale project ETag");
             if (LoseProcessAfterNextWrite)
             {
                 LoseProcessAfterNextWrite = false;
@@ -356,17 +481,73 @@ public sealed class BookKickoffServiceTests
             }
             return ValueTask.FromResult(InterceptionResult<int>.SuppressWithResult(1));
         }
+        public ProjectDocument Read() => Clone(committed ?? throw new InvalidOperationException("No committed project"));
+        public Task<ProjectDocument?> FindAsync(string ownerId, string projectId, CancellationToken token) =>
+            Task.FromResult(committed is not null && committed.OwnerId == ownerId && committed.Id == projectId
+                ? Read() : null);
+        public Task<bool> TrySaveAsync(ProjectDocument project, CancellationToken token) => Task.FromResult(Commit(project));
+        private bool Commit(ProjectDocument project)
+        {
+            if (committed is not null && project.ETag != committed.ETag)
+                return false;
+            project.ETag = Guid.NewGuid().ToString("N");
+            committed = Clone(project);
+            Writes.Add(Clone(project));
+            return true;
+        }
+        private static ProjectDocument Clone(ProjectDocument project) =>
+            JsonSerializer.Deserialize<ProjectDocument>(JsonSerializer.Serialize(project))!;
     }
 
     private sealed class Queue : ServiceBusSender
     {
         public List<ServiceBusMessage> Messages { get; } = [];
+        public List<ServiceBusMessage> Available { get; } = [];
+        private readonly HashSet<string> seen = new(StringComparer.Ordinal);
+        public Func<ServiceBusMessage, CancellationToken, Task>? BeforeSend { get; set; }
         public bool Fail { get; set; }
-        public override Task SendMessageAsync(ServiceBusMessage message, CancellationToken token = default)
+        public override async Task SendMessageAsync(ServiceBusMessage message, CancellationToken token = default)
         {
+            if (BeforeSend is not null)
+                await BeforeSend(message, token);
             if (Fail) throw new InvalidOperationException("Synthetic queue failure");
             Messages.Add(message);
-            return Task.CompletedTask;
+            // No test advances beyond the configured ten-minute broker history window.
+            if (seen.Add(message.MessageId))
+                Available.Add(message);
+        }
+        public void DeadLetter(ServiceBusMessage message) => Available.Remove(message);
+    }
+
+    private static BookPlanGenerationService CreateWorker(Saves store, KickoffModel model)
+    {
+        var client = new OpenAIClient(new ApiKeyCredential("unused-test-value"), new OpenAIClientOptions
+        {
+            Endpoint = new Uri("https://example.test/openai/v1/"),
+            Transport = new HttpClientPipelineTransport(new HttpClient(model)), RetryPolicy = new ClientRetryPolicy(0)
+        });
+        var db = new MaiImageGeneratorDbContext(new DbContextOptionsBuilder<MaiImageGeneratorDbContext>()
+            .UseCosmos("https://localhost:8081", Convert.ToBase64String(new byte[64]), "unused").Options);
+        return new(client, Options.Create(new FoundryOptions { PromptModel = "test" }), db,
+            NullLogger<BookPlanGenerationService>.Instance, store, client);
+    }
+
+    private sealed class KickoffModel : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            Calls++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(new
+                {
+                    id = "synthetic", @object = "chat.completion", created = 1, model = "test",
+                    choices = new[] { new { index = 0, message = new { role = "assistant",
+                        content = """{"cast":[],"chapters":[{"title":"Arrival","summary":"A visitor arrives.","characterEvents":"Trust the keeper.","continuity":"Keep the beacon lit.","characters":[]}]}""" },
+                        finish_reason = "stop" } }
+                }), System.Text.Encoding.UTF8, "application/json")
+            });
         }
     }
 

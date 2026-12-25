@@ -89,6 +89,7 @@ public sealed class BookService
         bool returnActiveOnConflict = true)
     {
         var requestId = Guid.NewGuid().ToString("N");
+        var dispatchId = kickoff ? requestId : null;
         using var operationScope = _logger.BeginScope("OperationId:{OperationId} ProjectId:{ProjectId}",
             OperationTelemetry.Id(requestId), OperationTelemetry.Id(project.Id));
         project.BookPlan ??= new BookPlan();
@@ -100,6 +101,7 @@ public sealed class BookService
         project.BookPlan.Kickoff = kickoff;
         project.BookPlan.RequestedChapterCount = kickoff ? chapterCount : null;
         project.BookPlan.KickoffRequestedAt = kickoff ? DateTimeOffset.UtcNow : null;
+        project.BookPlan.KickoffDispatchId = dispatchId;
         try
         {
             await OperationTelemetry.TrackAsync(_logger, "SubmitBookPlan", "PersistPendingPlan", "Database",
@@ -118,7 +120,7 @@ public sealed class BookService
 
         try
         {
-            await EnqueuePlanAsync(project, requestId, chapterCount, kickoff, cancellationToken);
+            await EnqueuePlanAsync(project, requestId, chapterCount, kickoff, cancellationToken, dispatchId);
         }
         catch (Exception)
         {
@@ -126,8 +128,16 @@ public sealed class BookService
             project.BookPlan.Error = "The book plan could not be queued. Retry planning to try again.";
             project.BookPlan.ErrorCode = "queue-failed";
             project.UpdatedAt = DateTimeOffset.UtcNow;
-            await OperationTelemetry.TrackAsync(_logger, "SubmitBookPlan", "PersistFailure", "Database",
-                () => _dbContext.SaveChangesAsync(CancellationToken.None), CancellationToken.None);
+            try
+            {
+                await OperationTelemetry.TrackAsync(_logger, "SubmitBookPlan", "PersistFailure", "Database",
+                    () => _dbContext.SaveChangesAsync(CancellationToken.None), CancellationToken.None);
+            }
+            catch (DbUpdateConcurrencyException) when (kickoff)
+            {
+                _logger.LogWarning("Book kickoff dispatch {DispatchId} failure was not saved because the project changed.",
+                    dispatchId);
+            }
             throw;
         }
 
@@ -139,7 +149,16 @@ public sealed class BookService
         EnsureBook(project);
         if (CanResendKickoff(project) && project.BookPlan is
                 { GenerationRequestId: { } requestId, RequestedChapterCount: { } count })
-            await EnqueuePlanAsync(project, requestId, count, kickoff: true, cancellationToken);
+        {
+            var dispatchId = Guid.NewGuid().ToString("N");
+            project.BookPlan.KickoffDispatchId = dispatchId;
+            project.BookPlan.KickoffRequestedAt = DateTimeOffset.UtcNow;
+            project.UpdatedAt = DateTimeOffset.UtcNow;
+            project.SchemaVersion = 3;
+            await OperationTelemetry.TrackAsync(_logger, "SubmitBookPlan", "PersistDispatch", "Database",
+                () => _dbContext.SaveChangesAsync(cancellationToken), cancellationToken);
+            await EnqueuePlanAsync(project, requestId, count, kickoff: true, cancellationToken, dispatchId);
+        }
         return ToResponse(project);
     }
 
@@ -157,7 +176,8 @@ public sealed class BookService
     }
 
     private Task EnqueuePlanAsync(
-        ProjectDocument project, string requestId, int chapterCount, bool kickoff, CancellationToken cancellationToken)
+        ProjectDocument project, string requestId, int chapterCount, bool kickoff, CancellationToken cancellationToken,
+        string? dispatchId = null)
     {
         var message = new BookPlanGenerationRequestMessage
         {
@@ -169,7 +189,7 @@ public sealed class BookService
             TraceParent = OperationTelemetry.CurrentTraceParent
         };
         return OperationTelemetry.TrackAsync(_logger, "SubmitBookPlan", "Enqueue", "Queue",
-            () => _generationQueue.EnqueueAsync(message, cancellationToken), cancellationToken);
+            () => _generationQueue.EnqueueAsync(message, cancellationToken, dispatchId), cancellationToken);
     }
 
     private static bool CanResendKickoff(ProjectDocument project) =>

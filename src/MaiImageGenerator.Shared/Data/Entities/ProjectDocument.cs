@@ -40,6 +40,7 @@ public sealed class BookPlan
     public bool Kickoff { get; set; }
     public int? RequestedChapterCount { get; set; }
     public DateTimeOffset? KickoffRequestedAt { get; set; }
+    public string? KickoffDispatchId { get; set; }
     public DateTimeOffset? KickoffAppliedAt { get; set; }
     public string? ErrorCode { get; set; }
     public List<AiGenerationTrace> Traces { get; set; } = [];

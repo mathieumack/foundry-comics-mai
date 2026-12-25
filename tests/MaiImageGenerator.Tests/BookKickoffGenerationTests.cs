@@ -209,6 +209,58 @@ public sealed class BookKickoffGenerationTests
     }
 
     [Fact]
+    public async Task NewDispatchFencesStaleReservationWithoutFailingTheLogicalRequest()
+    {
+        var fixture = new Fixture();
+        fixture.Store.Saved!.BookPlan!.KickoffDispatchId = "original-dispatch";
+        fixture.Store.BeforeSave = project =>
+        {
+            if (project.BookPlan!.Status != GenerationStatus.Processing)
+                return;
+            fixture.Store.Saved!.BookPlan!.KickoffDispatchId = "new-dispatch";
+            fixture.Store.Saved.ETag = "new-dispatch-etag";
+            fixture.Store.BeforeSave = null;
+        };
+
+        await fixture.RunAsync();
+
+        Assert.Equal(0, fixture.Model.Calls);
+        Assert.Equal(GenerationStatus.Pending, fixture.Store.Saved.BookPlan!.Status);
+        Assert.Null(fixture.Store.Saved.BookPlan.ErrorCode);
+        Assert.Empty(fixture.Store.Saved.BookPlan.Traces);
+        await fixture.RunAsync();
+        Assert.Equal(1, fixture.Model.Calls);
+        Assert.Equal(GenerationStatus.Completed, fixture.Store.Saved.BookPlan.Status);
+    }
+
+    [Fact]
+    public async Task NewDispatchFencesStaleFailureCheckpointAfterReservationConflict()
+    {
+        var fixture = new Fixture();
+        fixture.Store.Saved!.BookPlan!.KickoffDispatchId = "original-dispatch";
+        fixture.Store.BeforeSave = project =>
+        {
+            if (project.BookPlan!.Status == GenerationStatus.Processing)
+                fixture.Store.Saved!.ETag = "author-edit-etag";
+            else if (project.BookPlan.Status == GenerationStatus.Failed)
+            {
+                fixture.Store.Saved!.BookPlan!.KickoffDispatchId = "new-dispatch";
+                fixture.Store.Saved.ETag = "new-dispatch-etag";
+                fixture.Store.BeforeSave = null;
+            }
+        };
+
+        await fixture.RunAsync();
+
+        Assert.Equal(0, fixture.Model.Calls);
+        Assert.Equal(GenerationStatus.Pending, fixture.Store.Saved.BookPlan!.Status);
+        Assert.Null(fixture.Store.Saved.BookPlan.ErrorCode);
+        await fixture.RunAsync();
+        Assert.Equal(1, fixture.Model.Calls);
+        Assert.Equal(GenerationStatus.Completed, fixture.Store.Saved.BookPlan.Status);
+    }
+
+    [Fact]
     public async Task LargeIdeaIsSentOnceExistingCastIsBoundedAndNoIdeaIsCheckpointed()
     {
         var fixture = new Fixture();

@@ -147,6 +147,7 @@ public sealed class MaiImageGeneratorDbContext(
             plan.Property(item => item.KickoffAppliedAt).ToJsonProperty("kickoffAppliedAt");
             plan.Property(item => item.RequestedChapterCount).ToJsonProperty("requestedChapterCount");
             plan.Property(item => item.KickoffRequestedAt).ToJsonProperty("kickoffRequestedAt");
+            plan.Property(item => item.KickoffDispatchId).ToJsonProperty("kickoffDispatchId");
             plan.Property(item => item.ErrorCode).ToJsonProperty("errorCode");
             plan.Property(item => item.GenerationRequestId).ToJsonProperty("generationRequestId");
             plan.Property(item => item.Status).HasConversion<string>();

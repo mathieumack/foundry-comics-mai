@@ -801,6 +801,14 @@ public sealed class ProjectsController(
             {
                 return InvalidBook(exception);
             }
+            catch (DbUpdateConcurrencyException)
+            {
+                return Conflict(new ProblemDetails
+                {
+                    Title = "Book kickoff conflict",
+                    Detail = "The book changed before the preparation could be resent. Reload before retrying."
+                });
+            }
         }
 
         [HttpPost("{projectId:guid}/book/plan/retry-unconfirmed")]

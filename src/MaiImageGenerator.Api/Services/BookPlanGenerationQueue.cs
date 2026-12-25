@@ -7,11 +7,12 @@ public sealed class BookPlanGenerationQueue(ServiceBusSender sender)
 {
     public Task EnqueueAsync(
         BookPlanGenerationRequestMessage message,
-        CancellationToken cancellationToken) =>
+        CancellationToken cancellationToken,
+        string? dispatchId = null) =>
         sender.SendMessageAsync(
             new ServiceBusMessage(BinaryData.FromObjectAsJson(message))
             {
-                MessageId = message.RequestId,
+                MessageId = dispatchId ?? message.RequestId,
                 ContentType = "application/json"
             },
             cancellationToken);
