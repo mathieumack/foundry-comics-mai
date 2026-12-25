@@ -33,6 +33,8 @@ The [editable Excalidraw source](images/functional-workflow.excalidraw) accompan
 
 When enabled in a supported browser and Azure region, **Dicter** appears beside the shared wizard idea (comic or book); comic script idea, narrative promise, ending, visible action and dialogue; and book chapter summary, character events, continuity, prose (**Votre texte, toujours modifiable**) and illustration prompt. Titles, character names, chapter counts, comic image prompts and lettering are not dictation targets.
 
+Browser support requires a secure origin, AudioWorklet and native undoable text insertion. Otherwise the control is hidden and manual typing remains unchanged.
+
 Place the caret or select text, then activate **Dicter** with the mouse, Enter or Space. It is a toggle: activate **Arrêter la dictée** to finish. Recording shows an elapsed timer and text indicator. A polite announcement warns at 4:30, and capture stops automatically at five minutes. Only one recording/transcription can run at a time. The microphone is stopped before the upload.
 
 MAI-Transcribe inserts readable text at the caret, replacing only the selection, and returns focus to the same field. The normal Blazor/Radzen binding receives the edit. **Ctrl+Z** removes the insertion through the browser's native undo stack; review recognition errors before saving. An existing `maxlength` is respected, with a warning when the transcript is truncated (the wizard idea allows 12,000 characters). Chapter prose has no new artificial text limit. Dictation never saves, prepares, approves or generates anything: use the existing separate actions afterwards.

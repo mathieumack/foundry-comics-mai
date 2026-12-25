@@ -4,7 +4,8 @@
 
     function supported() {
         return !!(window.isSecureContext && navigator.mediaDevices?.getUserMedia &&
-            window.AudioContext && window.AudioWorklet && window.AudioWorkletNode);
+            window.AudioContext && window.AudioWorklet && window.AudioWorkletNode &&
+            document.queryCommandSupported?.('insertText'));
     }
 
     function wav(chunks, samples) {
@@ -131,9 +132,10 @@
             let emitted = false;
             const onInput = () => { emitted = true; };
             field.addEventListener('input', onInput);
-            if (!document.execCommand?.('insertText', false, payload))
-                field.setRangeText(payload, start, end, 'end');
-            field.removeEventListener('input', onInput);
+            let inserted;
+            try { inserted = document.execCommand('insertText', false, payload); }
+            finally { field.removeEventListener('input', onInput); }
+            if (!inserted) return { inserted: 0, truncated: false, words: 0 };
             if (!emitted) field.dispatchEvent(new Event('input', { bubbles: true }));
             field.dispatchEvent(new Event('change', { bubbles: true }));
         }
