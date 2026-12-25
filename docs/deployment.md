@@ -76,7 +76,7 @@ azd up
 
 The command performs these operations:
 
-1. The `preprovision` hook checks for an existing Foundry capability host and sets `DEPLOY_FOUNDRY_CAPABILITY_HOST`.
+1. The `preprovision` hook probes both Foundry capability hosts and sets `DEPLOY_FOUNDRY_CAPABILITY_HOST`, or stops on an indeterminate, failed or partial deployment.
 2. Bicep creates the resources, private networking, identities, and RBAC assignments, including Azure SignalR Service in Default mode. It manages the authentication application and redirects only when no existing client ID is supplied.
 3. `azd` remotely builds and deploys the API, board-generation, book-plan-generation, and comic-preparation containers.
 4. The web `prepackage` hook writes `appsettings.Production.json` from Bicep outputs and publishes the Blazor application.
@@ -146,7 +146,29 @@ For the upgrade to `MAI-Image-2.7`, run `azd provision` before `azd deploy` so F
 
 When upgrading an existing deployment to [visual-bible snapshots](architecture.md#immutable-comic-inputs-and-correlation), deploy the board consumer first with `azd deploy generationjob`, then deploy the new `api` and `web` services. The GitHub deployment workflow uses this ordering. The new job still reads existing snapshots and queue messages. Do not roll back the board worker to a build without v3 support while v3 boards can still be submitted, delivered, or retried.
 
-Foundry project connections become owned by the capability host after the first deployment. The preprovision hook detects an existing host and skips those immutable resources on subsequent provisions. Do not remove the hook without replacing this behavior.
+Foundry project connections become owned by the capability host after the first deployment. The preprovision hook skips those immutable resources only when both hosts are `Succeeded`. Do not remove the hook without replacing this behavior.
+
+### Capability-host detection and overrides
+
+The hook reads the selected azd environment, with process settings taking precedence, and requires a resolved subscription and environment name. It uses `AZURE_RESOURCE_GROUP` or the default `rg-<environment-name>`. Within that group it selects the `AIServices` account tagged `azd-env-name` for this environment and the fixed `foundry-iq-project`. An ambiguous or unmatched existing account stops provisioning rather than guessing a target.
+
+Both `caphostacc` (account) and `caphostproj` (project) are probed by name (GET) and by LIST using stable ARM API `2025-06-01`. Only an explicit unsupported-API error permits the bounded `2026-03-15-preview` fallback. Every probe reports its level, operation, API version, outcome and `provisioningState`; error details are printed with identifiers and URLs redacted. Empty/malformed JSON, incomplete pagination, inconsistent GET/LIST results, authentication errors, throttling and other indeterminate responses stop provisioning. They never become an automatic `true`.
+
+| Observed state | Automatic decision |
+| --- | --- |
+| Resource group or account absent; project absent with no account host; both hosts explicitly absent | `true`: create connections and hosts for a first deployment. |
+| Both hosts exist and are `Succeeded` | `false`: omit the three BYO connections and both hosts. |
+| Only one host exists, including an account host without a project | Stop for owner review; partial deployment. |
+| Either host exists in `Failed`, `Canceled`, a transitional or unknown state | Stop for owner review; no resource repair is attempted. |
+| Probe result is indeterminate or discovery is ambiguous | Stop with an actionable diagnostic. |
+
+`FOUNDRY_CAPABILITY_HOST_MODE` is a separate, logged input: `auto` by default, `deploy` only for proven-absent hosts, or `skip` to omit connections/hosts explicitly. Overrides still require conclusive probes and never bypass failed/partial-state checks. `deploy` refuses existing hosts. Configure it locally with:
+
+```powershell
+azd env set FOUNDRY_CAPABILITY_HOST_MODE auto
+```
+
+For CI, use the optional Actions variable of the same name. `DEPLOY_FOUNDRY_CAPABILITY_HOST` is exclusively a computed output, not an override: old persisted or process values are recomputed on each run. The hook saves the decision with `azd env set`, reads that one value back and prints `azd persisted DEPLOY_FOUNDRY_CAPABILITY_HOST = ...`. Do not dump the complete environment into public logs.
 
 ### Upgrade from Storage Queues
 
@@ -206,6 +228,14 @@ gh variable list
 
 The workflow passes these variables to `azd`, installs .NET 10, and authenticates both `azd` and Azure CLI using OIDC. Azure CLI authentication is required by the preprovision hook; `azd auth login` alone does not authenticate `az`. Deployments to the same environment are serialized to protect capability-host provisioning.
 
+The explicit **Detect Foundry capability hosts** step creates the local CI azd environment and runs the same detector before `azd provision`. Its output is visible even when azd hides successful noninteractive hook output. It exports the computed flag through `GITHUB_ENV` as well as persisting it in azd, so parameter evaluation starts with the decision already available. The retained preprovision hook recomputes it and rejects disagreement with the CI step. This avoids relying on hook/parameter evaluation timing.
+
+If **Provision Infrastructure** fails, **Print failed deployment operations** lists the failed resource-group deployments updated since this run's decision, including nested deployments such as `foundry-capability-host`. It prints each failed operation's resource type/name and error code/message, with identifiers and URLs redacted. It does not print deployment parameters or outputs. A diagnostics query failure is an explicit error, not a successful empty report.
+
+In the next `main` run, look for `Foundry target: account=... project=foundry-iq-project accountHost=caphostacc projectHost=caphostproj`, the GET/LIST outcomes and states, `azd persisted DEPLOY_FOUNDRY_CAPABILITY_HOST = false`, and `DEPLOY_FOUNDRY_CAPABILITY_HOST = false (both hosts Succeeded; skipping immutable connections and hosts)`. Re-provision progress must **not** list the three BYO connections or either capability host (the module and unrelated monitoring connection can still appear). All five deployments (`generationjob`, `bookplanjob`, `comicpreparationjob`, `api`, `web`) must succeed; each prints `Deployment succeeded: <service>` only after its azd command succeeds. A second consecutive green run on the unchanged environment is the release gate; local checks cannot prove it.
+
+The existing **Validate** workflow runs credential-free stubbed CLI checks for first deployment, explicit absence, healthy hosts, failed/partial states, indeterminate errors, overrides, persistence and CI handoff, alongside the active Bicep compilation. Run them locally with `pwsh -File .\scripts\test-caphost-idempotency.ps1`.
+
 The workflow runs on pushes to `main` and manual dispatches, not on pull requests. The configured federated credential is branch-scoped, so dispatch the workflow from `main`. A dispatch from another branch fails Azure login with `AADSTS700213` unless that exact branch also has a federated credential. Commit and push the workflow and infrastructure mapping only when ready: a push to `main` provisions billable resources and deploys the application.
 
 The pipeline identity always needs Azure deployment/RBAC permissions. It only needs Microsoft Graph permissions when `EXISTING_ENTRA_CLIENT_ID` is empty. Azure Contributor/User Access Administrator assignments do not grant Microsoft Graph application permissions. To keep Graph rights out of CD after an initial privileged deployment, copy the authentication client ID into the repository Actions secret and the audience into the optional repository variable:
@@ -251,7 +281,9 @@ Confirm the exact model version in the target region and subscription. Availabil
 
 ### Capability-host connection is immutable
 
-Run `azd provision` from the repository root so the preprovision hook executes. Inspect `DEPLOY_FOUNDRY_CAPABILITY_HOST` only if detection fails.
+Run `azd provision` from the repository root so the preprovision hook executes. For `Succeeded` hosts, automatic detection must select `false`. If it stops, inspect the probe level, API, outcome and state; for access/throttling failures resolve the stated read/authentication problem before retrying, not by forcing `deploy`.
+
+For `Failed`/`Canceled` hosts or a partial deployment, stop and give the repository owner the sanitized probe evidence. If ARM returns `UserError: Update of capability is not currently supported`, inspect **Print failed deployment operations** for the exact resource name; do not assume it is the project host solely from azd progress. There is no automated recovery for immutable configuration. Never delete, recreate or rename the account, project, connections, hosts, Cosmos DB, Storage or AI Search to repair this deployment, and never run teardown as a workaround. Any recovery requiring recreation is a separate owner decision, not routine CI maintenance.
 
 ### Frontend authentication fails
 

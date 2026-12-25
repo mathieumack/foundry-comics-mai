@@ -34,6 +34,7 @@ jobs:
       AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
       EXISTING_ENTRA_CLIENT_ID: ${{ secrets.EXISTING_ENTRA_CLIENT_ID }}
       EXISTING_ENTRA_API_AUDIENCE: ${{ vars.EXISTING_ENTRA_API_AUDIENCE }}
+      FOUNDRY_CAPABILITY_HOST_MODE: ${{ vars.FOUNDRY_CAPABILITY_HOST_MODE }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -57,16 +58,32 @@ jobs:
             --tenant-id "$Env:AZURE_TENANT_ID"
         shell: pwsh
 
+      - name: Detect Foundry capability hosts
+        shell: pwsh
+        run: ./scripts/set-caphost-idempotency-flag.ps1 -InitializeEnvironment
+
       - name: Provision Infrastructure
+        id: provision
         run: azd provision --no-prompt
 
+      - name: Print failed deployment operations
+        if: failure() && steps.provision.outcome == 'failure'
+        shell: pwsh
+        run: ./scripts/set-caphost-idempotency-flag.ps1 -Diagnostics
+
       - name: Deploy board snapshot consumer
-        run: azd deploy generationjob --no-prompt
+        run: |
+          azd deploy generationjob --no-prompt
+          echo "Deployment succeeded: generationjob"
 
       - name: Deploy remaining services
         run: |
           azd deploy bookplanjob --no-prompt
+          echo "Deployment succeeded: bookplanjob"
           azd deploy comicpreparationjob --no-prompt
+          echo "Deployment succeeded: comicpreparationjob"
           azd deploy api --no-prompt
+          echo "Deployment succeeded: api"
           azd deploy web --no-prompt
+          echo "Deployment succeeded: web"
         

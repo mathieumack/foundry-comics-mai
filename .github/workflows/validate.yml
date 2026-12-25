@@ -50,6 +50,9 @@ jobs:
         run: az bicep install
       - name: Compile active graph without Azure login
         run: az bicep build --file infra/main.bicep --stdout > /dev/null
+      - name: Check capability-host decisions without Azure
+        shell: pwsh
+        run: ./scripts/test-caphost-idempotency.ps1
 
   documentation:
     name: Documentation links

@@ -33,6 +33,6 @@ param comicPreparationJobContainerImage = readEnvironmentVariable(
 // (scripts/set-caphost-idempotency-flag.ps1): it is set to 'true' on the first deployment
 // and automatically flipped to 'false' on subsequent re-provisions once the capability host
 // exists (the connections become locked once owned by the capability host). This makes
-// 'azd provision' idempotent. You can still override it manually if needed:
-//   azd env set DEPLOY_FOUNDRY_CAPABILITY_HOST false
+// 'azd provision' idempotent. The distinct FOUNDRY_CAPABILITY_HOST_MODE setting
+// selects auto, deploy (absent hosts only), or skip; this flag is never an override.
 param deployFoundryCapabilityHost = toLower(readEnvironmentVariable('DEPLOY_FOUNDRY_CAPABILITY_HOST', 'true')) == 'true'

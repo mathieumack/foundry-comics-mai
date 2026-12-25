@@ -76,7 +76,7 @@ azd up
 
 La commande effectue les opérations suivantes :
 
-1. Le hook `preprovision` recherche un hôte de capacités Foundry existant et définit `DEPLOY_FOUNDRY_CAPABILITY_HOST`.
+1. Le hook `preprovision` interroge les deux hôtes de capacités Foundry et définit `DEPLOY_FOUNDRY_CAPABILITY_HOST`, ou s’arrête si le déploiement est indéterminé, en échec ou partiel.
 2. Bicep crée les ressources, le réseau privé, les identités et les attributions RBAC, y compris Azure SignalR Service en mode Default. Il gère l’application d’authentification et les redirections uniquement lorsqu’aucun ID client existant n’est fourni.
 3. `azd` construit à distance et déploie les conteneurs de l’API, de la génération de planches, de la génération de plans de livres et de la préparation de BD.
 4. Le hook web `prepackage` écrit `appsettings.Production.json` à partir des sorties Bicep et publie l’application Blazor.
@@ -146,7 +146,29 @@ Pour passer à `MAI-Image-2.7`, exécutez `azd provision` avant `azd deploy` afi
 
 Lors de la mise à niveau d’un déploiement existant vers les [instantanés de bible visuelle](architecture.fr.md#entrées-de-bd-immuables-et-corrélation), déployez d’abord le consommateur de planches avec `azd deploy generationjob`, puis les nouveaux services `api` et `web`. Le workflow GitHub de déploiement respecte cet ordre. Le nouveau job lit toujours les instantanés et les messages existants. Ne rétablissez pas un worker sans prise en charge de la v3 tant que des planches v3 peuvent être soumises, livrées ou relancées.
 
-Les connexions du projet Foundry deviennent la propriété de l’hôte de capacités après le premier déploiement. Le hook preprovision détecte un hôte existant et ignore ces ressources immuables lors des provisionnements suivants. Ne supprimez pas le hook sans remplacer ce comportement.
+Les connexions du projet Foundry deviennent la propriété de l’hôte de capacités après le premier déploiement. Le hook preprovision ignore ces ressources immuables uniquement lorsque les deux hôtes sont `Succeeded`. Ne supprimez pas le hook sans remplacer ce comportement.
+
+### Détection des hôtes de capacités et substitutions
+
+Le hook lit l’environnement azd sélectionné, avec priorité aux paramètres du processus, et exige un abonnement et un nom d’environnement résolus. Il utilise `AZURE_RESOURCE_GROUP` ou la valeur par défaut `rg-<environment-name>`. Dans ce groupe, il sélectionne le compte `AIServices` portant le tag `azd-env-name` de cet environnement et le projet fixe `foundry-iq-project`. Un compte existant ambigu ou sans correspondance arrête le provisionnement plutôt que de deviner la cible.
+
+`caphostacc` (compte) et `caphostproj` (projet) sont interrogés par nom (GET) et par LIST avec l’API ARM stable `2025-06-01`. Seule une erreur explicite d’API non prise en charge autorise le repli borné vers `2026-03-15-preview`. Chaque sonde affiche son niveau, son opération, sa version d’API, son résultat et son `provisioningState` ; les détails d’erreur sont affichés avec identifiants et URL expurgés. JSON vide/invalide, pagination incomplète, résultats GET/LIST incohérents, erreurs d’authentification, limitation de débit et autres réponses indéterminées arrêtent le provisionnement. Ils ne deviennent jamais un `true` automatique.
+
+| État observé | Décision automatique |
+| --- | --- |
+| Groupe ou compte absent ; projet absent sans hôte de compte ; deux hôtes explicitement absents | `true` : créer les connexions et hôtes pour un premier déploiement. |
+| Deux hôtes existants et `Succeeded` | `false` : omettre les trois connexions BYO et les deux hôtes. |
+| Un seul hôte existe, y compris un hôte de compte sans projet | Arrêt pour examen par le propriétaire ; déploiement partiel. |
+| Un hôte existe dans l’état `Failed`, `Canceled`, transitoire ou inconnu | Arrêt pour examen par le propriétaire ; aucune réparation de ressource n’est tentée. |
+| Résultat indéterminé ou découverte ambiguë | Arrêt avec diagnostic exploitable. |
+
+`FOUNDRY_CAPABILITY_HOST_MODE` est une entrée distincte et journalisée : `auto` par défaut, `deploy` uniquement pour des hôtes dont l’absence est prouvée, ou `skip` pour omettre explicitement connexions/hôtes. Les substitutions exigent toujours des sondes concluantes et ne contournent jamais les contrôles d’état en échec/partiel. `deploy` refuse les hôtes existants. Configurez-la localement avec :
+
+```powershell
+azd env set FOUNDRY_CAPABILITY_HOST_MODE auto
+```
+
+En CI, utilisez la variable Actions facultative du même nom. `DEPLOY_FOUNDRY_CAPABILITY_HOST` est exclusivement une sortie calculée, pas une substitution : les anciennes valeurs persistées ou du processus sont recalculées à chaque exécution. Le hook enregistre la décision avec `azd env set`, relit cette seule valeur et affiche `azd persisted DEPLOY_FOUNDRY_CAPABILITY_HOST = ...`. N’affichez pas l’environnement complet dans des journaux publics.
 
 ### Migrer depuis Storage Queues
 
@@ -206,6 +228,14 @@ gh variable list
 
 Le workflow transmet ces variables à `azd`, installe .NET 10 et authentifie à la fois `azd` et Azure CLI avec OIDC. L’authentification Azure CLI est requise par le hook preprovision ; `azd auth login` seul n’authentifie pas `az`. Les déploiements vers le même environnement sont sérialisés pour protéger le provisionnement de l’hôte de capacités.
 
+L’étape explicite **Detect Foundry capability hosts** crée l’environnement azd local de CI et exécute le même détecteur avant `azd provision`. Sa sortie est visible même lorsque azd masque celle d’un hook non interactif réussi. Elle exporte l’indicateur calculé via `GITHUB_ENV` et le persiste dans azd, afin que la décision soit disponible dès le début de l’évaluation des paramètres. Le hook preprovision conservé la recalcule et refuse tout désaccord avec l’étape CI. Cela évite de dépendre de l’ordre d’évaluation hook/paramètres.
+
+Si **Provision Infrastructure** échoue, **Print failed deployment operations** liste les déploiements de groupe de ressources en échec mis à jour depuis la décision de cette exécution, y compris les déploiements imbriqués tels que `foundry-capability-host`. Elle affiche le type/nom de ressource et le code/message d’erreur de chaque opération en échec, avec identifiants et URL expurgés. Elle n’affiche ni paramètres ni sorties de déploiement. Un échec de requête de diagnostic est une erreur explicite, pas un rapport vide réussi.
+
+Dans la prochaine exécution sur `main`, recherchez `Foundry target: account=... project=foundry-iq-project accountHost=caphostacc projectHost=caphostproj`, les résultats et états GET/LIST, `azd persisted DEPLOY_FOUNDRY_CAPABILITY_HOST = false` et `DEPLOY_FOUNDRY_CAPABILITY_HOST = false (both hosts Succeeded; skipping immutable connections and hosts)`. La progression du reprovisionnement ne doit **pas** afficher les trois connexions BYO ni les deux hôtes (le module et la connexion de supervision indépendante peuvent apparaître). Les cinq déploiements (`generationjob`, `bookplanjob`, `comicpreparationjob`, `api`, `web`) doivent réussir ; chacun affiche `Deployment succeeded: <service>` uniquement après la réussite de sa commande azd. Une seconde exécution verte consécutive sur l’environnement inchangé constitue le jalon de livraison ; les contrôles locaux ne le prouvent pas.
+
+Le workflow **Validate** existant exécute des contrôles sans identifiants Azure avec CLI simulées : premier déploiement, absence explicite, hôtes sains, états en échec/partiels, erreurs indéterminées, substitutions, persistance et transmission CI, en plus de la compilation Bicep active. Exécutez-les localement avec `pwsh -File .\scripts\test-caphost-idempotency.ps1`.
+
 Le workflow s’exécute sur les push vers `main` et les déclenchements manuels, pas sur les pull requests. L’information d’identification fédérée configurée est limitée à une branche : déclenchez donc le workflow depuis `main`. Un déclenchement depuis une autre branche fait échouer la connexion Azure avec `AADSTS700213`, sauf si cette branche exacte dispose également d’une information d’identification fédérée. Ne faites de commit et de push du workflow et des correspondances d’infrastructure que lorsque vous êtes prêt : un push vers `main` provisionne des ressources facturables et déploie l’application.
 
 L’identité du pipeline a toujours besoin d’autorisations de déploiement Azure/RBAC. Elle n’a besoin d’autorisations Microsoft Graph que lorsque `EXISTING_ENTRA_CLIENT_ID` est vide. Les attributions Azure Contributor/User Access Administrator n’accordent pas d’autorisations d’application Microsoft Graph. Pour retirer les droits Graph du CD après un premier déploiement privilégié, copiez l’ID client d’authentification dans le secret Actions du dépôt et l’audience dans la variable de dépôt facultative :
@@ -251,7 +281,9 @@ Confirmez la version exacte du modèle dans la région et l’abonnement cibles.
 
 ### Une connexion de l’hôte de capacités est immuable
 
-Exécutez `azd provision` depuis la racine du dépôt afin que le hook preprovision s’exécute. Examinez `DEPLOY_FOUNDRY_CAPABILITY_HOST` uniquement si la détection échoue.
+Exécutez `azd provision` depuis la racine du dépôt afin que le hook preprovision s’exécute. Pour des hôtes `Succeeded`, la détection automatique doit choisir `false`. Si elle s’arrête, examinez le niveau, l’API, le résultat et l’état de la sonde ; pour un échec d’accès/limitation de débit, corrigez le problème de lecture/authentification indiqué avant de réessayer, sans forcer `deploy`.
+
+Pour des hôtes `Failed`/`Canceled` ou un déploiement partiel, arrêtez-vous et transmettez les preuves de sondes expurgées au propriétaire du dépôt. Si ARM renvoie `UserError: Update of capability is not currently supported`, consultez **Print failed deployment operations** pour le nom exact de ressource ; ne supposez pas qu’il s’agit de l’hôte de projet à partir de la seule progression azd. Aucune récupération automatique n’existe pour une configuration immuable. Ne supprimez, recréez ou renommez jamais le compte, projet, connexions, hôtes, Cosmos DB, Storage ou AI Search pour réparer ce déploiement, et n’utilisez jamais le démontage comme contournement. Toute récupération nécessitant une recréation est une décision séparée du propriétaire, pas une maintenance CI courante.
 
 ### L’authentification du frontend échoue
 
