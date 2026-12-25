@@ -104,8 +104,8 @@ public sealed partial class ComicPreparationWorkshopTests
 
     [Theory]
     [InlineData(true, "The project could not be created.")]
-    [InlineData(false, "The preparation brief and project context are too long.")]
-    public async Task DefinitiveWizardErrorsShowTheApiMessage(bool creatingProject, string message)
+    [InlineData(false, "L’idée ou le contexte est trop long pour la préparation. Raccourcissez l’idée ou les notes visuelles avant de réessayer.")]
+    public async Task DefinitiveWizardErrorsShowTheCorrectMessage(bool creatingProject, string message)
     {
         using var api = new WorkshopApi
         {
@@ -124,6 +124,62 @@ public sealed partial class ComicPreparationWorkshopTests
         Assert.DoesNotContain("La préparation n’a pas été confirmée.", text);
         Assert.Equal(!creatingProject, text.Contains("ouvrez votre scénario"));
         Assert.Equal(creatingProject ? [] : new[] { "POST /comic-preparation/kickoff" }, api.Commands);
+    }
+
+    [Fact]
+    public async Task WizardAcceptsTenThousandCharacterFrenchIdeaWithinTheBudget()
+    {
+        const string sample = "Dans la ville, une aventurière et son ami suivent l’étoile. ";
+        var idea = string.Concat(Enumerable.Repeat(sample, 200))[..10_000];
+        using var api = new WorkshopApi { HasBoards = false, ExpectedKickoffIdea = idea };
+        await using var wizard = await WorkshopRenderer.OpenAsync(api, wizard: true);
+        await wizard.EditAsync("", idea);
+        var input = Shared.Comics.ComicKickoffInput.Create(
+            new(1, idea, Shared.Data.Entities.BoardTemplate.Standard), "Ligne claire.", []);
+        Assert.Contains(input.SerializedByteCount().ToString(), await wizard.TextAsync());
+        await wizard.ClickAsync("Choisir mon univers", startsWith: true);
+        await wizard.EditAsync("", "Lantern", "input");
+        await wizard.ClickAsync("Voir mon récapitulatif", startsWith: true);
+        await wizard.ClickAsync("Tout préparer avec MAI");
+        Assert.Equal(1, api.ProjectCreates);
+        Assert.Equal(["POST /comic-preparation/kickoff"], api.Commands);
+    }
+
+    [Fact]
+    public async Task WizardShowsEncodedBudgetAndBlocksOversizedNonLatinIdeaBeforeProjectCreation()
+    {
+        using var api = new WorkshopApi { HasBoards = false };
+        await using var wizard = await WorkshopRenderer.OpenAsync(api, wizard: true);
+        var idea = new string('星', 3000);
+        await wizard.EditAsync("", idea);
+        var input = Shared.Comics.ComicKickoffInput.Create(
+            new(1, idea, Shared.Data.Entities.BoardTemplate.Standard), "Ligne claire.", []);
+        Assert.Contains(input.SerializedByteCount().ToString(), await wizard.TextAsync());
+        Assert.Contains("32 768 octets maximum", await wizard.TextAsync());
+        await wizard.ClickAsync("Choisir mon univers", startsWith: true);
+        await wizard.EditAsync("", "Lantern", "input");
+        await wizard.ClickAsync("Voir mon récapitulatif", startsWith: true);
+        Assert.Contains("octets sur 32 768", await wizard.TextAsync());
+        await wizard.ClickAsync("Tout préparer avec MAI");
+        Assert.Contains("Raccourcissez l’idée ou les notes visuelles", await wizard.TextAsync());
+        Assert.Equal(0, api.ProjectCreates);
+        Assert.Empty(api.Commands);
+    }
+
+    [Fact]
+    public async Task WizardExplainsUnconfirmedProjectCreationTimeoutInFrench()
+    {
+        using var api = new WorkshopApi { CreateProjectException = new TaskCanceledException("Raw timeout") };
+        await using var wizard = await WorkshopRenderer.OpenAsync(api, wizard: true);
+        await wizard.EditAsync("", "A lantern guide.");
+        await wizard.ClickAsync("Choisir mon univers", startsWith: true);
+        await wizard.EditAsync("", "Lantern", "input");
+        await wizard.ClickAsync("Voir mon récapitulatif", startsWith: true);
+        await wizard.ClickAsync("Tout préparer avec MAI");
+        var text = await wizard.TextAsync();
+        Assert.Contains("Vérifiez votre liste de projets et raccourcissez votre idée avant de réessayer.", text);
+        Assert.DoesNotContain("Raw timeout", text);
+        Assert.DoesNotContain("La préparation n’a pas été confirmée.", text);
     }
 
     [Theory]

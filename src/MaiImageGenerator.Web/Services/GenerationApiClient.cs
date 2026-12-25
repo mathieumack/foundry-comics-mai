@@ -259,6 +259,24 @@ public sealed class GenerationApiClient(HttpClient httpClient)
         Guid projectId, ComicKickoffRequest request, CancellationToken token)
     {
         using var response = await httpClient.PostAsJsonAsync($"{ComicPreparationPath(projectId)}/kickoff", request, token);
+        if (response.StatusCode == HttpStatusCode.BadRequest &&
+            response.Content.Headers.ContentType?.MediaType == "application/problem+json")
+        {
+            try
+            {
+                var problem = await response.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>(token);
+                if (problem.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                    problem.TryGetProperty("detail", out var detail) &&
+                    detail.ValueKind == System.Text.Json.JsonValueKind.String &&
+                    detail.GetString() == Shared.Comics.ComicKickoffBudget.SizeError)
+                    throw new GenerationApiException(ComicKickoffBudgetPreview.SizeMessage, response.StatusCode);
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                await EnsureSuccessAsync(response, token);
+                throw;
+            }
+        }
         return await ReadPreparationCommandAsync(response, token);
     }
 

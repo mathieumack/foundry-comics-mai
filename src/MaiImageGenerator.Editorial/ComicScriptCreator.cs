@@ -57,18 +57,14 @@ public sealed class ComicScriptCreator(ChatClient client, string model)
     public static ComicKickoffInput ValidateKickoffRequest(ProjectDocument project, ComicKickoffRequest request)
     {
         if (request.SchemaVersion != ComicPreparationCheckpoint.CurrentSchemaVersion || !Enum.IsDefined(request.Template) ||
-            !HasText(request.Idea, 10_000) || request.Audience?.Length > 200 || request.GenreTone?.Length > 200 ||
+            !HasText(request.Idea, ComicKickoffBudget.MaxIdeaLength) || request.Audience?.Length > 200 || request.GenreTone?.Length > 200 ||
             request.Audience is not null && string.IsNullOrWhiteSpace(request.Audience) ||
             request.GenreTone is not null && string.IsNullOrWhiteSpace(request.GenreTone) || project.Characters.Count > 32)
             throw new ArgumentException("Provide schema 1, a supported template, an idea up to 10,000 characters, up to 200 characters of audience and tone, and at most 32 existing characters.");
-        var brief = ComicScriptBrief.FromTemplate(request.Idea, request.Template);
-        brief.Audience = request.Audience?.Trim() ?? brief.Audience;
-        brief.GenreTone = request.GenreTone?.Trim() ?? brief.GenreTone;
-        var normalized = request with { Idea = brief.Idea!, Audience = request.Audience?.Trim(), GenreTone = request.GenreTone?.Trim() };
-        var input = new ComicKickoffInput(normalized, brief, project.Context,
+        var input = ComicKickoffInput.Create(request, project.Context,
             ComicPreparationCheckpoint.SnapshotCharacters(project.Characters));
-        if (Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(input, JsonSerializerOptions.Web)) > 32 * 1024)
-            throw new ArgumentException("The preparation brief and project context are too long.");
+        if (input.SerializedByteCount() > ComicKickoffBudget.MaxSerializedBytes)
+            throw new ArgumentException(ComicKickoffBudget.SizeError);
         return input;
     }
 

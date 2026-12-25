@@ -16,6 +16,42 @@ public sealed partial class ComicPreparationTests
     private static readonly ComicKickoffRequest KickoffRequest = new(1, "Léa repairs a beacon.", BoardTemplate.Storyline);
 
     [Fact]
+    public async Task TenThousandCharacterFrenchIdeaWithContextAndCastCompletesPreparation()
+    {
+        const string sample = "Dans la ville, une aventurière et son ami suivent l’étoile. ";
+        var idea = string.Concat(Enumerable.Repeat(sample, 200))[..10_000];
+        var fixture = new Fixture(pristine: true);
+        fixture.Store.Project.Context = "Ligne claire. Une ville au bord de la mer.";
+        fixture.Store.Project.Characters.Add(new() { Id = "keeper", Name = "Gardien" });
+        var stage = (await fixture.Api.StartKickoffAsync(Owner, fixture.Id, KickoffRequest with { Idea = idea }, default))!;
+        var input = ComicPreparationCheckpoint.Read(fixture.Store.Project).Kickoff!.KickoffInput!;
+        Assert.Equal(10_000, input.Request.Idea.Length);
+        Assert.True(input.SerializedByteCount() <= 32 * 1024);
+        using var model = new Model((_, _) => Task.FromResult(Reply(ValidKickoff)));
+        await fixture.Worker(model).ProcessAsync(fixture.Message, default);
+        Assert.Equal(ComicPreparationState.Completed, (await fixture.ReadAsync()).Kickoff!.State);
+        Assert.NotNull(await fixture.Api.ApplyKickoffAsync(Owner, fixture.Id, stage.Id, default));
+    }
+
+    [Fact]
+    public async Task LegacyKickoffInputLoadsAndReplaysWithoutDuplicateWork()
+    {
+        var fixture = new Fixture(pristine: true);
+        var stage = (await fixture.Api.StartKickoffAsync(Owner, fixture.Id, KickoffRequest, default))!;
+        using var legacy = JsonDocument.Parse(fixture.Store.Project.ComicPreparationJson!);
+        var input = legacy.RootElement.GetProperty("kickoff").GetProperty("kickoffInput");
+        Assert.Equal(KickoffRequest.Idea, input.GetProperty("request").GetProperty("idea").GetString());
+        Assert.Equal(KickoffRequest.Idea, input.GetProperty("brief").GetProperty("idea").GetString());
+        Assert.Equal(KickoffRequest.Idea, ComicPreparationCheckpoint.Read(fixture.Store.Project).Kickoff!.KickoffInput!.Request.Idea);
+        using var model = new Model((_, _) => Task.FromResult(Reply(ValidKickoff)));
+        await fixture.Worker(model).ProcessAsync(fixture.Message, default);
+        await fixture.Worker(model).ProcessAsync(fixture.Message, default);
+        var applied = await fixture.Api.ApplyKickoffAsync(Owner, fixture.Id, stage.Id, default);
+        Assert.Equal(JsonSerializer.Serialize(applied), JsonSerializer.Serialize(await fixture.Api.ApplyKickoffAsync(Owner, fixture.Id, stage.Id, default)));
+        Assert.Equal(1, model.Calls);
+    }
+
+    [Fact]
     public async Task KickoffHttpBoundaryAuthenticatesValidatesAndReturnsAccepted()
     {
         var fixture = new Fixture(pristine: true);

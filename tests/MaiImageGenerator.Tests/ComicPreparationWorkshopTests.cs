@@ -662,9 +662,10 @@ public sealed partial class ComicPreparationWorkshopTests
         public ComicScriptDraft? Script;
         public string? KickoffState;
         public string? KickoffReason;
+        public string ExpectedKickoffIdea = "A lantern guide.";
         public bool KickoffApplied, HasBoards = true, FailGuidedSubmission;
         public HttpStatusCode? CreateProjectError, KickoffStartError;
-        public Exception? KickoffStartException;
+        public Exception? CreateProjectException, KickoffStartException;
         public int ProjectCreates;
         public bool ConflictOnApply;
         public List<ProjectCharacterResponse> ProjectCharacters = [];
@@ -718,6 +719,7 @@ public sealed partial class ComicPreparationWorkshopTests
             if (request.Method == HttpMethod.Post && path == "/api/projects")
             {
                 ProjectCreates++;
+                if (CreateProjectException is not null) throw CreateProjectException;
                 if (CreateProjectError is { } createError)
                     return new(createError) { Content = new StringContent("The project could not be created.") };
                 return Json(new ProjectResponse(ProjectId, "Lantern", "Ligne claire.", ProjectType.Comic, "A lantern guide.",
@@ -781,10 +783,12 @@ public sealed partial class ComicPreparationWorkshopTests
                 case ("POST", "/comic-preparation/kickoff"):
                     var kickoff = await request.Content!.ReadFromJsonAsync<JsonElement>(token);
                     Assert.Equal(1, kickoff.GetProperty("schemaVersion").GetInt32());
-                    Assert.Equal("A lantern guide.", kickoff.GetProperty("idea").GetString());
+                    Assert.Equal(ExpectedKickoffIdea, kickoff.GetProperty("idea").GetString());
                     if (KickoffStartException is not null) throw KickoffStartException;
                     if (KickoffStartError is { } kickoffError)
-                        return new(kickoffError) { Content = new StringContent("The preparation brief and project context are too long.") };
+                        return new(kickoffError) { Content = JsonContent.Create(
+                            new { detail = "The preparation brief and project context are too long." },
+                            mediaType: new System.Net.Http.Headers.MediaTypeHeaderValue("application/problem+json")) };
                     KickoffState = "Queued";
                     if (KickoffSubmissionGate is not null) await KickoffSubmissionGate.Task.WaitAsync(token);
                     return Json(KickoffStage(), HttpStatusCode.Accepted);

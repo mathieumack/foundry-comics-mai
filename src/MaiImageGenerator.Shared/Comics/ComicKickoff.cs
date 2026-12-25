@@ -12,7 +12,20 @@ public sealed record ComicKickoffRequest(
 
 public sealed record ComicKickoffInput(
     ComicKickoffRequest Request, ComicScriptBrief Brief, string? Context,
-    ComicPreparationCharacter[] ExistingCharacters);
+    ComicPreparationCharacter[] ExistingCharacters)
+{
+    public static ComicKickoffInput Create(
+        ComicKickoffRequest request, string? context, ComicPreparationCharacter[] existingCharacters)
+    {
+        var brief = ComicScriptBrief.FromTemplate(request.Idea, request.Template);
+        brief.Audience = request.Audience?.Trim() ?? brief.Audience;
+        brief.GenreTone = request.GenreTone?.Trim() ?? brief.GenreTone;
+        var normalized = request with { Idea = brief.Idea!, Audience = request.Audience?.Trim(), GenreTone = request.GenreTone?.Trim() };
+        return new(normalized, brief, context, existingCharacters);
+    }
+
+    public int SerializedByteCount() => ComicKickoffBudget.Measure(this);
+}
 
 public sealed record ComicKickoffCastMember(string Id, string Name, bool IsNew);
 
