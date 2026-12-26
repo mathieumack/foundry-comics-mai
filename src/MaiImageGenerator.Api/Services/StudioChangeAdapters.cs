@@ -1,0 +1,411 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using MaiImageGenerator.Api.Contracts;
+using MaiImageGenerator.Shared.Comics;
+using MaiImageGenerator.Shared.Data.Entities;
+using MaiImageGenerator.Shared.Services;
+using Microsoft.EntityFrameworkCore;
+
+namespace MaiImageGenerator.Api.Services;
+
+public sealed record ChangeKindDefinition(string Kind, ChangeRisk Risk, Type RequestType, string RiskReason);
+
+public static class ChangeKindRegistry
+{
+    public static IReadOnlyList<ChangeKindDefinition> All { get; } =
+    [
+        new("script.panel.update", ChangeRisk.Light, typeof(ScriptPanelUpdate), "One reversible panel text field; never generates."),
+        new("script.dialogue.update", ChangeRisk.Light, typeof(ScriptDialogueUpdate), "One reversible existing dialogue line; never generates."),
+        new("visual-guidance.update", ChangeRisk.Light, typeof(VisualGuidanceUpdate), "One reversible guidance field; unknown artwork impact elevates risk to Large."),
+        new("character.update", ChangeRisk.Light, typeof(CharacterUpdate), "One reversible name and optional existing-panel cast link; never generates.")
+    ];
+}
+
+public interface IChangeAdapter
+{
+    string Kind { get; }
+    Task<ChangeRecord> BuildAsync(ProjectDocument project, ChangeRequest request, CancellationToken token);
+    string Inverse(ChangeRecord record);
+    string Version(ProjectDocument project, ChangeRecord record);
+    string[] Dependencies(ProjectDocument project, ChangeRecord record);
+    Task ApplyAsync(ProjectDocument project, ChangeRecord record, CancellationToken token);
+    Task UndoAsync(ProjectDocument project, ChangeRecord record, CancellationToken token);
+}
+
+internal sealed record ChangeInverse(string? Text, string? Name = null, bool? Linked = null, string? Position = null, int? CharacterIndex = null);
+
+internal static class StudioChangeData
+{
+    public const int MaxText = 600;
+    public const int MaxName = 200;
+
+    public static string Clean(string? value, int maximum)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length > maximum)
+            throw new ArgumentException($"A nonblank value of at most {maximum} characters is required.");
+        return value.Trim();
+    }
+
+    public static ComicScriptDraft Script(ProjectDocument project) =>
+        ComicScriptStorage.Read(project) is { SchemaVersion: ComicScriptDraft.CurrentSchemaVersion } script
+            ? script : throw new StudioChangeConflictException("A supported saved comic script is required.");
+
+    public static ComicScriptPanel Panel(ComicScriptDraft script, Guid id) =>
+        script.Scenes.SelectMany(scene => scene.Panels).SingleOrDefault(panel => panel.Id == id)
+            ?? throw new ArgumentException("Select a panel from the saved script.");
+
+    public static void ValidateScript(ProjectDocument project, ComicScriptDraft script)
+    {
+        if (ComicScriptValidator.FindError(script, project.Characters.Select(character => character.Id)) is { } error)
+            throw new ArgumentException(error);
+        _ = ComicScriptStorage.Serialize(script);
+    }
+
+    public static string Hash(object? value) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value, JsonSerializerOptions.Web)));
+
+    public static ChangeRecord Record(ProjectDocument project, string kind, ChangeRequest request,
+        ChangeTarget target, IReadOnlyList<ChangeDiff> diff, ChangeImpact? impact = null, ChangeRisk risk = ChangeRisk.Light)
+    {
+        if (target.Id.Length > 80 || target.Label.Length > 200 ||
+            diff.Count is < 1 or > 2 || diff.Any(item => item.Field.Length > 80 ||
+                item.Before?.Length > MaxText || item.After.Length > MaxText))
+            throw new ArgumentException("The target or existing value exceeds the supported change-field limits.");
+        if (diff.All(item => item.Before == item.After))
+            throw new ArgumentException("The change must modify a saved value.");
+        return new(Guid.NewGuid(), Guid.Parse(project.Id), kind, risk, target, request.Expected, diff,
+            impact, ChangeState.Proposed, DateTimeOffset.UtcNow, null);
+    }
+
+    public static ChangeInverse ReadInverse(ChangeRecord record) =>
+        record.InversePayload is { Length: <= 4096 } json
+            ? JsonSerializer.Deserialize<ChangeInverse>(json, JsonSerializerOptions.Web)
+                ?? throw new InvalidDataException("The change inverse is invalid.")
+            : throw new InvalidDataException("The change inverse is missing or too large.");
+
+    public static string SerializeInverse(ChangeInverse inverse) =>
+        JsonSerializer.Serialize(inverse, JsonSerializerOptions.Web);
+
+    public static string[] PanelDependencies(ProjectDocument project, ComicScriptPanel panel) =>
+        new[] { $"panel:{panel.Id:D}" }
+            .Concat(panel.Characters.Select(character => $"character:{character.CharacterId}"))
+            .Concat(panel.Dialogue?.Select(line => $"character:{line.SpeakerId}") ?? [])
+            .Concat(VisualBibleStorage.Read(project).Entries
+                .Where(entry => entry.CharacterId is null ||
+                    panel.Characters.Any(character => character.CharacterId == entry.CharacterId))
+                .Select(entry => $"visual:{entry.Id:D}"))
+            .Distinct().Order(StringComparer.Ordinal).ToArray();
+
+    public static object PanelVersion(ProjectDocument project, ComicScriptPanel panel) => new
+    {
+        Panel = panel,
+        Characters = project.Characters.Where(character =>
+            panel.Characters.Any(link => link.CharacterId == character.Id) ||
+            panel.Dialogue?.Any(line => line.SpeakerId == character.Id) == true).ToArray(),
+        Visual = VisualBibleStorage.Read(project).Entries.Where(entry => entry.CharacterId is null ||
+            panel.Characters.Any(character => character.CharacterId == entry.CharacterId)).ToArray(),
+        project.ComicStoryboardJson
+    };
+
+    public static string? Text(ComicScriptPanel panel, PanelTextField field) => field switch
+    {
+        PanelTextField.DepictedInstant => panel.DepictedInstant,
+        PanelTextField.VisibleAction => panel.VisibleAction,
+        PanelTextField.Framing => panel.Framing,
+        PanelTextField.ReaderTakeaway => panel.ReaderTakeaway,
+        _ => throw new ArgumentException("Choose a supported panel text field.")
+    };
+
+    public static void SetText(ComicScriptPanel panel, PanelTextField field, string? text)
+    {
+        switch (field)
+        {
+            case PanelTextField.DepictedInstant: panel.DepictedInstant = text; break;
+            case PanelTextField.VisibleAction: panel.VisibleAction = text; break;
+            case PanelTextField.Framing: panel.Framing = text; break;
+            case PanelTextField.ReaderTakeaway: panel.ReaderTakeaway = text; break;
+            default: throw new ArgumentException("Choose a supported panel text field.");
+        }
+    }
+}
+
+public sealed class ScriptPanelChangeAdapter(ProjectService projects) : IChangeAdapter
+{
+    public string Kind => "script.panel.update";
+
+    public Task<ChangeRecord> BuildAsync(ProjectDocument project, ChangeRequest request, CancellationToken token)
+    {
+        var edit = (ScriptPanelUpdate)request;
+        var script = StudioChangeData.Script(project);
+        var panel = StudioChangeData.Panel(script, edit.PanelId);
+        var before = StudioChangeData.Text(panel, edit.Field);
+        var after = StudioChangeData.Clean(edit.Text, StudioChangeData.MaxText);
+        StudioChangeData.SetText(panel, edit.Field, after);
+        StudioChangeData.ValidateScript(project, script);
+        return Task.FromResult(StudioChangeData.Record(project, Kind, request,
+            new("panel", panel.Id.ToString("D"), $"Panel {panel.Order}"),
+            [new(edit.Field.ToString(), before, after)]));
+    }
+
+    public string Inverse(ChangeRecord record) => StudioChangeData.SerializeInverse(new(record.Diff[0].Before));
+    public string Version(ProjectDocument project, ChangeRecord record) =>
+        StudioChangeData.Hash(StudioChangeData.PanelVersion(project, StudioChangeData.Panel(StudioChangeData.Script(project), Guid.Parse(record.Target.Id))));
+    public string[] Dependencies(ProjectDocument project, ChangeRecord record) =>
+        StudioChangeData.PanelDependencies(project, StudioChangeData.Panel(StudioChangeData.Script(project), Guid.Parse(record.Target.Id)));
+    public Task ApplyAsync(ProjectDocument project, ChangeRecord record, CancellationToken token) =>
+        SaveAsync(project, record, record.Diff[0].After, token);
+    public Task UndoAsync(ProjectDocument project, ChangeRecord record, CancellationToken token) =>
+        SaveAsync(project, record, StudioChangeData.ReadInverse(record).Text, token);
+
+    private Task SaveAsync(ProjectDocument project, ChangeRecord record, string? text, CancellationToken token)
+    {
+        var script = StudioChangeData.Script(project);
+        StudioChangeData.SetText(StudioChangeData.Panel(script, Guid.Parse(record.Target.Id)),
+            Enum.Parse<PanelTextField>(record.Diff[0].Field), text);
+        return projects.SaveComicScriptAsync(project, script, token);
+    }
+}
+
+public sealed class ScriptDialogueChangeAdapter(ProjectService projects) : IChangeAdapter
+{
+    public string Kind => "script.dialogue.update";
+
+    public Task<ChangeRecord> BuildAsync(ProjectDocument project, ChangeRequest request, CancellationToken token)
+    {
+        var edit = (ScriptDialogueUpdate)request;
+        var script = StudioChangeData.Script(project);
+        var panel = StudioChangeData.Panel(script, edit.PanelId);
+        if (edit.LineIndex is < 0 or > 9 || panel.Dialogue is null || edit.LineIndex >= panel.Dialogue.Count)
+            throw new ArgumentException("Select an existing dialogue line (index 0 to 9).");
+        var line = panel.Dialogue[edit.LineIndex];
+        var before = line.Text;
+        line.Text = StudioChangeData.Clean(edit.Text, StudioChangeData.MaxText);
+        StudioChangeData.ValidateScript(project, script);
+        return Task.FromResult(StudioChangeData.Record(project, Kind, request,
+            new("panel", panel.Id.ToString("D"), $"Panel {panel.Order}"),
+            [new($"Dialogue.{edit.LineIndex}", before, line.Text)]));
+    }
+
+    public string Inverse(ChangeRecord record) => StudioChangeData.SerializeInverse(new(record.Diff[0].Before));
+    public string Version(ProjectDocument project, ChangeRecord record) =>
+        StudioChangeData.Hash(StudioChangeData.PanelVersion(project, StudioChangeData.Panel(StudioChangeData.Script(project), Guid.Parse(record.Target.Id))));
+    public string[] Dependencies(ProjectDocument project, ChangeRecord record) =>
+        StudioChangeData.PanelDependencies(project, StudioChangeData.Panel(StudioChangeData.Script(project), Guid.Parse(record.Target.Id)));
+    public Task ApplyAsync(ProjectDocument project, ChangeRecord record, CancellationToken token) =>
+        SaveAsync(project, record, record.Diff[0].After, token);
+    public Task UndoAsync(ProjectDocument project, ChangeRecord record, CancellationToken token) =>
+        SaveAsync(project, record, StudioChangeData.ReadInverse(record).Text
+            ?? throw new InvalidDataException("A dialogue inverse requires text."), token);
+
+    private Task SaveAsync(ProjectDocument project, ChangeRecord record, string text, CancellationToken token)
+    {
+        var script = StudioChangeData.Script(project);
+        var panel = StudioChangeData.Panel(script, Guid.Parse(record.Target.Id));
+        var index = int.Parse(record.Diff[0].Field["Dialogue.".Length..], System.Globalization.CultureInfo.InvariantCulture);
+        if (panel.Dialogue is null || index >= panel.Dialogue.Count)
+            throw new StudioChangeConflictException("The dialogue target no longer exists.");
+        panel.Dialogue[index].Text = text;
+        return projects.SaveComicScriptAsync(project, script, token);
+    }
+}
+
+public sealed class VisualGuidanceChangeAdapter(
+    VisualBibleService bibleService, VisualBibleImpactService impactService, IStudioChangeArtworkStore artwork) : IChangeAdapter
+{
+    public string Kind => "visual-guidance.update";
+
+    public async Task<ChangeRecord> BuildAsync(ProjectDocument project, ChangeRequest request, CancellationToken token)
+    {
+        var edit = (VisualGuidanceUpdate)request;
+        var bible = VisualBibleStorage.Read(project);
+        var entry = Entry(bible, edit.EntryId);
+        var after = StudioChangeData.Clean(edit.Guidance, VisualBible.MaxGuideLength);
+        var preview = new ProjectDocument
+        {
+            Id = project.Id, OwnerId = project.OwnerId, Type = project.Type, Characters = project.Characters,
+            VisualBibleJson = JsonSerializer.Serialize(bible with
+            {
+                Entries = bible.Entries.Select(item => item.Id == entry.Id
+                    ? item with { Guidance = after, Version = checked(item.Version + 1) } : item).ToArray()
+            }, JsonSerializerOptions.Web)
+        };
+        var boards = await artwork.ReadAsync(project.OwnerId, project.Id, token);
+        var panels = new HashSet<int>();
+        var images = 0;
+        var unknown = boards.Count > 25;
+        if (!unknown)
+        {
+            foreach (var board in boards)
+            {
+                var report = await impactService.CompareAsync(project.OwnerId, preview, board, token);
+                if (report is null || report.Panels.Any(panel => panel.HasUnknownProvenance))
+                    unknown = true;
+                foreach (var panel in report?.Panels.Where(panel => panel.Changes.Count > 0) ?? [])
+                {
+                    panels.Add(panel.Number);
+                    images++;
+                }
+            }
+        }
+        return StudioChangeData.Record(project, Kind, request,
+            new("visual", entry.Id.ToString("D"), entry.Name ?? "Character guidance"),
+            [new("Guidance", entry.Guidance, after)], unknown ? null : new(panels.Order().ToArray(), images),
+            unknown ? ChangeRisk.Large : ChangeRisk.Light);
+    }
+
+    public string Inverse(ChangeRecord record) => StudioChangeData.SerializeInverse(new(record.Diff[0].Before));
+    public string[] Dependencies(ProjectDocument project, ChangeRecord record)
+    {
+        var entry = Entry(VisualBibleStorage.Read(project), Guid.Parse(record.Target.Id));
+        return new[] { $"visual:{entry.Id:D}" }
+            .Concat(entry.CharacterId is { } id ? new[] { $"character:{id}" } : [])
+            .Concat(ComicScriptStorage.Read(project)?.Scenes.SelectMany(scene => scene.Panels)
+                .Where(panel => entry.CharacterId is null || panel.Characters.Any(character => character.CharacterId == entry.CharacterId))
+                .Select(panel => $"panel:{panel.Id:D}") ?? []).Distinct().Order(StringComparer.Ordinal).ToArray();
+    }
+
+    public string Version(ProjectDocument project, ChangeRecord record)
+    {
+        var entry = Entry(VisualBibleStorage.Read(project), Guid.Parse(record.Target.Id));
+        return StudioChangeData.Hash(new
+        {
+            Entry = entry,
+            Characters = project.Characters.Where(character => entry.CharacterId is null || character.Id == entry.CharacterId).ToArray(),
+            Panels = ComicScriptStorage.Read(project)?.Scenes.SelectMany(scene => scene.Panels)
+                .Where(panel => entry.CharacterId is null || panel.Characters.Any(character => character.CharacterId == entry.CharacterId)).ToArray(),
+            project.ComicStoryboardJson
+        });
+    }
+
+    public Task ApplyAsync(ProjectDocument project, ChangeRecord record, CancellationToken token) =>
+        SaveAsync(project, record, record.Diff[0].After, token);
+    public Task UndoAsync(ProjectDocument project, ChangeRecord record, CancellationToken token) =>
+        SaveAsync(project, record, StudioChangeData.ReadInverse(record).Text
+            ?? throw new InvalidDataException("A guidance inverse requires text."), token);
+
+    private Task SaveAsync(ProjectDocument project, ChangeRecord record, string guidance, CancellationToken token)
+    {
+        var bible = VisualBibleStorage.Read(project);
+        var id = Guid.Parse(record.Target.Id);
+        _ = Entry(bible, id);
+        var entries = bible.Entries.Select(entry => new VisualBibleEntryEdit(entry.Id, entry.Kind, entry.CharacterId,
+            entry.Name, entry.Id == id ? guidance : entry.Guidance, entry.Outfit, entry.Expression,
+            entry.References.Select(reference => reference.Id).ToArray())).ToArray();
+        return bibleService.SaveAsync(project.OwnerId, project, new(bible.SchemaVersion, bible.Revision, entries), token);
+    }
+
+    private static VisualBibleEntry Entry(VisualBible bible, Guid id) =>
+        bible.Entries.SingleOrDefault(entry => entry.Id == id)
+            ?? throw new ArgumentException("Select an existing visual guidance entry.");
+}
+
+public sealed class CharacterChangeAdapter(ProjectService projects) : IChangeAdapter
+{
+    public string Kind => "character.update";
+
+    public Task<ChangeRecord> BuildAsync(ProjectDocument project, ChangeRequest request, CancellationToken token)
+    {
+        var edit = (CharacterUpdate)request;
+        if (edit.CharacterId is not { Length: > 0 and <= 80 } || (edit.PanelId is null) != (edit.Linked is null))
+            throw new ArgumentException("Choose an existing character; a cast link requires both panelId and linked.");
+        var character = Character(project, edit.CharacterId);
+        var name = StudioChangeData.Clean(edit.Name, StudioChangeData.MaxName);
+        var diff = new List<ChangeDiff> { new("Name", character.Name, name) };
+        string? position = null;
+        int? characterIndex = null;
+        if (edit.PanelId is { } panelId)
+        {
+            if (project.Type != ProjectType.Comic)
+                throw new ArgumentException("Panel cast links require a comic.");
+            var script = StudioChangeData.Script(project);
+            var panel = StudioChangeData.Panel(script, panelId);
+            var linked = panel.Characters.Any(link => link.CharacterId == character.Id);
+            position = panel.Characters.SingleOrDefault(link => link.CharacterId == character.Id)?.Position;
+            characterIndex = linked ? panel.Characters.FindIndex(link => link.CharacterId == character.Id) : null;
+            if (position?.Length > StudioChangeData.MaxText)
+                throw new ArgumentException("The existing cast position exceeds the supported 600-character limit.");
+            diff.Add(new($"Panel.{panelId:D}", linked.ToString(), edit.Linked!.Value.ToString()));
+            SetLink(panel, character.Id, edit.Linked.Value);
+            StudioChangeData.ValidateScript(project, script);
+        }
+        var record = StudioChangeData.Record(project, Kind, request,
+            new("character", character.Id, character.Name), diff);
+        return Task.FromResult(record with
+        {
+            InversePayload = StudioChangeData.SerializeInverse(new(null, character.Name,
+                diff.Count == 2 ? bool.Parse(diff[1].Before!) : null, position, characterIndex))
+        });
+    }
+
+    public string Inverse(ChangeRecord record) => record.InversePayload
+        ?? throw new InvalidDataException("The character inverse is missing.");
+
+    public string[] Dependencies(ProjectDocument project, ChangeRecord record) =>
+        new[] { $"character:{record.Target.Id}" }
+            .Concat(ComicScriptStorage.Read(project)?.Scenes.SelectMany(scene => scene.Panels)
+                .Where(panel => panel.Characters.Any(link => link.CharacterId == record.Target.Id) ||
+                    panel.Dialogue?.Any(line => line.SpeakerId == record.Target.Id) == true)
+                .Select(panel => $"panel:{panel.Id:D}") ?? [])
+            .Concat(record.Diff.Count == 2 ? new[] { $"panel:{record.Diff[1].Field["Panel.".Length..]}" } : [])
+            .Concat(VisualBibleStorage.Read(project).Entries.Where(entry => entry.CharacterId == record.Target.Id)
+                .Select(entry => $"visual:{entry.Id:D}")).Distinct().Order(StringComparer.Ordinal).ToArray();
+
+    public string Version(ProjectDocument project, ChangeRecord record) => StudioChangeData.Hash(new
+    {
+        Character = Character(project, record.Target.Id),
+        Panels = ComicScriptStorage.Read(project)?.Scenes.SelectMany(scene => scene.Panels)
+            .Where(panel => panel.Characters.Any(link => link.CharacterId == record.Target.Id) ||
+                panel.Dialogue?.Any(line => line.SpeakerId == record.Target.Id) == true ||
+                record.Diff.Count == 2 && record.Diff[1].Field == $"Panel.{panel.Id:D}").ToArray(),
+        Visual = VisualBibleStorage.Read(project).Entries.Where(entry => entry.CharacterId == record.Target.Id).ToArray(),
+        Chapters = project.BookPlan?.Chapters.Where(chapter => chapter.CharacterIds.Contains(record.Target.Id)).ToArray(),
+        project.ComicStoryboardJson
+    });
+
+    public Task ApplyAsync(ProjectDocument project, ChangeRecord record, CancellationToken token) =>
+        SaveAsync(project, record, record.Diff[0].After,
+            record.Diff.Count == 2 ? bool.Parse(record.Diff[1].After) : null, null, null, token);
+    public Task UndoAsync(ProjectDocument project, ChangeRecord record, CancellationToken token)
+    {
+        var inverse = StudioChangeData.ReadInverse(record);
+        return SaveAsync(project, record, inverse.Name
+            ?? throw new InvalidDataException("A character inverse requires a name."), inverse.Linked, inverse.Position, inverse.CharacterIndex, token);
+    }
+
+    private Task SaveAsync(ProjectDocument project, ChangeRecord record, string name, bool? linked, string? position, int? characterIndex, CancellationToken token)
+    {
+        if (linked is { } link)
+        {
+            var script = StudioChangeData.Script(project);
+            var panelId = Guid.Parse(record.Diff[1].Field["Panel.".Length..]);
+            var panel = StudioChangeData.Panel(script, panelId);
+            SetLink(panel, record.Target.Id, link);
+            if (link && position is not null)
+                panel.Characters.Single(character => character.CharacterId == record.Target.Id).Position = position;
+            if (link && characterIndex is { } index)
+            {
+                var restored = panel.Characters.Single(character => character.CharacterId == record.Target.Id);
+                panel.Characters.Remove(restored);
+                if (index < 0 || index > panel.Characters.Count)
+                    throw new InvalidDataException("The saved cast-link order is invalid.");
+                panel.Characters.Insert(index, restored);
+            }
+            ProjectService.EnsureComicScriptRevision(project, script.Revision);
+            StudioChangeData.ValidateScript(project, script);
+            project.ComicScriptJson = ComicScriptStorage.Serialize(script with { Revision = checked(script.Revision + 1) });
+            project.ComicEditorialUndoJson = null;
+        }
+        return projects.UpdateCharacterAsync(project, record.Target.Id, new(name), token);
+    }
+
+    private static ProjectCharacter Character(ProjectDocument project, string id) =>
+        ProjectService.FindCharacter(project, id) ?? throw new ArgumentException("Select a character from this project.");
+
+    private static void SetLink(ComicScriptPanel panel, string id, bool linked)
+    {
+        if (linked && panel.Characters.All(character => character.CharacterId != id))
+            panel.Characters.Add(new() { CharacterId = id });
+        if (!linked)
+            panel.Characters.RemoveAll(character => character.CharacterId == id);
+    }
+}

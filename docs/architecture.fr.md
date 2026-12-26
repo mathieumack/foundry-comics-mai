@@ -27,6 +27,57 @@ La gestion de l’application d’authentification est conditionnelle : sans `EX
 
 La [source Excalidraw modifiable](images/solution-architecture.excalidraw) accompagne cette vue d’ensemble. Elle omet volontairement les dépendances utilisées uniquement pour le provisionnement et les limites réseau détaillées.
 
+## Moteur déterministe de changements du Studio
+
+La phase 1 du [studio conversationnel](assistant-studio.fr.md) n’implémente **aucun appel de modèle, analyse d’intention, interface, indicateur de fonctionnalité, génération ou envoi en file**. Shared contient les requêtes typées, `ChangeRecord`, les révisions, les états et la fonction pure `ChangePolicy`. L’API contient le registre explicite `ChangeKindRegistry`, les adaptateurs, le journal et la frontière REST authentifiée. Le futur routeur d’intentions structurées appellera ce moteur ; proposer n’est pas appliquer.
+
+| Type | Service existant et révision attendue | Risque |
+| --- | --- | --- |
+| `script.panel.update` | Un champ `DepictedInstant`, `VisibleAction`, `Framing` ou `ReaderTakeaway` via `ProjectService.SaveComicScriptAsync` et `ComicScriptValidator` ; `Expected.Script` obligatoire. | Light |
+| `script.dialogue.update` | Une ligne de dialogue existante, indice 0–9, via les mêmes sauvegarde/validateur ; `Expected.Script` obligatoire. | Light |
+| `visual-guidance.update` | Les consignes écrites d’une entrée existante via `VisualBibleService.SaveAsync` ; `Expected.VisualBible` obligatoire. `VisualBibleImpactService` compare les illustrations enregistrées avec la version proposée de l’entrée. | Light ; Large si la provenance est inconnue ou si plus de 25 planches doivent être comparées |
+| `character.update` | Un nom existant via `ProjectService.UpdateCharacterAsync` ; `PanelId` et `Linked` facultatifs ajoutent/retirent ce personnage de la distribution d’une case existante dans la **même** sauvegarde. Un lien nécessite `Expected.Script`. Ce n’est ni un lien de photo/référence ni une modification de chapitre. | Light |
+
+Les révisions du scénario et de la bible visuelle sont des entiers incrémentés par le serveur. Toute révision supplémentaire fournie du scénario, de la bible visuelle ou du storyboard doit correspondre. `Expected.BookPlan` doit être null : l’entité actuelle n’a pas de révision numérique, et la phase 1 n’en invente pas. Les renommages utilisent une empreinte de cible/dépendances car il n’existe pas de révision de personnage. Les noms sont limités à 200 caractères ; les nouveaux textes/consignes et anciennes valeurs restaurables à 600. La validation existante du scénario et sa limite sérialisée de 128 Kio s’appliquent toujours. L’annulation d’un lien de distribution conserve position et ordre. Le renommage fonctionne aussi dans les livres, sans modifier les chapitres.
+
+La politique pure retourne `Run` pour Read ; `ApplyWithUndo` pour Light avec un impact null ou zéro image à régénérer ; sinon `AskAuthor`. Une table de tests couvre exhaustivement les cinq risques et les impacts null, nul et positif. Chaque type du registre documente son risque. L’impact visuel indique les numéros de case distincts et un compte sur les planches comparées ; une provenance inconnue produit Large avec un impact null, sans sous-entendre un coût nul. **Aucun changement ne régénère d’image.** L’action REST d’application est une commande explicite de l’auteur authentifié ; le moteur n’applique pas automatiquement une proposition.
+
+```mermaid
+stateDiagram-v2
+  [*] --> Proposed: proposition validée
+  Proposed --> Applied: commande atomique du propriétaire
+  Proposed --> Rejected: abandon
+  Proposed --> Stale: conflit de révision / cible / ETag
+  Applied --> Undone: inverse protégé
+  Applied --> Applied: application répétée, sans écriture
+  Undone --> Undone: annulation répétée, sans écriture
+  Rejected --> Rejected: rejet répété, sans écriture
+```
+
+**Stockage et atomicité.** `StudioChangeJournalStore` suit le modèle de chargement suivi/ETag limité au propriétaire de `ComicPreparationStore`, mais stocke un journal borné de version 1 dans `ProjectDocument.StudioChangeJournalJson`, dans le conteneur existant `projects` et la partition `/ownerId`. Chaque entrée conserve son changement, sa requête typée, son petit inverse, ses clés de dépendance, ses empreintes SHA-256 et son numéro d’application. Les plafonds sont **64 entrées, 16 Kio par entrée et 256 Kio pour le journal** ; les nouvelles propositions échouent avec 409 à saturation, sans évincer l’historique. Aucun nouveau conteneur, migration, TTL ou nettoyage en arrière-plan. Supprimer le projet supprime le journal. Ce choix privilégie l’atomicité et une annulation fiable plutôt qu’un historique illimité ; une phase ultérieure devra concevoir un archivage explicite avant d’étendre ce plafond.
+
+Les contrôles de capacité réservent dès la proposition son inverse, son empreinte appliquée et son numéro, afin qu’une transition normale acceptée ne nécessite pas d’espace non réservé. Les services métier existants sauvegardent immédiatement. Pour appliquer/annuler, le store s’abonne temporairement à l’événement `SavingChanges` du contexte EF de la requête : après préparation des champs métier par l’adaptateur, mais avant détection/persistance, il prépare l’état final du journal et son empreinte. Il exige exactement une écriture de racine projet, avec uniquement ses enfants possédés ; tout autre document est interdit. L’ETag du projet valide donc **mutation, inverse et transition du journal ensemble**. Ce n’est ni un verrou local au processus ni une réservation séparée lecture-puis-écriture ; aucune transaction multidocument n’est supposée (EF Cosmos 10 installé sauvegarde les documents séparément).
+
+Une application répétée d’un changement Applied retourne l’entrée enregistrée sans mutation. Le perdant ETag recharge : un gagnant Applied est retourné ; sinon la proposition encore Proposed devient conservativement Stale. Les changements Stale enregistrent **uniquement leur état de journal**, jamais scénario, personnages, consignes, illustrations ou checkpoint historique. Les autres échecs d’adaptateur/stockage laissent la proposition enregistrée inchangée ; le suivi est abandonné. Si la réponse est perdue après l’écriture atomique, la répétition observe Applied. Les conflits ETag d’annulation retournent 409 et conservent l’entrée Applied enregistrée.
+
+**Dépendances de l’annulation.** « Plus récent » signifie un **numéro d’application** monotone supérieur, et non une date de création. L’annulation refuse si une entrée appliquée ensuite partage une clé de dépendance capturée, même si elle a ensuite été annulée. Les changements de case capturent la case entière, ses personnages visibles/locuteurs et les entrées visuelles pertinentes ; les entrées de personnage affectent leurs cases visibles/parlées et consignes liées ; les consignes de personnage affectent ses cases, et les autres consignes affectent conservativement toutes les cases. Les clés avant/après application sont réunies. Cette règle conservatrice peut refuser deux modifications de cases différentes partageant un personnage ou des consignes globales. Une empreinte actuelle de cible/dépendances détecte aussi les modifications hors journal, dont métadonnées de distribution/références, chapitres liés et état du storyboard. Une modification de case indépendante est conservée : l’annulation corrige uniquement le champ concerné dans le scénario actuel et incrémente sa révision actuelle, sans restaurer un ancien scénario entier. Sauvegarder le journal ou renommer seul un personnage ne modifie pas `ComicEditorialUndoJson` ; les mutations de scénario l’effacent selon le comportement existant. L’annulation éditoriale historique à checkpoint unique reste indépendante.
+
+**Frontière HTTP.** Toutes les routes suivent le mécanisme d’authentification Container Apps fiable `GetUserId()`, déduisent le propriétaire uniquement du principal, interrogent seulement sa partition et retournent 404 pour les projets ou IDs de changement étrangers/absents. Aucune requête n’accepte d’ID propriétaire ; le JSON typé rejette les propriétés inconnues. Toutes les réponses sont no-store. `POST /api/projects/{projectId}/assistant/changes` propose une requête typée (8 Kio maximum). `GET` retourne au plus 64 entrées, les plus récentes d’abord. `POST /{changeId}/apply`, `/reject` et `/undo` prennent uniquement les IDs de route (corps limité à 1 Kio). Les résultats sont 200 ; les conflits d’obsolescence, transition ou concurrence 409 ; les requêtes invalides 400 ; les appels non authentifiés 401. Une suppression en attente ou un bail actif d’illustration bloque les commandes. Aucun prompt, consigne, inverse ou propriétaire n’est journalisé dans les logs.
+
+Exemple de proposition de case avec discriminateur `kind`, et non sortie de modèle/outil :
+
+```json
+{
+  "kind": "script.panel.update",
+  "expected": { "script": 7 },
+  "panelId": "11111111-1111-1111-1111-111111111111",
+  "field": 1,
+  "text": "The explorer opens the door."
+}
+```
+
+`field: 1` correspond à `VisibleAction` dans `PanelTextField` ; le futur routeur devra mapper explicitement ses propres noms. Les tests locaux utilisent les vrais services métier et une persistance ETag monodocument simulée, y compris des écritures concurrentes ; ils ne prouvent ni le fonctionnement Cosmos réel ni la fiabilité modèle/intention.
+
 ## Dictée vocale
 
 ```mermaid

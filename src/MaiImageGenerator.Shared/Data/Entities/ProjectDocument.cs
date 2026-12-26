@@ -20,6 +20,7 @@ public sealed class ProjectDocument
     public string? ComicContinuityJson { get; set; }
     public string? ComicPreparationJson { get; set; }
     public string? VisualBibleJson { get; set; }
+    public string? StudioChangeJournalJson { get; set; }
     public List<ProjectCharacter> Characters { get; set; } = [];
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
