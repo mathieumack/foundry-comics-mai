@@ -81,13 +81,13 @@ One agent per turn helps one author with one project. It asks one short question
 
 The server supplies a size-bounded project summary: type/title/locale, revisions, known character ids and looks, panel/chapter ids and short saved text, selections and enabled capabilities. Full chapter prose is read on demand. Persisted history and the model history window are separate bounds.
 
-The intended provider path remains the API's `Foundry:PromptModel`, `OpenAIClient.GetChatClient`, the existing `/openai/v1/` endpoint and `BearerTokenPolicy` with `https://ai.azure.com/.default`. Installed `Microsoft.Agents.AI.OpenAI` is 1.19.0. Native tools and streaming need the compatibility work and measurements described in the spike; no catalog claim proves reliability.
+The intended provider path remains the API's `Foundry:PromptModel`, `OpenAIClient.GetChatClient`, the existing `/openai/v1/` endpoint and `BearerTokenPolicy` with `https://ai.azure.com/.default`. Installed `Microsoft.Agents.AI.OpenAI` is 1.19.0. The spike measured native tool calling and streaming and rejected that integration as it stands; the adopted path returns typed intents through the plain chat client (section 8), and its reliability still has to be evaluated.
 
-## 7. Proposed tool catalog
+## 7. Proposed intent catalog
 
-The machine-readable [candidate schemas](../evaluations/assistant-tool-calling/v1/tools.json) and [instruction draft](../evaluations/assistant-tool-calling/v1/instructions.txt) are evaluation contracts, **not a final model-validated registry**. The spike documents the gate and what must be finalized.
+The names below are the **intent registry names**: the same 20 names and exact argument schemas as [`tools.json`](../evaluations/assistant-tool-calling/v1/tools.json), now the contract for the typed intent the model returns. Later phases implement a deterministic intent router, **not native tools**. Where this page says the model has "tools" or a "tool" boundary, it means these registry operations. The [instruction draft](../evaluations/assistant-tool-calling/v1/instructions.txt) is the evaluated native-variant prompt, not a final intent prompt, and the intent output itself is not yet evaluated; see the [spike](assistant-studio-spike.md).
 
-| Tool | Adapter / responsibility | Level and phase |
+| Intent | Adapter / responsibility | Level and phase |
 | --- | --- | --- |
 | `get_overview`, `get_panel`, `get_scene`, `get_character`, `get_chapter` | Context builder over script, visual bible and book plan | Read; phase 2 |
 | `check_continuity`, `review_script` | `ComicEditorialService`, `ComicScriptReviewService`; advisory only | Read; phase 3 |
@@ -105,7 +105,34 @@ The machine-readable [candidate schemas](../evaluations/assistant-tool-calling/v
 
 ## 8. Code and API sketches
 
-These are design sketches, not endpoints introduced by this PR. The evaluation project compiles the actual framework overload and unchanged trace wrapper independently of the product.
+These are design sketches, not endpoints introduced by this PR.
+
+**Adopted path.** One plain chat completion returns one envelope (`intent`, `clarification` or `unsupported`; shapes in the [spike](assistant-studio-spike.md#adopted-intent-contract)). The model never invokes code. The server parses strictly, validates the schema, target existence/type and ownership, then routes deterministically. This sketch is illustrative: the spike did not exercise a structured-intent completion.
+
+```csharp
+var completion = await chat.CompleteChatAsync(messages, new ChatCompletionOptions { MaxOutputTokenCount = 2048 }, token);
+
+// Rejects malformed JSON, unknown kind/name, and missing or extra properties.
+IntentEnvelope envelope = IntentParser.Parse(completion.Value, registry);
+switch (envelope)
+{
+    case Intent intent:
+        // ownerId and projectId come from the authenticated turn, never from the model.
+        var checkedIntent = validator.Validate(turn, intent);
+        await router.RouteAsync(turn, checkedIntent, token); // read adapter or engine.ProposeAsync(...)
+        break;
+    case Clarification clarification:
+        await sink.WriteQuestionAsync(clarification.Question, token);
+        break;
+    case Unsupported unsupported:
+        await sink.WriteNoticeAsync(unsupported.Message, token);
+        break;
+}
+```
+
+Text and cards arrive after the complete envelope rather than as token-streamed changes, so the event stream below reports progress and results, not partial model text.
+
+**Native variant, measured and rejected.** The snippet below shows the native tool-calling design the spike measured. It must **not** be implemented: its streaming failed in the unchanged trace wrapper and the direct adapter, and `tool_choice=none` did not prevent a call.
 
 ```csharp
 // Only requests a proposal; application policy owns validation and execution.
@@ -122,7 +149,7 @@ await foreach (var update in agent.RunStreamingAsync(messages, cancellationToken
     await sink.WriteAsync(update, token);
 ```
 
-Streaming trace handling is **not** safe merely because this overload compiles; see the observed wrapper failure in the spike. The change engine records target, expected script/visual-bible/storyboard/book-plan revisions, field diffs, affected images, risk/state and an inverse payload. Its policy is deterministic:
+Native streaming trace handling is **not** safe merely because this overload compiles; see the observed wrapper failure in the spike. Under either path the change engine records target, expected script/visual-bible/storyboard/book-plan revisions, field diffs, affected images, risk/state and an inverse payload. Its policy is deterministic:
 
 ```csharp
 ChangeDecision Decide(ChangeRecord record) => record.Risk switch

@@ -81,13 +81,13 @@ Un agent par tour aide un auteur sur un projet. Une courte question, sans outil,
 
 Le serveur fournit un résumé borné : type/titre/langue, révisions, ids et apparences connus, ids de cases/chapitres et texte court enregistré, sélections et capacités. La prose complète se lit à la demande. Historique conservé et fenêtre envoyée au modèle sont bornés séparément.
 
-Le chemin prévu reste `Foundry:PromptModel` de l'API, `OpenAIClient.GetChatClient`, endpoint `/openai/v1/` existant et `BearerTokenPolicy` avec `https://ai.azure.com/.default`. `Microsoft.Agents.AI.OpenAI` installé est 1.19.0. Outils natifs et streaming exigent compatibilité et mesures décrites dans le spike ; une annonce de catalogue ne prouve pas la fiabilité.
+Le chemin prévu reste `Foundry:PromptModel` de l'API, `OpenAIClient.GetChatClient`, endpoint `/openai/v1/` existant et `BearerTokenPolicy` avec `https://ai.azure.com/.default`. `Microsoft.Agents.AI.OpenAI` installé est 1.19.0. Le spike a mesuré l'appel d'outils natif et le streaming et rejeté cette intégration en l'état ; le chemin retenu renvoie des intentions typées via le client de chat simple (section 8), dont la fiabilité reste à évaluer.
 
-## 7. Catalogue proposé d'outils
+## 7. Catalogue d'intentions proposé
 
-Les [schémas candidats](../evaluations/assistant-tool-calling/v1/tools.json) et [instructions](../evaluations/assistant-tool-calling/v1/instructions.txt) sont des contrats d'évaluation, **pas un registre final validé par le modèle**. Le spike explique la décision et les points à finaliser.
+Les noms ci-dessous sont les **noms du registre d'intentions** : les mêmes 20 noms et schémas d'arguments exacts que [`tools.json`](../evaluations/assistant-tool-calling/v1/tools.json), désormais le contrat de l'intention typée renvoyée par le modèle. Les phases suivantes implémentent un routeur d'intentions déterministe, **pas des outils natifs**. Quand cette page parle d'« outils » ou de frontière d'outil du modèle, il s'agit de ces opérations du registre. Les [instructions](../evaluations/assistant-tool-calling/v1/instructions.txt) sont l'invite de la variante native évaluée, pas une invite d'intention finale, et la sortie d'intention elle-même n'est pas encore évaluée ; voir le [spike](assistant-studio-spike.fr.md).
 
-| Outil | Adaptateur / responsabilité | Niveau et phase |
+| Intention | Adaptateur / responsabilité | Niveau et phase |
 | --- | --- | --- |
 | `get_overview`, `get_panel`, `get_scene`, `get_character`, `get_chapter` | Contexte depuis scénario, bible visuelle et plan | Lecture ; phase 2 |
 | `check_continuity`, `review_script` | `ComicEditorialService`, `ComicScriptReviewService` ; consultatif | Lecture ; phase 3 |
@@ -105,7 +105,34 @@ Les [schémas candidats](../evaluations/assistant-tool-calling/v1/tools.json) et
 
 ## 8. Esquisses de code et API
 
-Ces esquisses ne sont pas des endpoints introduits par cette PR. Le projet d'évaluation compile la vraie surcharge du framework et le wrapper inchangé indépendamment du produit.
+Ces esquisses ne sont pas des endpoints introduits par cette PR.
+
+**Chemin retenu.** Une complétion de chat simple renvoie une enveloppe (`intent`, `clarification` ou `unsupported` ; formes dans le [spike](assistant-studio-spike.fr.md#contrat-dintention-retenu)). Le modèle n'invoque jamais de code. Le serveur analyse strictement, valide le schéma, l'existence/le type de la cible et l'appartenance, puis route de façon déterministe. Cette esquisse est illustrative : le spike n'a pas exercé de complétion à intention structurée.
+
+```csharp
+var completion = await chat.CompleteChatAsync(messages, new ChatCompletionOptions { MaxOutputTokenCount = 2048 }, token);
+
+// Rejects malformed JSON, unknown kind/name, and missing or extra properties.
+IntentEnvelope envelope = IntentParser.Parse(completion.Value, registry);
+switch (envelope)
+{
+    case Intent intent:
+        // ownerId and projectId come from the authenticated turn, never from the model.
+        var checkedIntent = validator.Validate(turn, intent);
+        await router.RouteAsync(turn, checkedIntent, token); // read adapter or engine.ProposeAsync(...)
+        break;
+    case Clarification clarification:
+        await sink.WriteQuestionAsync(clarification.Question, token);
+        break;
+    case Unsupported unsupported:
+        await sink.WriteNoticeAsync(unsupported.Message, token);
+        break;
+}
+```
+
+Texte et cartes arrivent après l'enveloppe complète, pas en modifications diffusées jeton par jeton ; le flux d'événements ci-dessous rapporte donc progression et résultats, pas du texte partiel du modèle.
+
+**Variante native, mesurée et rejetée.** L'extrait ci-dessous montre la conception d'appel d'outils natif mesurée par le spike. Il ne doit **pas** être implémenté : son streaming a échoué dans le wrapper de trace inchangé et l'adaptateur direct, et `tool_choice=none` n'a pas empêché un appel.
 
 ```csharp
 // Only requests a proposal; application policy owns validation and execution.
@@ -122,7 +149,7 @@ await foreach (var update in agent.RunStreamingAsync(messages, cancellationToken
     await sink.WriteAsync(update, token);
 ```
 
-La trace en streaming n'est **pas** sûre parce que cette surcharge compile ; voir l'échec observé dans le spike. Le moteur enregistre cible, révisions attendues scénario/bible/storyboard/plan, différences de champs, images affectées, risque/état et inverse. La politique est déterministe :
+La trace en streaming natif n'est **pas** sûre parce que cette surcharge compile ; voir l'échec observé dans le spike. Dans les deux chemins, le moteur enregistre cible, révisions attendues scénario/bible/storyboard/plan, différences de champs, images affectées, risque/état et inverse. La politique est déterministe :
 
 ```csharp
 ChangeDecision Decide(ChangeRecord record) => record.Risk switch
