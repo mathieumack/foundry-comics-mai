@@ -124,6 +124,7 @@ public sealed class MaiImageGeneratorDbContext(
         project.Property(item => item.ComicContinuityJson).ToJsonProperty("comicContinuityJson");
         project.Property(item => item.ComicPreparationJson).ToJsonProperty("comicPreparationJson");
         project.Property(item => item.VisualBibleJson).ToJsonProperty("visualBibleJson");
+        project.Property(item => item.StudioChangeJournalJson).ToJsonProperty("studioChangeJournalJson");
         project.Property(item => item.ScaffoldId).ToJsonProperty("scaffoldId");
         project.OwnsMany(item => item.ScaffoldTraces, trace => ConfigureTrace(trace, "scaffoldTraces"));
         project.Property(item => item.CreatedAt).ToJsonProperty("createdAt");

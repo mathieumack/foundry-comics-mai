@@ -27,6 +27,57 @@ Authentication application management is conditional: without `EXISTING_ENTRA_CL
 
 The [editable Excalidraw source](images/solution-architecture.excalidraw) accompanies this overview. It intentionally omits provisioning-only dependencies and detailed network boundaries.
 
+## Studio deterministic change engine
+
+Phase 1 of the [conversational studio](assistant-studio.md) implements **no model call, intent parsing, UI, feature flag, generation or queue submission**. Shared owns typed requests, `ChangeRecord`, revisions, states and the pure `ChangePolicy`. The API owns the explicit `ChangeKindRegistry`, adapters, journal and authenticated REST boundary. The later structured-intent router will call this engine; a proposal is not an application.
+
+| Kind | Existing service and expected revision | Risk |
+| --- | --- | --- |
+| `script.panel.update` | One `DepictedInstant`, `VisibleAction`, `Framing` or `ReaderTakeaway` field through `ProjectService.SaveComicScriptAsync` and `ComicScriptValidator`; `Expected.Script` required. | Light |
+| `script.dialogue.update` | One existing dialogue line, index 0–9, through the same script save/validator; `Expected.Script` required. | Light |
+| `visual-guidance.update` | One existing entry's written guidance through `VisualBibleService.SaveAsync`; `Expected.VisualBible` required. `VisualBibleImpactService` compares saved artwork with the proposed entry version. | Light; Large when provenance is unknown or more than 25 boards require comparison |
+| `character.update` | An existing name through `ProjectService.UpdateCharacterAsync`; optional `PanelId` and `Linked` add/remove that character's existing-panel cast link in the **same** save. A link requires `Expected.Script`. This is not a photo/reference link or chapter edit. | Light |
+
+Script and visual bible revisions are server-incremented integers. Any additional supplied script, visual bible or storyboard revision must match. `Expected.BookPlan` must be null: the current book-plan entity has no numeric revision, and phase 1 does not invent one. Character renames use a captured target/dependency fingerprint because there is no character revision. Names are limited to 200 characters; new text/guidance and restorable old field values to 600. Existing script validation and the 128 KiB serialized-script limit still apply. Cast-link undo preserves position and ordering. Character renames also work on books, without modifying chapters.
+
+The pure policy returns `Run` for Read; `ApplyWithUndo` for Light with null impact or zero images to regenerate; otherwise `AskAuthor`. It is exhaustively table-tested across all five risks and null, zero and positive impact. Registry entries document every implemented kind's risk. Visual impact reports distinct panel numbers and a count across compared boards; unknown provenance yields Large with null impact rather than implying zero cost. **No change regenerates images.** The REST apply action is an explicit authenticated author command; the engine does not auto-apply a proposal.
+
+```mermaid
+stateDiagram-v2
+  [*] --> Proposed: validated proposal
+  Proposed --> Applied: atomic owner command
+  Proposed --> Rejected: dismiss
+  Proposed --> Stale: revision / target / ETag conflict
+  Applied --> Undone: guarded inverse
+  Applied --> Applied: retried apply, no write
+  Undone --> Undone: retried undo, no write
+  Rejected --> Rejected: retried reject, no write
+```
+
+**Storage and atomicity.** `StudioChangeJournalStore` follows the owner-scoped tracked-load/ETag pattern of `ComicPreparationStore`, but stores one bounded version-1 journal in `ProjectDocument.StudioChangeJournalJson`, in the existing `projects` container and `/ownerId` partition. Each entry retains its change, typed request, small inverse, dependency keys, SHA-256 fingerprints and applied sequence. The cap is **64 entries, 16 KiB per entry and 256 KiB for the journal**; new proposals fail with 409 at capacity and never evict retained history. There is no new container, migration, TTL or background pruning. Project deletion removes the journal. This deliberately favors atomicity and reliable retained Undo over unlimited history; a later phase must design explicit archival before expanding it.
+
+Capacity checks reserve each proposal's inverse, applied fingerprint and sequence up front, so an accepted proposal's normal transition does not need unreserved journal space. The existing domain services save immediately. For apply/undo, the store temporarily subscribes to the scoped EF context's `SavingChanges` event: after the adapter stages its domain fields, but before change detection/persistence, it stages the final journal state and fingerprint. It requires exactly one project-root write, with only that root's owned children; another document is forbidden. The project ETag therefore commits the **mutation, inverse and journal transition together**. It is not a process-local lock or a separate read-then-write claim, and does not rely on multi-document transactions (the installed EF Cosmos 10 provider saves documents separately).
+
+A second or retried apply of an Applied change returns the saved record without a mutation. An ETag loser reloads: an Applied winner is returned, otherwise the still-Proposed change is conservatively marked Stale. Stale changes save **only their journal state**, never script, characters, guidance, artwork or the legacy checkpoint. Other adapter/storage failures leave the committed proposal unchanged; tracking is discarded. If a response is lost after the atomic write, retry observes Applied. Undo ETag conflicts return 409 and leave the committed Applied entry intact.
+
+**Undo dependencies.** “Newer” means a greater monotonic **applied sequence**, not creation time. Undo refuses when any later applied entry has an intersecting captured dependency key, even if that later entry was subsequently undone. Panel edits capture the whole panel, visible/speaking characters and relevant visual entries; character entries affect their visible/speaking panels and linked guidance; character guidance affects that character's panels, and non-character guidance conservatively affects all panels. Keys are unioned before/after application. This conservative rule may refuse two edits on different panels that share a character or global guidance. A current target/dependency fingerprint also detects edits outside the journal, including changed cast/reference metadata, linked chapters and storyboard state. A disjoint panel edit is preserved: Undo patches only the changed field into the current script and advances its current revision, never restores an old whole script. Journal saves and character-only renames do not affect `ComicEditorialUndoJson`; script mutations clear it through the existing save behavior. The legacy editorial single-checkpoint Undo remains independent.
+
+**HTTP boundary.** All routes use the existing trusted Container Apps `GetUserId()` authentication pattern, derive ownership only from the principal, query only that partition and return 404 for foreign/missing projects or change IDs. No request accepts an owner ID; typed proposal JSON rejects unknown properties. All responses are no-store. `POST /api/projects/{projectId}/assistant/changes` proposes one typed request (8 KiB maximum). `GET` returns at most 64 records, newest first. `POST /{changeId}/apply`, `/reject` and `/undo` accept route IDs only (1 KiB body limit). Results are 200; stale and transition/concurrency conflicts are 409; invalid requests are 400; unauthenticated calls are 401. Pending deletion or active artwork leases block commands. No prompt, guidance, inverse or owner is logged.
+
+For example, a panel proposal body uses the `kind` discriminator, not model/tool output:
+
+```json
+{
+  "kind": "script.panel.update",
+  "expected": { "script": 7 },
+  "panelId": "11111111-1111-1111-1111-111111111111",
+  "field": 1,
+  "text": "The explorer opens the door."
+}
+```
+
+`field: 1` is `VisibleAction` in `PanelTextField`; a later intent router must map its own names explicitly. Local tests use real domain services and simulated single-document ETag persistence, including concurrent writers; they do not prove live Cosmos behavior or model/intent reliability.
+
 ## Speech dictation
 
 ```mermaid
