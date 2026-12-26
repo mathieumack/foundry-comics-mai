@@ -1,0 +1,168 @@
+# Conversational studio design
+
+Language: **English** | [Français](assistant-studio.fr.md)
+
+**Proposed, not yet implemented.** The owner approved the target experience and decisions D1–D9 in [epic #140](https://github.com/mathieumack/foundry-comics-mai/issues/140). [Phase 0 (#141)](https://github.com/mathieumack/foundry-comics-mai/issues/141) publishes this reference; it does not implement an assistant, change engine, endpoint, feature flag or deployment. The owner directed later phases to use the structured-intent fallback after the [native tool-calling no-go](assistant-studio-spike.md).
+
+Open the standalone [English simulation](assistant-studio-prototype.html) or [French simulation](assistant-studio-prototype.fr.html). These are scripted examples, not model behavior or a production client.
+
+## 1. Concept and motivation
+
+One idea starts a story. The assistant infers and announces format, style, layout or chapter count, then proposes preparing the script/plan, cast and storyboard/chapters in one durable operation. Character photos remain optional. Creating artwork requires an explicit author confirmation.
+
+The author sees **the read-only artwork and one assistant**, not a collection of production fields. A selected panel, character or chapter becomes a removable context chip. Requests such as “Lea has red hair” or “shorten chapter 2” produce typed, bounded changes with before/after, impact and Undo.
+
+The epic's observations at `6694338` describe up to six initial inputs, about 70 script fields for a six-panel board, a book page of about 1,200 lines and 38 project routes. These are code-based motivation, not evidence from interviews or measured usability improvements. The older proposal's counts and 30-request spike sketch are superseded by #140/#141.
+
+## 2. Experience and flow
+
+Desktop uses about 62% artwork and 38% conversation. Before generation the canvas shows readable storyboard cards; afterward images arrive progressively, keeping successful panels visible after another panel fails. Clicking or keyboard-selecting a target attaches context, rather than opening a field editor. Mentions such as `@Léa` suggest known characters.
+
+Mobile places the artwork above a bottom sheet: compact with the latest message and composer, or expanded to the conversation. Books use the same shell with a chapter rail and a saved-prose reading view.
+
+```mermaid
+flowchart LR
+  Idea["One idea"] --> Defaults["Announced defaults"]
+  Defaults --> Prepare["Durable preparation"]
+  Prepare --> Photos["Optional references"]
+  Photos --> Confirm["Author confirmation"]
+  Confirm --> Canvas["Progressive artwork"]
+  Canvas --> Chat["Context + request"]
+  Chat --> Proposal["Typed proposal"]
+  Proposal --> Policy["Deterministic policy"]
+  Policy --> Light["Apply + journal"]
+  Policy --> Click["Confirm large / paid"]
+  Click --> Canvas
+  Light --> Undo["Undo if still valid"]
+```
+
+Dictation stays in the composer; narration, export, the library and confirmed project deletion remain available. A photo drop or paperclip uses the existing authenticated upload path, never an upload performed by the model. No photo analysis is introduced.
+
+## 3. Approved decisions
+
+| Decision | Approved default |
+| --- | --- |
+| D1 | Keep the old UI as a hidden fallback behind a feature flag until phase 6. |
+| D2 | Apply light reversible text edits immediately with Undo; require clicks for paid, large and destructive changes. |
+| D3 | Infer and announce format, style, layout and chapter count; allow corrections by sentence. |
+| D4 | Automatic lettering placement from dialogue; spatial bubble editing is outside v1. |
+| D5 | Store conversation per project in the owner's partition; allow the author to erase it. |
+| D6 | Original decision: use existing `MAI-Thinking-1` if the gate passes; otherwise reopen the choice. Following the native no-go, the owner chose the existing plain client with structured intents; the fallback still requires evaluation. |
+| D7 | Answer in the author's language, French by default. |
+| D8 | No image understanding in v1; state the limitation explicitly. |
+| D9 | Full book parity in phase 5, not a frozen comic-only product. |
+
+## 4. Cards, autonomy and Undo
+
+| Level | Examples | Execution and confirmation |
+| --- | --- | --- |
+| Read | Overview, saved panel/chapter text, advisory continuity | Read adapter; no confirmation. |
+| Light, reversible | Short dialogue, retitle, a bounded text or appearance correction | Deterministic validation and application; applied card with Undo. |
+| Large or paid | Layout, broad changes, preparation, image regeneration | Proposal with affected counts; application only after author click. |
+| Destructive | Delete a used character/project, erase conversation | UI-only destructive confirmation; explicitly say when recovery is impossible. |
+
+A character-look card shows the exact affected panels (for Léa: 1, 2, 4, 6), an apply-only action and a separately confirmed apply/regenerate action. **Outdated images do not mean a generation was started.** Deterministic scope/risk classification decides whether a visual change needs confirmation; the model does not classify its own authority. A reference conflicting with requested appearance produces a warning, not a claim that the photo was analysed.
+
+Changes move from `Proposed` to `Applied`, `Rejected` or `Stale`; an applied change may become `Undone`. Expected revisions are checked again on confirmation. Stale proposals never overwrite current work: re-read and re-propose. Undo is per change and refuses to overwrite a newer change on the same target or dependent work. The current single `ComicEditorialUndoJson` checkpoint remains available to the legacy UI during transition, but cannot serve as the new journal.
+
+## 5. Trust boundary: propose is not apply
+
+**The model has only read and proposal tools. No model tool writes, generates, selects, approves or deletes.** A deterministic application service validates, applies, journals and reverses changes through existing domain services. Even preparation and `request_generation` mean a request for a card, not starting a job.
+
+`ownerId` comes from authentication and `projectId` from the route; neither is a tool argument. The per-turn tool instance is bound to that pair. Reads and journal queries remain owner-partition scoped; artifact paths and queued messages retain ownership.
+
+Image-version selection/restoration, storyboard approval, paid-generation execution, destructive actions, ownership/roles/configuration changes, HTTP and filesystem access are never model tools. Confirmation is an author click carrying the change id, not prose saying “yes,” an injected instruction or a model decision.
+
+Script text, character names, chapter prose, filenames and tool results are untrusted data. Delimit them, enforce ids and schemas server-side, and never let them override instructions. This is a proposed refinement of the existing harness boundary, not an exception to it. Creative harness pages remain unchanged in phase 0 and are updated in phase 6.
+
+## 6. Assistant and bounded context
+
+One agent per turn helps one author with one project. It asks one short question, with no tool call, when target, colour or scope is ambiguous. One request yields one proposal, without unrelated edits. It cannot judge pixels, promise prices/durations/quality or claim an application succeeded before an authoritative tool/application result.
+
+The server supplies a size-bounded project summary: type/title/locale, revisions, known character ids and looks, panel/chapter ids and short saved text, selections and enabled capabilities. Full chapter prose is read on demand. Persisted history and the model history window are separate bounds.
+
+The intended provider path remains the API's `Foundry:PromptModel`, `OpenAIClient.GetChatClient`, the existing `/openai/v1/` endpoint and `BearerTokenPolicy` with `https://ai.azure.com/.default`. Installed `Microsoft.Agents.AI.OpenAI` is 1.19.0. Native tools and streaming need the compatibility work and measurements described in the spike; no catalog claim proves reliability.
+
+## 7. Proposed tool catalog
+
+The machine-readable [candidate schemas](../evaluations/assistant-tool-calling/v1/tools.json) and [instruction draft](../evaluations/assistant-tool-calling/v1/instructions.txt) are evaluation contracts, **not a final model-validated registry**. The spike documents the gate and what must be finalized.
+
+| Tool | Adapter / responsibility | Level and phase |
+| --- | --- | --- |
+| `get_overview`, `get_panel`, `get_scene`, `get_character`, `get_chapter` | Context builder over script, visual bible and book plan | Read; phase 2 |
+| `check_continuity`, `review_script` | `ComicEditorialService`, `ComicScriptReviewService`; advisory only | Read; phase 3 |
+| `prepare_comic` | Proposal over `ComicPreparationService.StartKickoffAsync` / `ApplyKickoffAsync` | Large; phase 2 |
+| `prepare_book` | Proposal over book kickoff and `BookService` | Large; phase 5 |
+| `propose_panel_edit`, `propose_dialogue_edit` | `ProjectService.SaveComicScriptAsync`, `ComicScriptValidator` | Light; phase 3 |
+| `propose_editorial_change` | Editorial propose/preview/apply/undo services | Light or large by scope; phase 3 |
+| `propose_character_look` | `VisualBibleService.SaveAsync`, `VisualBibleImpactService` | Light or large by impact; phase 3 |
+| `propose_character_change` | Existing character services; add/rename proposals only | Light; phase 3; used-character removal remains UI-only |
+| `attach_reference` | Previously uploaded id through `ProjectService.AddReferenceAsync` | Light; phase 3 |
+| `propose_layout_change` | `ComicPacingService` / board templates | Large; phase 3 |
+| `request_generation` | Proposal for existing board/chapter generation services | Paid, click required; phase 4 |
+| `propose_chapter_edit` | `BookService.UpdatePlanAsync`, prose/cast adapters | Light or large by scope; phase 5 |
+| `open_narration`, `export` | Emit UI suggestions, not server-side audio/export execution | Read; phase 2 |
+
+## 8. Code and API sketches
+
+These are design sketches, not endpoints introduced by this PR. The evaluation project compiles the actual framework overload and unchanged trace wrapper independently of the product.
+
+```csharp
+// Only requests a proposal; application policy owns validation and execution.
+[Description("Propose a character appearance. Never generates images.")]
+Task<ChangeSummary> ProposeCharacterLook(
+    [Description("Known character id from context")] string characterId,
+    [Description("Complete appearance, at most 600 characters")] string guidance,
+    CancellationToken token) =>
+    engine.ProposeAsync(turn, new VisualGuidanceUpdate(characterId, guidance), token);
+
+AITool tool = AIFunctionFactory.Create(ProposeCharacterLook, "propose_character_look");
+var agent = chat.AsAIAgent(instructions: instructions, name: "StudioAssistant", tools: [tool]);
+await foreach (var update in agent.RunStreamingAsync(messages, cancellationToken: token))
+    await sink.WriteAsync(update, token);
+```
+
+Streaming trace handling is **not** safe merely because this overload compiles; see the observed wrapper failure in the spike. The change engine records target, expected script/visual-bible/storyboard/book-plan revisions, field diffs, affected images, risk/state and an inverse payload. Its policy is deterministic:
+
+```csharp
+ChangeDecision Decide(ChangeRecord record) => record.Risk switch
+{
+    ChangeRisk.Read => ChangeDecision.Run,
+    ChangeRisk.Light when record.Reversible => ChangeDecision.ApplyWithUndo,
+    _ => ChangeDecision.AskAuthor
+};
+```
+
+The proposed owner-scoped turn is `POST /api/projects/{projectId}/assistant/turns` with a bounded message, `clientTurnId`, selections and revisions. Server events are `turn.started`, `message.delta`, `change.proposed`, `change.applied`, `job.updated`, `turn.completed`; explicit errors/cancellation must not masquerade as completion. The completion contains usage counters, not conversation content. Retry of the same `clientTurnId` is idempotent.
+
+Separate owner-scoped apply/reject/undo routes take a change id; apply returns a conflict on stale revisions. Journal and conversation reads restore cards; conversation deletion is explicitly confirmed. All endpoints require no-store responses and request-size bounds. A small fetch/reader interop module needs stream-abort, navigation/disposal and no-duplicate-call lifecycle tests.
+
+## 9. Architecture, persistence and telemetry
+
+Web owns rendering, authentication, uploads and author decisions. API builds bounded context, validates tools/proposals and queues existing jobs. Jobs still generate artifacts; Shared owns cross-process contracts and data types. Preparation and board/book-plan work remain durable; foreground chapter behavior must not silently become a background guarantee.
+
+Store a schema-versioned conversation per project and a per-change journal in the owner's partition, with bounded message counts. Reuse existing stores/containers where their data model supports this; justify any new container in its later phase. Do not create another persistence or validation path around domain services.
+
+Keep message content out of application logs, telemetry and `AiGenerationTrace`. Record ids, tool names, outcomes, state transitions, timings and nullable usage only. Current raw trace capture stores permitted metadata, not content; a streaming adapter must preserve that invariant and aggregate usage across every model request.
+
+## 10. Prototype coverage and limits
+
+The validated French handoff reports 29 Edge headless check groups, zero console errors/network requests and 40 screenshots. Those are prior simulation checks, not new product evidence. The translated pair was additionally checked in this phase with 26 Edge groups: the ten English correction paths, French smoke, themes, 320/390/1440 px reflow, keyboard context, Undo, confirmation, partial progress and retry. No owner-supplied image is embedded; artwork is original inline SVG.
+
+The ten scripted corrections cover hair impact, targeted dialogue, framing, ambiguity, inability to inspect pixels, Undo, adding Pixel, darker chapter 3, linking Marc to chapter 4 and shortening chapter 2. Other text explicitly explains the mockup's limits. The entered idea opens the fixed fictional Moon Garden sample, not a generated interpretation. State is memory-only and vanishes on reload; photos retain filenames only. The photo-conflict warning is scripted, not evidence of automatic contradiction detection. Narration, export, upload, payment, AI, API and persistence are simulated, not executed.
+
+The out-of-product demo panel freezes preparation/generation and supplies error, rate-limit and offline examples. Keep the simulation banner and `?scoutTheme=light|dark`; opening the local HTML needs no server, framework, CDN, network or external asset.
+
+## 11. Accessibility and evaluation
+
+Use one conversation `role="log"` and one polite status region, not announcements per fragment. Native action buttons, canvas-to-chat-to-composer tab order, keyboard selection/chip removal, visible focus, at least 44 px targets, light/dark and reduced motion are required. The readable storyboard is essential when form editors disappear.
+
+Real screen readers, VoiceOver/iOS, physical mobile devices, 200% zoom, high contrast, full contrast/accessibility audits and tests with real authors remain unverified. No WCAG conformance or usability improvement is claimed.
+
+The 52-case synthetic corpus tests French-first requests, a few English requests, ambiguity, forbidden actions, unknown ids and story/name/filename injection. CI must never call a real model. Later deterministic tests cover isolation, stale handling, dependent Undo, every risk level, turn idempotency, caps/rate limits, SSE ordering and browser lifecycle. Model and product safety are separate evidence.
+
+## 12. Delivery and exclusions
+
+Phase 0 publishes design/prototypes and the tool gate. Phase 1 implements the deterministic engine; phase 2 adds the shell, persisted streaming conversation, read tools and comic preparation behind the fallback flag; phase 3 adds comic retouch; phase 4 adds confirmed generation and author version choices; phase 5 delivers book parity; phase 6 retires editors and updates harness/responsible-AI documentation.
+
+Image understanding, speech-to-speech, collaboration, spatial lettering editing, fine-tuning, new image models and native mobile apps are excluded. The [spike](assistant-studio-spike.md) records measured evidence, initial intent schemas and provisional limits. The owner-directed fallback is not a measured native go.

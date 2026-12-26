@@ -4,6 +4,10 @@ Language: **English** | [Français](ux-design.fr.md)
 
 ## Scope and preview
 
+### Planned direction: conversational studio
+
+The owner-approved [conversational studio design](assistant-studio.md) and [standalone simulation](assistant-studio-prototype.html) explore one read-only artwork canvas plus one assistant for comics and books. This is **proposed, not implemented**, and does not replace the current frontend described below. The [phase-0 decision](assistant-studio-spike.md) records a native no-go and the owner-directed structured-intent fallback; existing editors remain a flagged fallback during transition.
+
 ### Approved palette
 
 The approved palette is applied to both the mockup and the Blazor frontend, reusing the existing light/dark comic background images. The light palette uses pale-blue primary buttons, slate-grey labels and cool paper surfaces. The dark palette uses electric-blue primary buttons, violet secondary labels and borders, and navy surfaces. Primary-action fills are separate from link and focus colors to preserve readable contrast. Radzen controls share the same semantic theme variables.

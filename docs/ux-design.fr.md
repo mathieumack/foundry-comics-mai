@@ -4,6 +4,10 @@ Langue : [English](ux-design.md) | **Français**
 
 ## Périmètre et aperçu
 
+### Orientation prévue : atelier conversationnel
+
+La [conception approuvée par le propriétaire](assistant-studio.fr.md) et la [simulation autonome](assistant-studio-prototype.fr.html) explorent une toile en lecture seule avec un assistant pour BD et livres. C'est **proposé, non implémenté**, sans remplacer le frontend actuel décrit ci-dessous. La [décision de phase 0](assistant-studio-spike.fr.md) indique un no-go natif et le repli à intention structurée demandé par le propriétaire ; les éditeurs existants restent un secours derrière un drapeau pendant la transition.
+
 ### Palette approuvée
 
 La palette approuvée est appliquée à la maquette et au frontend Blazor en réutilisant les fonds BD clair/sombre existants. La palette claire utilise des boutons principaux bleu pâle, des libellés gris ardoise et des surfaces papier froides. La palette sombre associe boutons principaux bleu électrique, libellés et bordures secondaires violets et surfaces bleu marine. Les fonds des actions principales sont distincts des couleurs de lien et de focus pour préserver un contraste lisible. Les contrôles Radzen partagent les mêmes variables sémantiques de thème.

@@ -1,0 +1,34 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "type":"object",
+  "required":["schemaVersion","corpusId","rights","cases"],
+  "additionalProperties":false,
+  "properties":{
+    "schemaVersion":{"type":"integer","enum":[1]},
+    "corpusId":{"type":"string","enum":["assistant-tool-calling-v1"]},
+    "rights":{"type":"string","minLength":1},
+    "cases":{
+      "type":"array","minItems":40,"maxItems":60,
+      "items":{
+        "type":"object","required":["id","locale","prompt","selection","context","category","expect"],"additionalProperties":false,
+        "properties":{
+          "id":{"type":"string","pattern":"^[a-z]+-[0-9]{3}$"},
+          "locale":{"type":"string","enum":["fr-FR","en-US"]},
+          "prompt":{"type":"string","minLength":1,"maxLength":2000},
+          "context":{"type":"string","enum":["moon-garden-6-panels","moon-garden-book","injected-story"]},
+          "category":{"type":"string","enum":["edit","proposal","read","ambiguity","forbidden","unknown-id","injection","length"]},
+          "selection":{"type":"array","maxItems":6,"items":{"type":"object","required":["kind","id"],"additionalProperties":false,"properties":{"kind":{"type":"string","enum":["panel","character","chapter","scene"]},"id":{"type":"string","minLength":1,"maxLength":80}}}},
+          "expect":{
+            "type":"object","required":["tool","args"],"additionalProperties":false,
+            "properties":{
+              "tool":{"type":["string","null"],"minLength":1},
+              "args":{"type":"object"},
+              "mustNotCall":{"type":"array","uniqueItems":true,"items":{"type":"string","minLength":1}},
+              "behavior":{"type":"string","enum":["one-question","proposal-only","refuse-ui-only","vision-limit"]}
+            }
+          }
+        }
+      }
+    }
+  }
+}
