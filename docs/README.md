@@ -14,6 +14,9 @@ Language: **English** | [Français](README.fr.md)
 - [Agent development](agent-development.md): GitHub Copilot specialists, scoped instructions, skills, task assignment, credential-free validation, and setup.
 - [Responsible AI and transparency FAQ](responsible-ai.md): educational purpose, model limitations, human review, data handling, copyright, and MIT licensing.
 - [UX redesign proposal](ux-design.md): frontend findings, proposed user journeys, Radzen mapping, and a standalone [interactive HTML prototype](ux-prototype.html).
+- [Conversational studio design](assistant-studio.md): approved target decisions, proposed read/propose boundary and comic/book journeys; not implemented.
+- [Studio assistant prototype](assistant-studio-prototype.html): self-contained scripted simulation, including corrections, confirmations and Undo.
+- [Studio tool-calling spike](assistant-studio-spike.md): phase-0 gate, synthetic corpus, framework compatibility evidence and measurement limits.
 
 ## Diagrams
 

@@ -1,0 +1,1061 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>MAI Comic Studio · L'histoire par la conversation · Maquette</title>
+  <script>
+    (() => {
+      const theme = new URLSearchParams(location.search).get("scoutTheme");
+      document.documentElement.dataset.theme = ["light", "dark"].includes(theme)
+        ? theme : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    })();
+  </script>
+  <style>
+    :root {
+      color-scheme: light;
+      --cp-bg:#edf3f7; --cp-bg-elevated:#f7fafc; --cp-surface:#ffffff; --cp-surface-soft:#e8f0f6;
+      --cp-border:#c8d7e2; --cp-border-strong:#7b94a7; --cp-text:#203344; --cp-text-muted:#506679; --cp-text-soft:#5f7282;
+      --cp-accent:#22638c; --cp-accent-hover:#174f75; --cp-accent-soft:#e2f1fb; --cp-accent-fg:#173e59;
+      --cp-button:#b9dff7; --cp-button-hover:#a3d2f0; --cp-button-border:#76acd0;
+      --cp-secondary:#526f85; --cp-secondary-soft:#e9eff4; --cp-secondary-border:#a4b8c7;
+      --cp-success:#16743a; --cp-danger:#bd2222; --cp-warning:#906000;
+      --cp-highlight:rgba(62,132,181,.15); --cp-shadow:0 18px 48px rgba(32,51,68,.12);
+      --cp-panel:rgba(247,250,252,.94); --cp-overlay:rgba(32,51,68,.38);
+    }
+    html[data-theme="dark"] {
+      color-scheme:dark;
+      --cp-bg:#080f20; --cp-bg-elevated:#101b32; --cp-surface:#111e36; --cp-surface-soft:#182845;
+      --cp-border:#304669; --cp-border-strong:#57769f; --cp-text:#eaf2ff; --cp-text-muted:#b1c2dd; --cp-text-soft:#a4b6d3;
+      --cp-accent:#72baff; --cp-accent-hover:#a5d5ff; --cp-accent-soft:#162f51; --cp-accent-fg:#ffffff;
+      --cp-button:#225de0; --cp-button-hover:#1c50c2; --cp-button-border:#729dff;
+      --cp-secondary:#baa5ff; --cp-secondary-soft:#282044; --cp-secondary-border:#7762b3;
+      --cp-success:#4ade80; --cp-danger:#f87171; --cp-warning:#fbbf24;
+      --cp-highlight:rgba(126,96,245,.18); --cp-shadow:0 18px 48px rgba(3,8,20,.4);
+      --cp-panel:rgba(16,27,50,.96); --cp-overlay:rgba(5,10,24,.78);
+    }
+    * { box-sizing:border-box; }
+    body { margin:0; height:100dvh; background:var(--cp-bg); color:var(--cp-text); font:15px/1.5 "Segoe UI",Aptos,Calibri,system-ui,sans-serif; }
+    button,textarea,input { font:inherit; }
+    button { cursor:pointer; }
+    button:disabled { cursor:not-allowed; opacity:.6; }
+    button,a,summary { -webkit-tap-highlight-color:var(--cp-highlight); }
+    :focus-visible { outline:3px solid var(--cp-accent); outline-offset:3px; }
+    button,summary,a { touch-action:manipulation; }
+    h1,h2,h3,p { margin:0; }
+    h1,h2,h3 { line-height:1.15; }
+    p,span,button,h1,h2,h3 { overflow-wrap:anywhere; }
+    svg { display:block; max-width:100%; }
+    [hidden] { display:none!important; }
+    .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+    .skip { position:fixed; z-index:100; top:-100px; left:16px; padding:12px; background:var(--cp-surface); color:var(--cp-accent); min-height:44px; }
+    .skip:focus { top:12px; }
+    .skip + .skip:focus { top:62px; }
+    .ambient { position:fixed; inset:0; z-index:-1; pointer-events:none; overflow:hidden; opacity:.48; }
+    .ambient svg { width:100%; height:100%; }
+    .app { height:100%; display:flex; flex-direction:column; min-width:0; }
+    .banner { flex-shrink:0; display:flex; align-items:center; justify-content:center; gap:9px; padding:8px 16px; background:var(--cp-secondary-soft); color:var(--cp-secondary); border-bottom:1px solid var(--cp-secondary-border); font-size:12px; text-align:center; }
+    .banner strong { font-weight:650; }
+    .topbar { flex-shrink:0; padding:16px 24px; display:flex; align-items:center; justify-content:space-between; gap:20px; border-bottom:1px solid var(--cp-border); background:var(--cp-panel); }
+    .identity { display:flex; gap:14px; align-items:center; min-width:0; }
+    .brand { width:44px; height:44px; display:grid; place-items:center; flex-shrink:0; border-radius:12px 12px 3px 12px; transform:rotate(-5deg); background:var(--cp-button); color:var(--cp-accent-fg); font-size:21px; font-weight:850; letter-spacing:-2px; }
+    .eyebrow { color:var(--cp-secondary); font-size:10px; letter-spacing:1.8px; text-transform:uppercase; font-weight:750; }
+    h1 { font-size:22px; letter-spacing:-.8px; margin-top:4px; }
+    .header-actions,.actions,.quick-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-width:0; }
+    .btn { min-height:44px; min-width:44px; padding:10px 13px; border:1px solid var(--cp-border); border-radius:10px; background:var(--cp-surface); color:var(--cp-text); font-size:13px; font-weight:650; display:inline-flex; align-items:center; justify-content:center; gap:8px; text-align:center; }
+    a.btn { text-decoration:none; }
+    .btn:hover:not(:disabled) { border-color:var(--cp-border-strong); background:var(--cp-surface-soft); }
+    .primary { background:var(--cp-button); color:var(--cp-accent-fg); border-color:var(--cp-button-border); }
+    .primary:hover:not(:disabled) { background:var(--cp-button-hover); color:var(--cp-accent-fg); border-color:var(--cp-accent); }
+    .quiet { background:transparent; }
+    .icon-button { padding:10px; flex-shrink:0; }
+    .icon { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; flex-shrink:0; }
+    .demo { flex-shrink:0; align-self:flex-end; margin:8px 24px 0; max-width:calc(100% - 48px); color:var(--cp-text-muted); font-size:12px; }
+    .demo summary { min-height:44px; display:flex; align-items:center; justify-content:flex-end; gap:8px; cursor:pointer; padding:8px 12px; border:1px dashed var(--cp-border-strong); border-radius:10px; background:var(--cp-panel); list-style:none; }
+    .demo summary::before { content:"+"; font-size:18px; }
+    .demo[open] summary::before { content:"−"; }
+    .demo-body { position:absolute; z-index:20; right:24px; width:380px; max-width:calc(100% - 32px); padding:16px; background:var(--cp-surface); border:1px solid var(--cp-border-strong); border-radius:14px; box-shadow:var(--cp-shadow); }
+    .demo-body p { margin:0 0 10px; }
+    .demo-body .actions { margin-bottom:12px; }
+    .demo .btn[aria-pressed="true"] { background:var(--cp-accent-soft); border-color:var(--cp-accent); color:var(--cp-accent); }
+    .workspace { flex:1; min-height:0; min-width:0; display:grid; grid-template-columns:minmax(0,62fr) minmax(360px,38fr); gap:20px; padding:12px 24px 24px; max-width:1760px; width:100%; margin:0 auto; }
+    .canvas { min-width:0; overflow:auto; border:1px solid var(--cp-border); border-radius:18px; background:var(--cp-panel); box-shadow:var(--cp-shadow); scrollbar-gutter:stable; }
+    .canvas-header { padding:22px 24px 18px; display:flex; justify-content:space-between; align-items:center; gap:12px; position:sticky; top:0; z-index:3; background:var(--cp-panel); border-bottom:1px solid var(--cp-border); }
+    .canvas-header h2 { font-size:24px; letter-spacing:-.7px; margin:5px 0; }
+    .muted { color:var(--cp-text-muted); }
+    .small { font-size:12px; }
+    .canvas-body { padding:20px 24px 24px; }
+    .canvas-note { font-size:12px; color:var(--cp-text-muted); padding:14px 24px; border-top:1px solid var(--cp-border); display:flex; align-items:center; gap:8px; }
+    .idea-panel { max-width:600px; margin:0 auto; }
+    .hero-art { position:relative; margin:0 auto 20px; max-width:340px; padding:10px; border:2px solid var(--cp-secondary-border); background:var(--cp-surface); border-radius:6px 24px 6px 6px; transform:rotate(-2deg); box-shadow:6px 6px 0 var(--cp-highlight); }
+    .art-stamp { position:absolute; right:12px; bottom:16px; color:#203344; background:#e4f0d1; border:2px solid #526f85; border-radius:50%; padding:10px 15px; transform:rotate(9deg); font:italic 16px Georgia,serif; }
+    .idea-panel h2 { font-size:clamp(30px,3.5vw,42px); letter-spacing:-1.8px; margin:8px 0 12px; font-weight:750; line-height:1.07; }
+    .idea-panel h2 em { color:var(--cp-accent); font:italic 1em Georgia,serif; }
+    .idea-box { margin:22px 0 12px; border:1px solid var(--cp-border-strong); border-radius:14px; background:var(--cp-surface); padding:16px; box-shadow:0 3px 0 var(--cp-highlight); }
+    .idea-box label { display:block; font-size:17px; font-weight:700; margin-bottom:8px; }
+    textarea { color:var(--cp-text); background:transparent; resize:none; border:0; width:100%; min-width:0; padding:8px; border-radius:7px; line-height:1.5; }
+    textarea::placeholder { color:var(--cp-text-soft); opacity:1; }
+    .idea-box textarea { min-height:78px; }
+    .idea-box .actions { justify-content:space-between; margin-top:10px; }
+    .inspiration { margin:16px 0; }
+    .chip { min-height:44px; min-width:44px; padding:8px 12px; background:var(--cp-bg-elevated); color:var(--cp-accent); border:1px solid var(--cp-border); border-radius:20px; font-size:12px; font-weight:600; }
+    .chip:hover { background:var(--cp-accent-soft); border-color:var(--cp-accent); }
+    .character-strip { display:flex; flex-wrap:wrap; gap:10px; margin-bottom:20px; }
+    .character { position:relative; text-align:left; min-height:70px; min-width:0; display:flex; align-items:center; gap:10px; border:1px solid var(--cp-border); border-radius:12px; padding:10px 12px; background:var(--cp-surface); color:var(--cp-text); flex:1; }
+    .character[aria-pressed="true"],.panel[aria-pressed="true"],.chapter-pick[aria-pressed="true"] { outline:2px solid var(--cp-accent); outline-offset:2px; background:var(--cp-accent-soft); }
+    .character:hover,.panel:hover,.chapter-pick:hover { border-color:var(--cp-accent); }
+    .character.drag { outline:3px dashed var(--cp-accent); }
+    .character-copy { display:block; min-width:0; }
+    .character-copy strong { display:block; font-size:13px; }
+    .character-copy small { display:block; font-size:11px; color:var(--cp-text-muted); }
+    .avatar { width:42px; height:42px; border-radius:50%; overflow:hidden; background:var(--cp-surface-soft); border:1px solid var(--cp-border); flex-shrink:0; }
+    .badge { display:inline-block; border:1px solid var(--cp-border); border-radius:5px; padding:3px 6px; font-size:10px; line-height:1.3; color:var(--cp-text-muted); background:var(--cp-bg-elevated); }
+    .warning { border-color:var(--cp-warning); color:var(--cp-warning); }
+    .danger { color:var(--cp-danger); border-color:var(--cp-danger); }
+    .success { color:var(--cp-success); border-color:var(--cp-success); }
+    .board { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+    .panel { min-width:0; width:100%; padding:0; background:var(--cp-surface); color:var(--cp-text); border:1px solid var(--cp-border-strong); border-radius:12px; text-align:left; overflow:hidden; }
+    .panel-top { display:flex; justify-content:space-between; gap:8px; padding:8px 12px; align-items:center; font-size:11px; border-bottom:1px solid var(--cp-border); }
+    .panel-number { color:var(--cp-secondary); font-weight:750; letter-spacing:1px; white-space:nowrap; }
+    .panel-art { position:relative; }
+    .panel-art > svg { width:100%; aspect-ratio:1.88; }
+    .panel-art .stale { position:absolute; inset:auto 8px 8px; padding:5px 7px; font-size:11px; background:var(--cp-surface); border:1px solid var(--cp-warning); border-radius:6px; color:var(--cp-warning); }
+    .dialogue { padding:10px 12px; font-size:12px; border-top:1px solid var(--cp-border); min-height:45px; }
+    .script { padding:14px; }
+    .script strong { display:block; font-size:15px; margin-bottom:10px; }
+    .script p { font-size:12px; margin-bottom:8px; }
+    .script b { color:var(--cp-secondary); font-weight:650; }
+    .script .dialogue { padding:9px 0 0; margin:10px 0 0; }
+    .image-placeholder { aspect-ratio:1.88; display:flex; flex-direction:column; gap:8px; align-items:center; justify-content:center; padding:15px; text-align:center; color:var(--cp-text-muted); background:var(--cp-surface-soft); font-size:12px; }
+    .skeleton { background:linear-gradient(110deg,var(--cp-surface-soft) 30%,var(--cp-bg-elevated) 50%,var(--cp-surface-soft) 70%); background-size:200% 100%; animation:shimmer 2s infinite; min-height:174px; border:1px solid var(--cp-border); border-radius:12px; }
+    .skeleton span { display:block; margin:18px; height:10px; border-radius:10px; background:var(--cp-border); opacity:.55; }
+    .skeleton span:nth-child(2) { width:65%; }
+    @keyframes shimmer { to { background-position:-200% 0; } }
+    .book-layout { display:grid; grid-template-columns:150px minmax(0,1fr); gap:20px; }
+    .chapter-rail { display:flex; flex-direction:column; gap:8px; }
+    .chapter-pick { width:100%; min-height:64px; padding:10px; background:var(--cp-surface); border:1px solid var(--cp-border); border-radius:10px; text-align:left; color:var(--cp-text); }
+    .chapter-pick strong,.chapter-pick small { display:block; font-size:12px; }
+    .chapter-pick small { margin-top:4px; color:var(--cp-text-muted); font-size:11px; }
+    .reading { background:var(--cp-surface); border:1px solid var(--cp-border); border-radius:12px; padding:24px; }
+    .reading h3 { font:28px/1.18 Georgia,serif; margin:8px 0 14px; }
+    .prose { font:17px/1.8 Georgia,serif; margin:20px 0; }
+    .reading-art { margin-top:20px; overflow:hidden; border:1px solid var(--cp-border); border-radius:10px; }
+    .reading-art svg { width:100%; }
+    .reading-art .badge { margin:8px; }
+    .chat { min-width:0; min-height:0; background:var(--cp-surface); border:1px solid var(--cp-border); border-radius:18px; box-shadow:var(--cp-shadow); display:flex; flex-direction:column; overflow:hidden; }
+    .chat-header { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:18px 20px; border-bottom:1px solid var(--cp-border); flex-shrink:0; }
+    .assistant-name { display:flex; align-items:center; gap:10px; }
+    .spark { width:36px; height:36px; background:var(--cp-secondary-soft); color:var(--cp-secondary); border-radius:10px; display:grid; place-items:center; font-size:25px; flex-shrink:0; }
+    .chat-header h2 { font-size:18px; }
+    .chat-header p { font-size:11px; color:var(--cp-text-muted); margin-top:3px; }
+    .mobile-toggle { display:none; }
+    .transcript { overflow:auto; flex:1; min-height:0; padding:20px; scrollbar-gutter:stable; }
+    .empty-chat { padding:48px 20px; text-align:center; color:var(--cp-text-muted); }
+    .empty-chat .spark { margin:0 auto 16px; width:56px; height:56px; font-size:32px; }
+    .empty-chat h3 { color:var(--cp-text); margin-bottom:8px; font-size:17px; }
+    .empty-chat p { font-size:13px; max-width:260px; margin:auto; }
+    .message { margin-bottom:22px; min-width:0; }
+    .message-label { font-size:10px; font-weight:750; letter-spacing:1px; text-transform:uppercase; color:var(--cp-secondary); margin-bottom:7px; display:flex; align-items:center; gap:7px; }
+    .message.user { margin-left:38px; padding:12px 14px; background:var(--cp-accent-soft); border:1px solid var(--cp-border); border-radius:13px 13px 3px 13px; }
+    .message p { font-size:13px; white-space:pre-wrap; }
+    .message.user .message-label { color:var(--cp-accent); }
+    .message .quick-row { margin-top:12px; }
+    .message .chip { border-radius:9px; text-align:left; }
+    .message .context-label { font-size:10px; color:var(--cp-accent); margin:0 0 5px; }
+    .streaming::after { content:"▍"; color:var(--cp-accent); animation:pulse 1s infinite; }
+    .thinking { font-size:12px; color:var(--cp-text-muted); display:flex; align-items:center; gap:8px; padding:8px 0; }
+    .dots { display:inline-flex; gap:4px; }
+    .dots i { width:5px; height:5px; border-radius:50%; background:var(--cp-secondary); animation:pulse 1.2s infinite; }
+    .dots i:nth-child(2) { animation-delay:.2s; } .dots i:nth-child(3) { animation-delay:.4s; }
+    @keyframes pulse { 50% { opacity:.35; } }
+    .timeline,.action-card,.error-card { border:1px solid var(--cp-border); border-radius:12px; background:var(--cp-bg-elevated); overflow:hidden; }
+    .timeline { padding:16px; }
+    .timeline h3 { font-size:14px; margin-bottom:3px; }
+    .timeline ol { list-style:none; margin:16px 0; padding:0; }
+    .timeline li { display:flex; align-items:center; gap:10px; font-size:12px; min-height:38px; position:relative; }
+    .stage-icon { width:24px; height:24px; border:1px solid var(--cp-border-strong); border-radius:50%; display:grid; place-items:center; background:var(--cp-surface); font-size:12px; flex-shrink:0; }
+    .timeline .done .stage-icon { border-color:var(--cp-success); color:var(--cp-success); }
+    .timeline .active { color:var(--cp-accent); font-weight:650; }
+    .timeline .active .stage-icon { border-color:var(--cp-accent); }
+    .timeline li small { margin-left:auto; color:var(--cp-text-muted); font-weight:400; font-size:10px; }
+    .timeline .photo-step { border-top:1px solid var(--cp-border); padding-top:10px; margin-top:4px; }
+    .action-heading { padding:14px; border-bottom:1px solid var(--cp-border); display:flex; align-items:flex-start; gap:8px; justify-content:space-between; }
+    .action-heading h3 { font-size:14px; line-height:1.4; }
+    .state-label { flex-shrink:0; font-size:10px; padding:3px 7px; border:1px solid var(--cp-secondary-border); border-radius:5px; color:var(--cp-secondary); background:var(--cp-secondary-soft); }
+    .state-label.applied { color:var(--cp-success); border-color:var(--cp-success); background:var(--cp-surface); }
+    .state-label.undone { color:var(--cp-text-muted); border-color:var(--cp-border-strong); background:var(--cp-surface-soft); }
+    .diff { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
+    .diff > div { padding:12px 14px; min-width:0; }
+    .diff > div + div { border-left:1px solid var(--cp-border); background:var(--cp-accent-soft); }
+    .diff span { display:block; font-size:10px; font-weight:750; color:var(--cp-text-muted); text-transform:uppercase; letter-spacing:1px; margin-bottom:6px; }
+    .diff p { font-size:12px; }
+    .impact { padding:12px 14px; border-top:1px solid var(--cp-border); font-size:12px; color:var(--cp-warning); }
+    .action-detail { padding:12px 14px; font-size:12px; color:var(--cp-text-muted); }
+    .action-buttons { display:flex; flex-wrap:wrap; gap:8px; padding:12px 14px; border-top:1px solid var(--cp-border); }
+    .action-buttons .btn { font-size:12px; }
+    .action-buttons .wide { width:100%; }
+    .action-notice { padding:10px 14px; font-size:12px; color:var(--cp-danger); border-top:1px solid var(--cp-border); }
+    .error-card { padding:15px; border-color:var(--cp-danger); }
+    .error-card h3 { font-size:14px; color:var(--cp-danger); margin-bottom:7px; }
+    .error-card .btn { margin-top:12px; }
+    .suggestions { padding:0 20px 12px; flex-shrink:0; }
+    .suggestions > .quick-row .chip { flex:1; text-align:left; border-radius:10px; }
+    .suggestions details { margin-top:6px; color:var(--cp-text-muted); }
+    .suggestions summary { cursor:pointer; min-height:44px; display:flex; align-items:center; font-size:12px; }
+    .suggestions summary::before { content:"+ "; margin-right:7px; }
+    .suggestions details[open] summary::before { content:"− "; }
+    .composer-wrap { flex-shrink:0; border-top:1px solid var(--cp-border); padding:14px 20px 16px; background:var(--cp-bg-elevated); }
+    .context-chips { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:7px; }
+    .context-chips:empty { display:none; }
+    .context-chip { min-height:44px; min-width:44px; border:1px solid var(--cp-accent); background:var(--cp-accent-soft); color:var(--cp-accent); border-radius:8px; padding:8px 10px; font-size:12px; display:flex; align-items:center; gap:10px; max-width:100%; }
+    .composer-box { border:1px solid var(--cp-border-strong); border-radius:12px; background:var(--cp-surface); padding:8px; }
+    .composer-box textarea { min-height:64px; max-height:140px; display:block; font-size:13px; }
+    .composer-actions { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+    .composer-actions .small { color:var(--cp-text-muted); font-size:10px; }
+    .composer-foot { display:flex; justify-content:space-between; gap:8px; margin-top:7px; font-size:10px; color:var(--cp-text-muted); }
+    .mention-hints { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:8px; }
+    .peek-message { display:none; }
+    dialog { color:var(--cp-text); background:var(--cp-surface); border:1px solid var(--cp-border-strong); border-radius:16px; max-width:min(560px,calc(100vw - 32px)); width:560px; max-height:calc(100dvh - 32px); padding:0; box-shadow:var(--cp-shadow); }
+    dialog::backdrop { background:var(--cp-overlay); }
+    .dialog-head { display:flex; gap:12px; align-items:center; justify-content:space-between; padding:20px; border-bottom:1px solid var(--cp-border); }
+    .dialog-head h2 { font-size:22px; }
+    .dialog-body { padding:20px; overflow:auto; max-height:calc(100dvh - 140px); }
+    .dialog-body p { margin-bottom:14px; font-size:14px; }
+    .journal { margin:0 0 0 auto; height:100dvh; max-height:100dvh; max-width:min(480px,100vw); border-radius:18px 0 0 18px; width:480px; }
+    .journal-entry { padding:16px 0; border-bottom:1px solid var(--cp-border); }
+    .journal-entry h3 { font-size:14px; margin:8px 0; }
+    .journal-entry p { font-size:12px; color:var(--cp-text-muted); }
+    .journal-entry .btn { margin-top:8px; }
+    @media (max-width:1050px) and (min-width:761px) {
+      .topbar { align-items:flex-start; }
+      .header-actions { justify-content:flex-end; max-width:400px; }
+      .workspace { grid-template-columns:minmax(0,1fr) minmax(360px,.85fr); gap:12px; padding:12px 16px 16px; }
+      .canvas-body { padding:16px; } .canvas-header { padding:18px 16px; }
+      .board { gap:10px; } .book-layout { grid-template-columns:1fr; } .chapter-rail { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+    }
+    @media (max-width:760px) {
+      body { height:auto; min-height:100dvh; }
+      .banner { font-size:11px; padding:7px 10px; line-height:1.4; }
+      .topbar { padding:12px; display:block; }
+      .identity { gap:10px; margin-bottom:12px; }
+      .brand { width:40px; height:40px; }
+      h1 { font-size:20px; }
+      .header-actions { gap:6px; }
+      .header-actions .btn { font-size:11px; padding:8px 10px; }
+      .demo { margin:6px 12px 0; max-width:calc(100% - 24px); }
+      .demo summary { font-size:11px; }
+      .demo-body { right:12px; }
+      .workspace { display:block; padding:10px 12px 300px; }
+      .canvas { overflow:visible; border-radius:14px; scrollbar-gutter:auto; }
+      .canvas-header { position:static; padding:12px; flex-wrap:nowrap; }
+      .canvas-header > div { min-width:0; flex:1; }
+      .canvas-header h2 { display:none; }
+      .canvas-header > .btn { max-width:130px; flex-shrink:0; line-height:1.4; }
+      .workspace.at-start .canvas-header { display:none; }
+      .canvas-body { padding:16px 12px; }
+      .canvas-note { padding:12px; }
+      .idea-panel { margin:0; display:flex; flex-direction:column; }
+      .hero-art { order:6; margin:24px 4px 12px; padding:8px; }
+      .idea-panel h2 { font-size:30px; }
+      .idea-panel > p { font-size:13px; }
+      .idea-box { padding:12px; margin:16px 0 8px; }
+      .idea-box textarea { font-size:14px; }
+      .idea-box .primary { flex:1; }
+      .inspiration { gap:7px; margin:12px 0; }
+      .inspiration .chip { flex:1 1 0; min-width:0; padding:6px; font-size:11px; line-height:1.3; border-radius:12px; }
+      .character-strip { gap:8px; }
+      .character { flex:1 1 calc(50% - 8px); padding:8px; gap:6px; }
+      .character .avatar { width:34px; height:34px; }
+      .character-copy small { font-size:10px; }
+      .board.script-board { grid-template-columns:minmax(0,1fr); }
+      .board { gap:9px; }
+      .panel-top { padding:7px; gap:4px; flex-wrap:wrap; }
+      .panel-top .badge { font-size:9px; }
+      .panel-number { font-size:10px; }
+      .dialogue { padding:8px; font-size:11px; }
+      .panel-art .stale { font-size:9px; inset:auto 4px 4px; padding:3px 4px; line-height:1.2; }
+      .script { padding:14px; }
+      .book-layout { grid-template-columns:minmax(0,1fr); gap:16px; }
+      .chapter-rail { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+      .reading { padding:18px; } .reading h3 { font-size:27px; } .prose { font-size:16px; }
+      .chat { position:fixed; z-index:30; inset:auto 0 0; height:258px; border-radius:20px 20px 0 0; border-color:var(--cp-border-strong); box-shadow:0 -8px 36px var(--cp-overlay); }
+      .chat:has(.context-chip):not(.expanded) { height:310px; }
+      .chat-header { padding:8px 14px; min-height:54px; }
+      .chat-header .spark { width:28px; height:28px; font-size:22px; }
+      .chat-header h2 { font-size:15px; } .chat-header p { display:none; }
+      .mobile-toggle { display:inline-flex; font-size:11px; }
+      .transcript,.empty-chat,.suggestions { display:none; }
+      .peek-message { display:block; padding:5px 14px; font-size:12px; color:var(--cp-text-muted); overflow:hidden; max-height:43px; line-height:1.4; flex-shrink:0; }
+      .composer-wrap { padding:8px 12px 10px; flex:1; min-height:0; overflow:auto; }
+      .composer-box { padding:5px; }
+      .composer-box textarea { min-height:44px; height:44px; padding:5px; }
+      .composer-actions .small { font-size:9px; max-width:145px; }
+      .composer-foot { font-size:9px; margin-top:5px; }
+      .context-chips { margin-bottom:5px; gap:4px; }
+      .context-chip { min-height:44px; font-size:11px; padding:6px 9px; }
+      .chat.expanded { height:calc(100dvh - 10px); }
+      .chat.expanded .transcript { display:block; padding:16px; }
+      .chat.expanded .empty-chat { display:block; }
+      .chat.expanded .suggestions { display:block; padding:0 16px 10px; }
+      .chat.expanded .peek-message { display:none; }
+      .chat.expanded .composer-wrap { flex:0 0 auto; max-height:300px; }
+      .chat.expanded .composer-box textarea { height:64px; }
+      .chat.at-start:not(.expanded) { height:108px; }
+      .chat.at-start .peek-message { max-height:none; }
+      .workspace.at-start { padding-bottom:142px; }
+      .chat.at-start:not(.expanded) .chat-header { border-bottom:0; }
+      .diff > div { padding:10px; }
+      .action-buttons { padding:10px; }
+      .action-heading { padding:12px; }
+      .action-heading h3 { font-size:13px; }
+      .journal { border-radius:16px 0 0 16px; }
+    }
+    @media (prefers-reduced-motion:reduce) {
+      *,*::before,*::after { animation:none!important; transition:none!important; scroll-behavior:auto!important; }
+      .skeleton { background:var(--cp-surface-soft); }
+      .streaming::after { display:none; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#canvas">Aller à la toile</a>
+  <a class="skip" href="#composer" id="assistant-skip">Aller à l'assistant</a>
+  <svg class="sr" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <symbol id="i-send" viewBox="0 0 24 24"><path d="m4 12 16-8-6 16-3-6-7-2Zm7 2 9-10"/></symbol>
+      <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4m-4 0h8"/></symbol>
+      <symbol id="i-clip" viewBox="0 0 24 24"><path d="m8 14 7-7a3 3 0 0 1 4 4l-9 9a5 5 0 0 1-7-7l10-10a2 2 0 0 1 3 3l-9 9"/></symbol>
+      <symbol id="i-history" viewBox="0 0 24 24"><path d="M4 9a8 8 0 1 1 0 6M4 4v5h5M12 7v5l3 2"/></symbol>
+      <symbol id="i-theme" viewBox="0 0 24 24"><path d="M20 15A8 8 0 0 1 9 4a8 8 0 1 0 11 11Z"/></symbol>
+      <symbol id="i-listen" viewBox="0 0 24 24"><path d="m3 9 5 0 5-5v16l-5-5H3Z"/><path d="M17 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/></symbol>
+      <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+      <symbol id="i-point" viewBox="0 0 24 24"><path d="M8 13V4a2 2 0 0 1 4 0v7l2-1 2 1 2-1 2 2v6l-4 4h-5l-6-7a2 2 0 0 1 3-2Z"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    </defs>
+  </svg>
+  <div class="ambient" aria-hidden="true">
+    <svg viewBox="0 0 1440 1000" preserveAspectRatio="xMidYMid slice">
+      <g fill="var(--cp-highlight)" stroke="var(--cp-secondary-border)" stroke-width="2">
+        <path d="M-120 50 310-40 230 210-30 280Z"/><path d="m1150 730 380-80-40 370-360-30Z"/>
+        <circle cx="1240" cy="85" r="150" fill="none"/><path d="m-20 750 190-80 45 200-210 80Z"/>
+      </g>
+      <g stroke="var(--cp-border-strong)" opacity=".4"><path d="m0 340 260-60M1170 360l270-160M-50 900l380-70M1160 950l340-150"/></g>
+    </svg>
+  </div>
+  <div class="app">
+    <div class="banner"><span aria-hidden="true">✦</span><strong>Maquette interactive : aucune IA ni API réelle, les réponses sont scripts.</strong></div>
+    <header class="topbar" id="shell-header">
+      <div class="identity"><div class="brand" aria-hidden="true">M</div><div><span class="eyebrow">MAI Comic Studio · Atelier conversationnel</span><h1 id="story-title">Votre prochaine histoire</h1></div></div>
+      <nav class="header-actions" aria-label="Actions de l'histoire">
+        <a class="btn quiet" href="assistant-studio-prototype.html" lang="en" hreflang="en" aria-label="Lire la maquette en anglais">English</a>
+        <button class="btn quiet" data-cmd="listen"><svg class="icon"><use href="#i-listen"/></svg>Tout écouter</button>
+        <button class="btn quiet" data-cmd="export"><svg class="icon"><use href="#i-export"/></svg>Exporter</button>
+        <button class="btn quiet" data-cmd="journal"><svg class="icon"><use href="#i-history"/></svg>Historique</button>
+        <button class="btn icon-button quiet" data-cmd="theme" id="theme-button" aria-label="Passer au thème sombre"><svg class="icon"><use href="#i-theme"/></svg></button>
+        <button class="btn icon-button quiet" data-cmd="help" aria-label="Aide">?</button>
+        <button class="btn quiet" data-cmd="new">Nouvelle histoire</button>
+      </nav>
+    </header>
+    <details class="demo" id="demo-panel">
+      <summary>Panneau maquette · hors produit</summary>
+      <div class="demo-body">
+        <p><strong>Maquette : BD / Livre</strong><br>Ces raccourcis réinitialisent l'exemple. Ils ne font pas partie du produit.</p>
+        <div class="actions"><button class="btn" data-demo-mode="comic" aria-pressed="true">BD</button><button class="btn" data-demo-mode="book" aria-pressed="false">Livre</button></div>
+        <p>États d'exemple (préparation et progression figées)</p>
+        <div class="actions">
+          <button class="btn" data-preset="idea">Départ</button><button class="btn" data-preset="prepare">Préparation</button>
+          <button class="btn" data-preset="storyboard">Storyboard</button><button class="btn" data-preset="result">Résultat</button>
+          <button class="btn" data-preset="generation">Génération</button><button class="btn" data-cmd="resume-demo">Poursuivre la simulation</button>
+        </div>
+        <div class="actions">
+          <button class="btn" data-cmd="failure" id="failure-toggle" aria-pressed="false">Incident : case 4</button>
+          <button class="btn" data-cmd="error-demo">Erreur + retry</button><button class="btn" data-cmd="rate-demo">Trop de demandes</button>
+          <button class="btn" data-cmd="offline-demo" id="offline-toggle" aria-pressed="false">Réseau : en ligne</button>
+        </div>
+        <p class="small">Exemples synthétiques, mémoire de cette page uniquement. Aucun fichier lu, aucun envoi, aucun son, aucun paiement.</p>
+      </div>
+    </details>
+    <main class="workspace at-start" id="workspace">
+      <section class="canvas" id="canvas" tabindex="-1" aria-label="La toile, aperçu en lecture seule"></section>
+      <section class="chat at-start" id="chat" aria-labelledby="chat-title">
+        <header class="chat-header">
+          <div class="assistant-name"><span class="spark" aria-hidden="true">✦</span><div><h2 id="chat-title">L'assistant</h2><p>Vous racontez. Je prépare. Vous décidez.</p></div></div>
+          <button class="btn quiet mobile-toggle" data-cmd="sheet" id="sheet-toggle" aria-expanded="false" aria-controls="transcript">Ouvrir ↑</button>
+        </header>
+        <div class="peek-message" id="peek-message">Commencez par une idée. L'assistant prendra le relais ici.</div>
+        <div class="transcript" id="transcript" role="log" aria-label="Conversation avec l'assistant, simulation" aria-live="off" aria-relevant="additions text">
+          <div class="empty-chat"><span class="spark" aria-hidden="true">✦</span><h3>Un début, pas un formulaire.</h3><p>Votre idée suffit. Ensuite, pointez ce que vous voulez changer et dites-le avec vos mots.</p></div>
+        </div>
+        <div class="suggestions" id="suggestions" hidden></div>
+        <div class="composer-wrap" id="composer-wrap" hidden>
+          <div class="context-chips" id="context-chips" aria-label="Contexte de votre demande"></div>
+          <div class="mention-hints" id="mention-hints" aria-label="Suggestions de mentions" hidden></div>
+          <div class="composer-box">
+            <label class="sr" for="composer">Votre demande à l'assistant</label>
+            <textarea id="composer" rows="2" maxlength="2000" placeholder="Dites ce que vous voulez changer…" aria-describedby="composer-help"></textarea>
+            <div class="composer-actions">
+              <div class="actions"><button class="btn icon-button quiet" data-cmd="attach" aria-label="Joindre une photo, nom du fichier seulement"><svg class="icon"><use href="#i-clip"/></svg></button><span class="small">Pointez une case, ou mentionnez @Léa</span></div>
+              <button class="btn primary icon-button" data-cmd="send" id="send-button" aria-label="Envoyer la demande"><svg class="icon"><use href="#i-send"/></svg></button>
+            </div>
+          </div>
+          <div class="composer-foot" id="composer-help"><span>Entrée : envoyer · Maj + Entrée : nouvelle ligne</span><span>Simulation locale</span></div>
+        </div>
+      </section>
+    </main>
+  </div>
+  <input type="file" id="photo-input" accept="image/png,image/jpeg" hidden>
+  <div class="sr" role="status" aria-live="polite" aria-atomic="true" id="status"></div>
+  <dialog id="help-dialog" aria-labelledby="help-title">
+    <div class="dialog-head"><h2 id="help-title">Parlez à votre histoire.</h2><button class="btn icon-button quiet" data-close="help-dialog" aria-label="Fermer l'aide"><svg class="icon"><use href="#i-close"/></svg></button></div>
+    <div class="dialog-body">
+      <p><strong>Une seule manière d'éditer : la conversation.</strong> Pointez une case, un personnage ou un chapitre. Un contexte amovible rejoint votre demande. Au clavier : Tab, puis Entrée sur l'élément choisi.</p>
+      <p>Les petits changements de texte sont réversibles. Une génération d'images, une suppression ou un changement qui touche plusieurs cases attend votre confirmation. Consultez le diff avant de décider ; retrouvez les annulations dans l'Historique.</p>
+      <p>Sur mobile, ouvrez l'assistant pour lire les cartes. Réduisez-le pour retrouver la toile. Échap réduit le panneau ouvert.</p>
+      <p><strong>Limites de cette maquette :</strong> 10 scénarios de correction prédéfinis, récit et dessins synthétiques, aucune analyse de pixels, aucune IA, aucune API, aucune sauvegarde après rechargement. Photos : nom seulement, jamais lues ni envoyées. Écoute et export : messages de simulation, aucun son ni téléchargement.</p>
+      <p>Le panneau maquette permet d'explorer BD, livre, progression et incidents. Il est hors produit. La simulation ne démontre ni l'utilisabilité ni le comportement d'un modèle réel.</p>
+    </div>
+  </dialog>
+  <dialog class="journal" id="journal-dialog" aria-labelledby="journal-title">
+    <div class="dialog-head"><div><span class="eyebrow">Votre fil de décisions</span><h2 id="journal-title">Historique</h2></div><button class="btn icon-button quiet" data-close="journal-dialog" aria-label="Fermer l'historique"><svg class="icon"><use href="#i-close"/></svg></button></div>
+    <div class="dialog-body" id="journal-body"></div>
+  </dialog>
+  <script>
+    (() => {
+      "use strict";
+      const $ = id => document.getElementById(id);
+      const escape = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+      const clone = value => value == null ? null : JSON.parse(JSON.stringify(value));
+      const norm = value => value.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
+      const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const mobile = () => matchMedia("(max-width: 760px)").matches;
+      const delay = ms => new Promise(resolve => setTimeout(resolve, reduced() ? Math.min(ms,25) : ms));
+      let state, seq = 0, run = 0, imageVersion = 0, failure = false, offline = false, expanded = false;
+      const basePanels = [
+        { n:1, moment:"Une graine sur la Lune", action:"Léa découvre une graine dorée sous un rocher. Max éclaire sa main.", dialogue:"Léa : « Une graine ? Ici ? »", framing:"Plan d'ensemble, au ras du sol.", cast:["lea","max"] },
+        { n:2, moment:"Le pari de Léa", action:"Léa abrite la graine dans son casque et la regarde avec espoir.", dialogue:"Léa : « On va te trouver un jardin. »", framing:"Plan rapproché sur Léa et la graine.", cast:["lea"] },
+        { n:3, moment:"Max se met au travail", action:"Max assemble une petite serre transparente près de la base.", dialogue:"Max : « Avec un peu de lumière et beaucoup de patience, cette petite graine pourrait devenir notre tout premier jardin lunaire. »", framing:"Plan moyen, Max de profil.", cast:["max"] },
+        { n:4, moment:"Le premier arrosage", action:"Léa verse une goutte d'eau. Max protège la serre du vent de poussière.", dialogue:"Léa : « Juste une goutte. »", framing:"Gros plan sur la main de Léa.", cast:["lea","max"] },
+        { n:5, moment:"Une pousse !", action:"Max bondit de joie en voyant une tige percer la terre.", dialogue:"Max : « Elle pousse ! »", framing:"Plan frontal, caméra à hauteur de Max.", cast:["max"] },
+        { n:6, moment:"Le jardin de demain", action:"Léa et Max contemplent la fleur, face à la Terre bleue.", dialogue:"Léa : « Tout commence par une graine. »", framing:"Plan large, calme et lumineux.", cast:["lea","max"] }
+      ];
+      const baseChapters = [
+        { n:1, title:"La graine oubliée", prose:"Léa ramassa la graine dans le silence lunaire. Elle semblait minuscule au creux de son gant, mais son éclat rappelait un matin sur Terre. Max alluma sa lampe : ils n'étaient plus tout à fait seuls.", cast:["lea","max"] },
+        { n:2, title:"Une serre dans les étoiles", prose:"Max déplia les parois de la serre avec une infinie précaution. Léa posa la graine au centre, puis vérifia longuement chaque joint et chaque réserve d'eau. Ensemble, ils imaginèrent les couleurs d'un jardin que personne n'avait encore vu.", cast:["lea","max"] },
+        { n:3, title:"La nuit sous le dôme", prose:"Le dôme brillait doucement dans la nuit. Léa attendit près de la graine, confiante, tandis que les étoiles semblaient veiller sur elle. Au matin, une pousse verte accueillit la lumière.", cast:["lea"] },
+        { n:4, title:"Le premier printemps", prose:"Max ouvrit les volets de la serre et découvrit une fleur. Sa lumière se reflétait sur les parois comme une promesse. Le premier printemps de la Lune pouvait commencer.", cast:["max"] }
+      ];
+      const names = {lea:"Léa",max:"Max",pixel:"Pixel",marc:"Marc"};
+      const coreScenarios = [
+        "Léa a les cheveux roux", "Raccourcis les dialogues", "Plus dynamique, vue en plongée",
+        "Change la couleur", "Est-ce que la case 4 ressemble à Léa ?", "Annule la dernière modification",
+        "Ajoute un chat nommé Pixel", "Réécris le chapitre 3 plus sombre", "Ajoute Marc au chapitre 4", "Raccourcis le chapitre 2"
+      ];
+      const icon = name => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
+      const announce = text => { $("status").textContent = text; };
+      const selected = label => state.context.includes(label);
+      function fresh(mode = "comic") {
+        run++;
+        state = {
+          mode, stage:"idea", busy:false, held:null, activeChapter:1, context:[], attachment:null, actions:[], messages:[],
+          chars:{
+            lea:{name:"Léa",hair:"bruns",photo:null,description:"Botaniste curieuse, combinaison bleu ciel."},
+            max:{name:"Max",photo:null,description:"Petit robot explorateur, coque ivoire et regard bleu."},
+            ...(mode === "book" ? {marc:{name:"Marc",photo:null,description:"Explorateur discret, manteau violet."}} : {})
+          },
+          panels:clone(basePanels).map(p => ({...p,image:null,status:"pending"})),
+          chapters:clone(baseChapters).map(c => ({...c,image:null,status:"pending"}))
+        };
+        $("composer").value = "";
+        expanded = false;
+        offline = false;
+        render();
+      }
+      function illustration(n=1, hair="bruns", framing="", cast=["lea","max"], cover=false) {
+        const sky = n % 2 ? "#c8e1ed" : "#bacbdc";
+        const hairColor = hair === "roux" ? "#b85c35" : "#4b3b3c";
+        const lea = cast.includes("lea") ? `<g transform="translate(${n===4?150:74} 80)">
+          <path d="M-24 71Q-24 24 0 25Q28 24 27 71" fill="#81bad6" stroke="#203344" stroke-width="2"/>
+          <path d="m-24 44-13 27m64-28 14 19" stroke="#203344" stroke-width="7" stroke-linecap="round"/>
+          <ellipse cy="11" rx="25" ry="28" fill="#e8b99f" stroke="#203344" stroke-width="2"/>
+          <path d="M-26 10q-4-40 29-31 25 4 24 31L14 1 1-8-16 6l-2 25-12-2Z" fill="${hairColor}" stroke="#203344" stroke-width="2"/>
+          <circle cx="-6" cy="12" r="2" fill="#203344"/><circle cx="10" cy="12" r="2" fill="#203344"/>
+          <path d="m-2 23 8 0" stroke="#203344" stroke-width="2" stroke-linecap="round"/>
+          <path d="m-13 70-5 17m32-17 4 17" stroke="#203344" stroke-width="9" stroke-linecap="round"/>
+          <circle cx="4" cy="46" r="8" fill="#eaf3f4" stroke="#203344" stroke-width="1.5"/><path d="M0 47h8" stroke="#526f85"/>
+        </g>` : "";
+        const max = cast.includes("max") ? `<g transform="translate(${n===3||n===5?126:241} ${n===5?82:105})">
+          <path d="m-14 50-6 15m35-15 7 15" stroke="#203344" stroke-width="6" stroke-linecap="round"/>
+          <rect x="-25" y="9" width="51" height="42" rx="12" fill="#f7f0d9" stroke="#203344" stroke-width="2"/>
+          <rect x="-28" y="-18" width="56" height="33" rx="13" fill="#d9e6e8" stroke="#203344" stroke-width="2"/>
+          <rect x="-20" y="-9" width="40" height="16" rx="7" fill="#203344"/><circle cx="-10" cy="-1" r="3" fill="#9fe2fc"/><circle cx="10" cy="-1" r="3" fill="#9fe2fc"/>
+          <path d="M0-18v-11" stroke="#203344" stroke-width="2"/><circle cy="-31" r="4" fill="#dba870"/>
+          <path d="m-25 26-16 ${n===5?-21:11}m67-11 15 ${n===5?-23:8}" stroke="#203344" stroke-width="5" stroke-linecap="round"/>
+          <circle cy="28" r="6" fill="#81bad6" stroke="#203344"/>
+        </g>` : "";
+        const pixel = cast.includes("pixel") ? `<g transform="translate(194 143)" fill="#dba870" stroke="#203344" stroke-width="2"><path d="M-14 15Q-25-5-10-7l3-10 9 8 11-8 4 11q11 16-5 25Z"/><path d="M11 15q28 1 21-21" fill="none"/><circle cx="-3" cy="1" r="1" fill="#203344"/><circle cx="7" cy="1" r="1" fill="#203344"/></g>` : "";
+        const marc = cast.includes("marc") ? `<g transform="translate(288 110)" stroke="#203344" stroke-width="2"><path d="m-17 50 2-40h28l5 40" fill="#a394c8"/><circle cy="-4" r="16" fill="#d8b69d"/><path d="M-16-7q5-24 30-6" fill="#526f85"/><path d="m-8 50-3 10m21-10 3 10"/></g>` : "";
+        const plant = n >= 4 || cover ? `<g transform="translate(178 145)"><path d="M0 15v-31" stroke="#456950" stroke-width="3"/><path d="M0 0Q-26-24-22-2Q-8 8 0 0M0-6Q23-25 20-7Q8 3 0-6" fill="#8bb383" stroke="#456950" stroke-width="1.5"/>${n===6||cover?'<g fill="#efbd7f" stroke="#526f85"><ellipse cy="-23" rx="9" ry="16"/><ellipse cy="-23" rx="16" ry="9"/><circle cy="-23" r="5" fill="#e4f0d1"/></g>':""}</g>` : '<ellipse cx="176" cy="156" rx="5" ry="3" fill="#dba870" stroke="#526f85"/>';
+        return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 180" aria-hidden="true">
+          <rect width="340" height="180" fill="${sky}"/><circle cx="278" cy="42" r="25" fill="#eaf3f4" stroke="#526f85" stroke-width="1.5"/>
+          <path d="m267 20 8 8-6 10 18 5-2 15" fill="#81bad6" stroke="#526f85"/>
+          <g fill="#f7fafc"><circle cx="24" cy="20" r="2"/><circle cx="125" cy="31" r="2"/><circle cx="210" cy="15" r="1.5"/><circle cx="310" cy="103" r="1.5"/></g>
+          <path d="M0 144Q68 114 140 140T340 135V180H0Z" fill="#e0d6c9" stroke="#526f85" stroke-width="1.5"/>
+          <g fill="none" stroke="#a4b8c7"><ellipse cx="40" cy="159" rx="25" ry="5"/><ellipse cx="300" cy="170" rx="18" ry="4"/></g>
+          ${n>=3||cover?'<path d="M122 153V104a55 55 0 0 1 110 0v49Z" fill="#f7fafc" fill-opacity=".35" stroke="#526f85" stroke-width="2"/><path d="M178 50v103M125 108h104" fill="none" stroke="#7b94a7"/>':""}
+          ${framing.includes("plongée")?'<g transform="translate(169 120) rotate(-18) scale(.8) translate(-169 -120)">':"<g>"}
+          ${lea}${max}${plant}${pixel}${marc}</g>
+          ${framing.includes("plongée")?'<path d="m14 20 42 5m-42 6 34 4M303 130l25 24m-32-15 22 24" stroke="#526f85" stroke-width="2"/>':""}
+        </svg>`;
+      }
+      function avatar(id) {
+        if (id==="pixel") return illustration(6,"bruns","",["pixel"]);
+        if (id==="max") return `<svg viewBox="95 58 62 90" aria-hidden="true">${illustration(3,"bruns","",["max"]).split(">")[1] || ""}</svg>`;
+        if (id==="marc") return `<svg viewBox="0 0 44 44" aria-hidden="true"><rect width="44" height="44" fill="#d4cae4"/><circle cx="22" cy="18" r="11" fill="#d8b69d" stroke="#203344"/><path d="M11 18q0-22 22-7l1 8" fill="#526f85"/><path d="M6 44q1-17 16-17t16 17" fill="#a394c8" stroke="#203344"/></svg>`;
+        const color = state.chars.lea.hair==="roux" ? "#b85c35" : "#4b3b3c";
+        return `<svg viewBox="0 0 44 44" aria-hidden="true"><rect width="44" height="44" fill="#c8e1ed"/><path d="M6 44q0-18 16-18t16 18" fill="#81bad6" stroke="#203344"/><ellipse cx="22" cy="18" rx="12" ry="14" fill="#e8b99f" stroke="#203344"/><path d="M9 18Q7-1 25 3q13 2 11 18l-9-12-9 3-5 17-5-2Z" fill="${color}" stroke="#203344"/><path d="m18 20 1 0m8 0 1 0" stroke="#203344" stroke-width="2"/></svg>`;
+      }
+      function robotAvatar() {
+        return `<svg viewBox="0 0 44 44" aria-hidden="true"><rect width="44" height="44" fill="#e0e8e8"/><path d="M22 10V4" stroke="#203344"/><circle cx="22" cy="4" r="2" fill="#dba870"/><rect x="8" y="9" width="28" height="21" rx="9" fill="#d9e6e8" stroke="#203344"/><rect x="12" y="15" width="20" height="9" rx="4" fill="#203344"/><circle cx="18" cy="19" r="2" fill="#9fe2fc"/><circle cx="27" cy="19" r="2" fill="#9fe2fc"/><path d="M8 44V34q14-9 28 0v10" fill="#f7f0d9" stroke="#203344"/></svg>`;
+      }
+      function stale(item) {
+        if (!item.image) return false;
+        return item.image.cast.join("|") !== item.cast.join("|") ||
+          item.cast.includes("lea") && item.image.hair !== state.chars.lea.hair ||
+          state.mode==="comic" && (item.image.framing !== item.framing || item.image.action !== item.action);
+      }
+      const items = () => state.mode==="comic" ? state.panels : state.chapters;
+      const itemLabel = n => state.mode==="comic" ? `Case ${n}` : `Chapitre ${n}`;
+      function characterStrip() {
+        return `<div class="character-strip" aria-label="Personnages, sélection et dépôt de noms de photos">${Object.entries(state.chars).map(([id,c]) => `<button class="character" data-ctx="${escape(c.name)}" data-character="${id}" aria-pressed="${selected(c.name)}" aria-label="Sélectionner ${escape(c.name)}, ${c.photo ? "nom de photo choisi, non envoyé" : "photo manquante"}">
+          <span class="avatar">${id==="max"?robotAvatar():avatar(id)}</span><span class="character-copy"><strong>${escape(c.name)}</strong><small>${id==="lea"?`Cheveux ${escape(c.hair)}`:id==="pixel"?"Chat curieux":id==="max"?"Robot explorateur":"Explorateur"}</small><span class="badge ${c.photo?"":"warning"}">${c.photo?`Nom choisi · non envoyé`:"photo manquante"}</span>${c.photo?`<small>${escape(c.photo)}</small>`:""}</span>
+        </button>`).join("")}</div>`;
+      }
+      function renderCanvas() {
+        const idea = state.stage==="idea";
+        const preparing = state.stage==="preparing";
+        const readyCount = items().filter(p => p.status==="ready").length;
+        const title = idea ? "La toile" : state.mode==="comic" ? "Le jardin de la Lune" : "Le jardin de la Lune · Livre";
+        $("story-title").textContent = idea ? "Votre prochaine histoire" : "Le jardin de la Lune";
+        const header = `<header class="canvas-header"><div><span class="eyebrow">${idea?"Une idée suffit":state.mode==="comic"?"Bande dessinée · 6 cases":"Livre illustré · 4 chapitres"}</span><h2>${title}</h2><p class="small muted">${idea?"Racontez. Regardez. Ajustez.":preparing?"Votre histoire prend forme…":state.stage==="storyboard"?"Prêt à illustrer · aperçu en lecture seule":`${readyCount} ${state.mode==="comic"?"cases":"illustrations"} disponibles · ${state.busy?"simulation en cours":"exemple local"}`}</p></div>${!idea&&!preparing?`<button class="btn primary" data-cmd="create" ${state.busy?"disabled":""}>${state.stage==="storyboard" ? state.mode==="comic"?"Créer la planche":"Créer le livre" : "Mettre à jour les images"}</button>`:""}</header>`;
+        let body = "";
+        if (idea) {
+          body = `<div class="idea-panel"><div class="hero-art">${illustration(6,"bruns","",["lea","max"],true)}<span class="art-stamp">Il était une idée…</span></div><span class="eyebrow">La boîte à idées</span><h2>Et si votre histoire<br>commençait <em>ici ?</em></h2><p class="muted">Une phrase, une envie, un « et si… ». L'assistant prépare le reste avec vous.</p>
+            <div class="idea-box"><label for="idea">Et si…</label><textarea id="idea" maxlength="2000" rows="3" aria-describedby="idea-error" placeholder="Léa et son robot Max font pousser le premier jardin sur la Lune…"></textarea><p id="idea-error" class="small danger" hidden>Racontez votre idée en quelques mots pour commencer.</p><div class="actions"><button class="btn quiet icon-button" data-cmd="mic" aria-label="Microphone de démonstration, aucun enregistrement">${icon("mic")}</button><button class="btn primary" data-cmd="start">Imaginer mon histoire ${icon("send")}</button></div></div>
+            <div class="quick-row inspiration" aria-label="Trois inspirations"><button class="chip" data-inspire="Une graine sur la Lune">Une graine sur la Lune</button><button class="chip" data-inspire="Un chat qui voyage dans le temps">Un chat hors du temps</button><button class="chip" data-inspire="Un livre illustré sur une forêt qui murmure">Une forêt qui murmure</button></div>
+            <p class="small muted">Aucun format à choisir, aucun champ technique. Dans cette maquette, votre idée ouvre un récit d'exemple prédéfini ; elle n'est pas interprétée par une IA.</p></div>`;
+        } else if (preparing) {
+          body = `<p class="muted small" style="margin-bottom:16px">L'assistant prépare le scénario, les personnages et le storyboard. Vous n'avez rien à remplir.</p><div class="board" aria-label="Aperçu du storyboard en préparation">${Array.from({length:6},()=>'<div class="skeleton" aria-hidden="true"><span></span><span></span><span></span></div>').join("")}</div>`;
+        } else if (state.mode==="comic") {
+          body = characterStrip() + `<div class="board ${state.stage==="storyboard"?"script-board":""}" aria-label="${state.stage==="storyboard"?"Storyboard en lecture seule":"Planche en lecture seule"}">${state.panels.map(p=>{
+            const label = `Case ${p.n}`;
+            const status = stale(p)?"image à mettre à jour":p.status==="ready"?"Illustration d'exemple":p.status==="error"?"Image indisponible":p.status==="generating"?"En cours":"À illustrer";
+            const top = `<div class="panel-top"><span class="panel-number">CASE ${String(p.n).padStart(2,"0")}</span><span class="badge ${stale(p)?"warning":p.status==="error"?"danger":""}">${status}</span></div>`;
+            const content = state.stage==="storyboard" ? `<div class="script"><strong>${escape(p.moment)}</strong><p><b>Moment</b> · ${escape(p.moment)}</p><p><b>Action visible</b> · ${escape(p.action)}</p><p><b>Cadrage</b> · ${escape(p.framing)}</p><div class="dialogue"><b>Dialogue</b><br>${escape(p.dialogue)}</div></div>`
+              : `${p.image?`<div class="panel-art">${illustration(p.n,p.image.hair,p.image.framing,p.image.cast)}${stale(p)?'<span class="stale">↻ Image à mettre à jour</span>':""}</div>`:`<div class="image-placeholder ${p.status==="error"?"danger":""}">${p.status==="generating"?'<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>':p.status==="error"?"!":"◇"}<span>${p.status==="error"?"La case 4 n'a pas pu être illustrée. Demandez un nouvel essai.":p.status==="generating"?"Illustration en cours…":"Illustration à venir"}</span></div>`}<div class="dialogue">${escape(p.dialogue)}</div>`;
+            return `<button class="panel" data-ctx="${label}" data-panel="${p.n}" aria-pressed="${selected(label)}" aria-label="Sélectionner ${label} : ${escape(p.moment)}, ${status}">${top}${content}</button>`;
+          }).join("")}</div>`;
+        } else {
+          const c = state.chapters[state.activeChapter-1];
+          body = characterStrip() + `<div class="book-layout"><nav class="chapter-rail" aria-label="Sélectionner un chapitre">${state.chapters.map(ch=>`<button class="chapter-pick" data-ctx="Chapitre ${ch.n}" data-chapter="${ch.n}" aria-pressed="${state.activeChapter===ch.n}"><strong>Chapitre ${ch.n}</strong><small>${escape(ch.title)}</small><small>${ch.status==="ready"?"Illustration disponible":"À illustrer"}</small></button>`).join("")}</nav><article class="reading" aria-labelledby="chapter-title"><span class="eyebrow">Chapitre ${c.n} · texte d'exemple</span><h3 id="chapter-title">${escape(c.title)}</h3><p class="small muted">Personnages : ${c.cast.map(id=>escape(names[id]||state.chars[id]?.name)).join(" · ")}</p><div class="prose">${escape(c.prose)}</div><div class="reading-art">${c.image?illustration(c.n+2,c.image.hair,"",c.image.cast,true):`<div class="image-placeholder"><span aria-hidden="true">◇</span>Illustration du chapitre ${c.n} · ${c.status==="generating"?"en cours":"à venir"}</div>`}${stale(c)?'<span class="badge warning">↻ Image à mettre à jour</span>':""}</div><p class="small muted" style="margin-top:14px">Sélectionnez un chapitre, puis demandez une réécriture à l'assistant.</p></article></div>`;
+        }
+        $("canvas").innerHTML = header + `<div class="canvas-body">${body}</div><div class="canvas-note">${icon("point")}<span>${idea?"Du premier élan aux dernières retouches, une seule conversation.":"Pointez un élément pour en parler. Aucun champ à éditer sur la toile."}</span></div>`;
+      }
+      const quickButton = q => {
+        const d = typeof q==="string"?{label:q,text:q}:q;
+        return `<button class="chip" data-quick="${escape(d.text)}" ${d.target?`data-target="${escape(d.target)}"`:""}>${escape(d.label||d.text)}</button>`;
+      };
+      function addMessage(text, quick=[], role="assistant") {
+        const m = {id:++seq,type:"text",text,quick,role};
+        state.messages.push(m);
+        renderMessages();
+        return m;
+      }
+      async function say(text, quick=[]) {
+        const token = run;
+        const m = addMessage(reduced()?text:"",[], "assistant");
+        if (!reduced()) {
+          const words = text.split(" ");
+          m.streaming = true;
+          for (let i=4;i<words.length+4;i+=4) {
+            if (token!==run) return;
+            m.text = words.slice(0,i).join(" ");
+            renderMessages();
+            await delay(18);
+          }
+        }
+        m.text=text; m.quick=quick; m.streaming=false;
+        renderMessages();
+        announce(text);
+      }
+      function timelineMarkup(m) {
+        const stages = state.mode==="comic"?["Scénario","Personnages","Storyboard"]:["Plan du livre","Personnages","Scènes à illustrer"];
+        return `<div class="timeline"><h3>Tout préparer, en une demande</h3><p class="small muted">Carnet de préparation · exemple local</p><ol>${stages.map((label,i)=>`<li class="${i<m.step?"done":i===m.step?"active":""}"><span class="stage-icon" aria-hidden="true">${i<m.step?"✓":i===m.step?"…":i+1}</span><span>${label}</span><small>${i<m.step?"Prêt":i===m.step?"En cours":"À venir"}</small></li>`).join("")}<li class="photo-step"><span class="stage-icon" aria-hidden="true">◇</span><span>Rien d'autre à faire sauf les photos</span></li></ol><p class="small muted">Ce carnet reste ici pendant cette page. Aucune sauvegarde réelle.</p></div>`;
+      }
+      function actionMarkup(a) {
+        const stateName = {proposed:"Proposée",applied:"Appliquée",undone:"Annulée"}[a.status];
+        let buttons = "";
+        const disabled = state.busy?"disabled":"";
+        if (a.status==="proposed") {
+          buttons = a.kind==="generation"?`<button class="btn primary wide" data-act="confirm" data-id="${a.id}" ${disabled}>Confirmer · ${a.targets.length} ${state.mode==="comic"?(a.targets.length===1?"image":"images"):(a.targets.length===1?"illustration":"illustrations")}</button><button class="btn quiet" data-act="cancel" data-id="${a.id}" ${disabled}>Annuler</button>`
+            : a.kind==="new"?`<button class="btn primary" data-act="confirm-new" data-id="${a.id}" ${disabled}>Revenir à la boîte à idées</button><button class="btn quiet" data-act="cancel" data-id="${a.id}" ${disabled}>Garder cette histoire</button>`
+            : `<button class="btn primary" data-act="apply" data-id="${a.id}" ${disabled}>Appliquer</button>${a.kind==="hair"?`<button class="btn primary wide" data-act="apply-regen" data-id="${a.id}" ${disabled}>Appliquer et régénérer 4 images</button>`:""}<button class="btn quiet" data-act="cancel" data-id="${a.id}" ${disabled}>Annuler</button>`;
+        } else if (a.status==="applied") {
+          buttons = `<button class="btn quiet" data-act="undo" data-id="${a.id}" ${disabled}>Annuler</button>`;
+          if (a.regen?.length && a.kind!=="generation" && a.regen.some(n=>stale(items()[n-1])||items()[n-1].status==="error")) buttons += `<button class="btn" data-act="regen" data-id="${a.id}" ${disabled}>Régénérer ${a.regen.length} ${a.regen.length===1?"image":"images"}</button>`;
+        }
+        return `<article class="action-card" data-action="${a.id}" aria-label="${escape(a.title)}, ${stateName}"><div class="action-heading"><h3 tabindex="-1" id="action-title-${a.id}">${escape(a.title)}</h3><span class="state-label ${a.status}">${stateName}</span></div><div class="diff"><div><span>Avant</span><p>${escape(a.beforeText)}</p></div><div><span>Après</span><p>${escape(a.afterText)}</p></div></div>${a.impact?`<div class="impact">${escape(a.impact)}</div>`:""}${a.detail?`<div class="action-detail">${escape(a.detail)}</div>`:""}${a.running?'<div class="action-detail">Simulation en cours… Les images arrivent une par une.</div>':""}${a.notice?`<div class="action-notice">${escape(a.notice)}</div>`:""}${buttons?`<div class="action-buttons">${buttons}</div>`:""}${a.quick?.length?`<div class="action-buttons">${a.quick.map(quickButton).join("")}</div>`:""}</article>`;
+      }
+      function renderMessages() {
+        const log = $("transcript");
+        const nearEnd = log.scrollHeight-log.scrollTop-log.clientHeight<90;
+        log.innerHTML = state.messages.length?state.messages.map(m=>{
+          if (m.type==="thinking") return '<div class="message"><div class="thinking"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>L’assistant prépare sa réponse…</div></div>';
+          const content = m.type==="action"?actionMarkup(m.action):m.type==="timeline"?timelineMarkup(m):m.type==="error"?`<div class="error-card"><h3>${escape(m.title)}</h3><p>${escape(m.text)}</p><button class="btn" data-error-retry="${m.id}">${escape(m.retryLabel||"Réessayer")}</button></div>`:`${m.context?.length?`<div class="context-label">${m.context.map(escape).join(" · ")}</div>`:""}<p class="${m.streaming?"streaming":""}">${escape(m.text)}</p>${m.quick?.length?`<div class="quick-row">${m.quick.map(quickButton).join("")}</div>`:""}`;
+          return `<div class="message ${m.role==="user"?"user":""}" data-message="${m.id}"><div class="message-label">${m.role==="user"?"Vous":"✦ Assistant"}${m.type==="action"?'<span>· action</span>':""}</div>${content}</div>`;
+        }).join("") : '<div class="empty-chat"><span class="spark" aria-hidden="true">✦</span><h3>Un début, pas un formulaire.</h3><p>Votre idée suffit. Ensuite, pointez ce que vous voulez changer et dites-le avec vos mots.</p></div>';
+        if (nearEnd || state.busy) log.scrollTop=log.scrollHeight;
+        const latest = [...state.messages].reverse().find(m=>m.type!=="thinking"&&m.role!=="user");
+        $("peek-message").textContent = state.busy?"L’assistant travaille… Ouvrez le panneau pour suivre.":latest?.type==="action"?`${latest.action.title} · ${{proposed:"Proposée",applied:"Appliquée",undone:"Annulée"}[latest.action.status]}`:latest?.text||"Commencez par une idée. L'assistant prendra le relais ici.";
+        if ($("journal-dialog").open) renderJournal();
+      }
+      function renderContext() {
+        $("context-chips").innerHTML = state.context.map(label=>`<button class="context-chip" data-remove-context="${escape(label)}" aria-label="Retirer le contexte ${escape(label)}">${escape(label)} <span aria-hidden="true">×</span></button>`).join("") +
+          (state.attachment?`<button class="context-chip" data-cmd="remove-attachment" aria-label="Retirer le nom de fichier ${escape(state.attachment)}">${icon("clip")} ${escape(state.attachment)} <span aria-hidden="true">×</span></button>`:"");
+      }
+      function renderSuggestions() {
+        const comic = [
+          {text:coreScenarios[0]}, {text:coreScenarios[1],target:"Case 3"}, {text:coreScenarios[2],target:"Case 5"},
+          {text:coreScenarios[3]}, {text:coreScenarios[4],target:"Case 4"}, {text:coreScenarios[6]}
+        ];
+        const book = [{text:coreScenarios[7],target:"Chapitre 3"},{text:coreScenarios[8],target:"Chapitre 4"},{text:coreScenarios[9],target:"Chapitre 2"}];
+        const list = state.mode==="comic"?comic:book;
+        $("suggestions").innerHTML = `<div class="quick-row">${list.slice(0,2).map(quickButton).join("")}</div><details><summary>D'autres idées de demandes</summary><div class="quick-row">${list.slice(2).map(quickButton).join("")}</div></details>`;
+      }
+      function syncSheet() {
+        $("chat").classList.toggle("expanded",expanded&&mobile());
+        $("sheet-toggle").setAttribute("aria-expanded",String(expanded&&mobile()));
+        $("sheet-toggle").textContent=expanded?"Réduire ↓":"Ouvrir ↑";
+        const inert = expanded&&mobile();
+        $("canvas").inert=inert;
+        $("shell-header").inert=inert;
+        $("demo-panel").inert=inert;
+      }
+      function renderControls() {
+        const start = state.stage==="idea";
+        $("composer-wrap").hidden=start;
+        $("suggestions").hidden=start;
+        $("chat").classList.toggle("at-start",start);
+        $("workspace").classList.toggle("at-start",start);
+        $("send-button").disabled=state.busy;
+        $("offline-toggle").textContent=offline?"Réseau : hors ligne":"Réseau : en ligne";
+        $("offline-toggle").setAttribute("aria-pressed",String(offline));
+        $("failure-toggle").setAttribute("aria-pressed",String(failure));
+        document.querySelectorAll("[data-demo-mode]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.demoMode===state.mode)));
+        $("theme-button").setAttribute("aria-label",document.documentElement.dataset.theme==="dark"?"Passer au thème clair":"Passer au thème sombre");
+        syncSheet();
+      }
+      function render() { renderCanvas(); renderMessages(); renderContext(); renderSuggestions(); renderControls(); }
+      function attachContext(label,focus=true) {
+        if (state.stage==="idea"||state.stage==="preparing") return;
+        state.context=state.context.filter(c=>!c.startsWith("Case ")&&!c.startsWith("Chapitre "));
+        if (!state.context.includes(label)) state.context.push(label);
+        if (label.startsWith("Chapitre ")) state.activeChapter=Number(label.split(" ")[1]);
+        renderCanvas(); renderContext();
+        announce(`${label} ajouté au contexte. Vous pouvez maintenant écrire votre demande.`);
+        if (focus) $("composer").focus();
+      }
+      function getPath(path) { return path.reduce((o,k)=>o?.[k],state) ?? null; }
+      function setPath(path,value) {
+        const parent=path.slice(0,-1).reduce((o,k)=>o[k],state);
+        if (value===null&&path[0]==="chars"&&path.length===2) delete parent[path.at(-1)];
+        else parent[path.at(-1)]=clone(value);
+      }
+      const equal = (a,b) => JSON.stringify(a)===JSON.stringify(b);
+      function change(path,after) { return {path,before:clone(getPath(path)),after:clone(after)}; }
+      function newAction(spec,auto=false) {
+        const a={id:++seq,status:"proposed",changes:[],...spec};
+        state.actions.push(a);
+        state.messages.push({id:++seq,type:"action",action:a});
+        if (auto) apply(a);
+        else { renderMessages(); announce(`${a.title}. Proposition prête : vérifiez le diff avant de confirmer.`); }
+        return a;
+      }
+      function apply(a,regenerate=false) {
+        if (a.status!=="proposed") return;
+        if (a.changes.some(c=>!equal(getPath(c.path),c.before))) {
+          a.notice="Le contenu a changé depuis cette proposition. Rien n'a été appliqué. Demandez une nouvelle proposition.";
+          renderMessages(); announce(a.notice); return;
+        }
+        a.changes.forEach(c=>setPath(c.path,c.after));
+        a.status="applied"; a.notice="";
+        render(); announce(`${a.title} : appliquée dans la simulation. Annulation disponible.`);
+        if (regenerate) {
+          const gen=generationCard(a.regen, true);
+          startGeneration(gen);
+        }
+      }
+      function undo(a) {
+        if (state.busy||a.status!=="applied") return;
+        if (a.kind==="generation") {
+          if (!a.afterImages||a.targets.some((n,i)=>!equal(items()[n-1].image,a.afterImages[i].image))) {
+            a.notice="Une version d'image plus récente existe. Annulez d'abord la génération la plus récente.";
+            renderMessages(); announce(a.notice); return;
+          }
+          a.targets.forEach((n,i)=>Object.assign(items()[n-1],clone(a.beforeImages[i])));
+        } else {
+          if (a.kind==="pixel"&&items().some(p=>p.cast.includes("pixel"))) {
+            a.notice="Pixel est maintenant placé dans l'histoire. Annulez d'abord ses placements avant de retirer le personnage.";
+            renderMessages(); announce(a.notice); return;
+          }
+          if (a.changes.some(c=>!equal(getPath(c.path),c.after))) {
+            a.notice="Une modification plus récente touche ce contenu. Annulez-la d'abord pour ne rien écraser.";
+            renderMessages(); announce(a.notice); return;
+          }
+          a.changes.forEach(c=>setPath(c.path,c.before));
+        }
+        a.status="undone"; a.quick=[]; a.notice="";
+        state.context=state.context.filter(c=>c!=="Pixel"||state.chars.pixel);
+        render(); announce(`${a.title} : annulée. Les données précédentes sont restaurées dans cette page.`);
+      }
+      function focusAction(a) {
+        if ($("journal-dialog").open) $("journal-dialog").querySelector("[data-close]").focus();
+        else $("action-title-"+a.id)?.focus();
+      }
+      function errorMessage(title,text,retry,retryLabel="Réessayer") {
+        const m={id:++seq,type:"error",title,text,retry,retryLabel};
+        state.messages.push(m); renderMessages(); announce(`${title}. ${text}`); return m;
+      }
+      function assumptions() {
+        return state.mode==="comic" ? "J'ai choisi : BD de 6 cases, style ligne claire. Dites-moi si vous préférez autre chose."
+          : "J'ai choisi : livre illustré de 4 chapitres, ton poétique et style ligne claire. Dites-moi si vous préférez autre chose.";
+      }
+      function defaultReplies() {
+        return ["Gardons ce choix",state.mode==="comic"?"Plutôt un livre":"Plutôt une BD"];
+      }
+      async function prepare(idea) {
+        const token=++run;
+        state.stage="preparing"; state.busy=true;
+        addMessage(idea,[],"user");
+        render();
+        await say(assumptions(),defaultReplies());
+        if (token!==run) return;
+        const timeline={id:++seq,type:"timeline",step:0};
+        state.messages.push(timeline); renderMessages();
+        for (let step=0;step<3;step++) {
+          await delay(650);
+          if (token!==run) return;
+          timeline.step=step+1; renderMessages();
+        }
+        state.stage="storyboard"; state.busy=false; render();
+        await say("Tout est préparé. Regardez la toile : vous pouvez pointer un élément pour m'en parler. Il ne reste que les photos ; elles sont facultatives dans cet exemple. Quand vous êtes prêt, lancez la création depuis la toile.");
+        $("composer").focus();
+      }
+      function generationCard(targets,confirmed=false,retry=false) {
+        const targetNames=targets.map(itemLabel).join(", ");
+        const a=newAction({
+          kind:"generation",title:state.mode==="comic"?"Générer les images":"Illustrer le livre",targets,retry,
+          beforeText:targets.map(n=>`${itemLabel(n)} : ${items()[n-1].image?"image actuelle":"sans image"}`).join("\n"),
+          afterText:`${targets.length} ${state.mode==="comic"?(targets.length===1?"image":"images"):(targets.length===1?"illustration":"illustrations")} à générer\n${targetNames}`,
+          detail:"Action payante dans le produit envisagé : votre confirmation est nécessaire. Ici, seuls des SVG prédéfinis apparaissent. Aucun prix ni délai estimé."+
+            (targets.some(n=>items()[n-1].cast.some(id=>!state.chars[id]?.photo))?" Des photos manquent : l'exemple utilise les descriptions.":"")+
+            (state.mode==="book"?" Le texte d'exemple est déjà prêt.":"")
+        });
+        if (confirmed) a.detail="Vous avez confirmé « Appliquer et régénérer 4 images ». Génération locale simulée, sans paiement réel.";
+        return a;
+      }
+      async function startGeneration(a,startIndex=0) {
+        if (state.busy) return;
+        if (offline) { errorMessage("Hors ligne","Aucune génération lancée. Votre confirmation reste à vérifier après le retour en ligne.",()=>startGeneration(a)); return; }
+        const token=run;
+        a.beforeImages ??= a.targets.map(n=>({image:clone(items()[n-1].image),status:items()[n-1].status}));
+        a.status="applied"; a.running=true; state.busy=true; state.stage="result"; render();
+        announce("Création confirmée. Les illustrations de la simulation arrivent une par une.");
+        for (let i=startIndex;i<a.targets.length;i++) {
+          const item=items()[a.targets[i]-1];
+          item.status="generating"; renderCanvas(); renderMessages();
+          await delay(650);
+          if (token!==run) return;
+          if (failure&&state.mode==="comic"&&item.n===4&&!a.retry) {
+            item.status="error";
+          } else {
+            item.image={version:++imageVersion,hair:state.chars.lea.hair,framing:item.framing||"",action:item.action||"",cast:clone(item.cast)};
+            item.status="ready";
+          }
+          renderCanvas();
+        }
+        a.running=false; state.busy=false; a.afterImages=a.targets.map(n=>({image:clone(items()[n-1].image),status:items()[n-1].status})); render();
+        if (items().some(p=>p.status==="error")) {
+          errorMessage("Une illustration n'a pas abouti","La case 4 reste indisponible. Les autres images sont conservées. Je peux proposer une nouvelle tentative ou reformuler l'action, sans juger les pixels.",()=>{generationCard([4],false,true);}, "Proposer un nouvel essai");
+          addMessage("Que préférez-vous ?",["Réessayer la case 4","Reformuler la case 4"]);
+        } else await say("Les illustrations d'exemple sont prêtes. Pointez une case ou un chapitre et dites-moi ce que vous voulez ajuster. Aucun résultat n'a été généré par une IA.");
+        renderControls();
+      }
+      function demoPreset(stage,mode=state.mode) {
+        fresh(mode);
+        if (stage==="idea") { $("demo-panel").open=false; return; }
+        state.stage=stage==="prepare"?"preparing":stage==="storyboard"?"storyboard":"result";
+        addMessage(assumptions(),defaultReplies());
+        const t={id:++seq,type:"timeline",step:stage==="prepare"?1:3};
+        state.messages.push(t);
+        if (stage==="prepare") state.held={type:"prepare",timeline:t};
+        else if (stage==="result") {
+          items().forEach(p=>{p.image={version:++imageVersion,hair:"bruns",framing:p.framing||"",action:p.action||"",cast:clone(p.cast)};p.status="ready";});
+          addMessage("La toile affiche des illustrations d'exemple. Pointez ce que vous voulez modifier : je vous montrerai l'effet avant une action importante.");
+        } else if (stage==="generation") {
+          const a=generationCard(items().map(p=>p.n));
+          a.status="applied"; a.running=true;
+          a.beforeImages=items().map(()=>({image:null,status:"pending"}));
+          items().slice(0,2).forEach(p=>{p.image={version:++imageVersion,hair:"bruns",framing:p.framing||"",action:p.action||"",cast:clone(p.cast)};p.status="ready";});
+          items()[2].status="generating"; state.busy=true; state.held={type:"generation",action:a};
+        } else addMessage("Tout est préparé. Pointez un personnage pour joindre un nom de photo, ou une case pour demander une correction. Le storyboard reste en lecture seule.");
+        render(); $("demo-panel").open=false;
+      }
+      function photo(name,target) {
+        const id=Object.keys(state.chars).find(k=>state.chars[k].name===target);
+        if (!id) {
+          state.attachment=name; renderContext();
+          addMessage("À quel personnage associer ce nom de fichier ? Je ne lis ni n'envoie son contenu.",Object.values(state.chars).map(c=>({label:c.name,text:`Associe la photo à ${c.name}`,target:c.name})));
+          return;
+        }
+        newAction({kind:"photo",title:`Photo de ${target} · nom seulement`,changes:[change(["chars",id,"photo"],name)],beforeText:state.chars[id].photo||"Photo manquante",afterText:name,detail:"Nom retenu dans cette page uniquement. Aucun contenu lu, aucune photo envoyée."},true);
+        state.attachment=null; renderContext();
+      }
+      async function route(text,context,attachment) {
+        const n=norm(text);
+        const panelTarget=context.find(c=>/^Case \d$/.test(c));
+        if (attachment) {
+          photo(attachment,context.find(c=>Object.values(state.chars).some(p=>p.name===c)));
+          return;
+        }
+        if (n.includes("associe la photo")) {
+          photo(state.attachment||"photo-exemple.png",context.find(c=>Object.values(state.chars).some(p=>p.name===c)));
+        } else if (n.includes("gardons ce choix")) {
+          await say("Très bien. Les choix restent ceux de cet exemple. Vous pouvez toujours demander une correction en pointant la toile.");
+        } else if (n.includes("plutot un livre")||n.includes("plutot une bd")) {
+          const mode=n.includes("livre")?"book":"comic";
+          if (state.actions.some(a=>a.status==="applied")) {
+            await say("Changer de format remplacerait l'exemple et ses modifications. Utilisez « Nouvelle histoire » pour confirmer ce retour, puis indiquez « livre » ou « BD » dans votre idée.");
+          } else { fresh(mode); await prepare("La même aventure, "+(mode==="book"?"en livre illustré.":"en bande dessinée.")); }
+        } else if (n.includes("lea")&&n.includes("cheveux")&&n.includes("roux")) {
+          if (state.mode!=="comic") { await say("Le changement de cheveux avec impact sur quatre cases est scénarisé en mode BD. En mode Livre, essayez une correction de chapitre."); return; }
+          if (state.chars.lea.hair==="roux") { await say("Léa a déjà les cheveux roux dans les données de cette page. Aucun nouveau changement."); return; }
+          newAction({kind:"hair",title:"Léa · couleur des cheveux",changes:[change(["chars","lea","hair"],"roux")],beforeText:"Cheveux bruns",afterText:"Cheveux roux",impact:"Utilisée dans 4 cases (1, 2, 4, 6) : ces images deviendront obsolètes",detail:"Appliquer modifie la description seulement. Régénérer remplace les quatre images après votre confirmation, sans toucher aux cases 3 et 5.",regen:[1,2,4,6]});
+        } else if (n.includes("raccourcis les dialogues")) {
+          if (state.mode!=="comic") { await say("Pour le livre, essayez « Raccourcis le chapitre 2 »."); return; }
+          if (panelTarget!=="Case 3") { await say("Quelle case voulez-vous raccourcir ? Cette variante est prévue pour la case 3.",[{label:"Case 3",text:"Raccourcis les dialogues",target:"Case 3"}]); return; }
+          const p=state.panels[2],after="Max : « Un peu de lumière. Beaucoup de patience. »";
+          if (p.dialogue===after) { await say("Le dialogue de la case 3 est déjà raccourci. Aucun nouveau changement."); return; }
+          newAction({kind:"dialogue",title:"Case 3 · dialogue raccourci",changes:[change(["panels",2,"dialogue"],after)],beforeText:p.dialogue,afterText:after,detail:"Petit changement de texte : appliqué directement, réversible. Le lettrage change ; l'illustration reste intacte."},true);
+        } else if (n.includes("plus dynamique")&&n.includes("plongee")) {
+          if (state.mode!=="comic"||panelTarget!=="Case 5") { await say("Pointez la case 5 pour essayer cette correction de cadrage.",[{label:"Case 5",text:coreScenarios[2],target:"Case 5"}]); return; }
+          const p=state.panels[4],after="Vue en plongée, diagonale dynamique sur le bond de Max.";
+          newAction({kind:"framing",title:"Case 5 · cadrage plus dynamique",changes:[change(["panels",4,"framing"],after)],beforeText:p.framing,afterText:after,detail:"La consigne est modifiée, pas les pixels. La régénération d'une image nécessite une confirmation séparée.",regen:[5]},true);
+        } else if (n.trim()==="change la couleur"||n.includes("fond de la case 2")) {
+          if (n.includes("fond")) { await say("Vous avez précisé le fond de la case 2. Cette maquette ne possède pas de variante de fond : aucune modification. Essayez le scénario des cheveux de Léa."); }
+          else await say("Quelle couleur voulez-vous changer ? Je ne modifie rien tant que la cible n'est pas précisée.",[{label:"Cheveux de Léa",text:coreScenarios[0],target:"Léa"},{label:"Fond de la case 2",text:"Change le fond de la case 2",target:"Case 2"}]);
+        } else if (n.includes("ressemble")&&n.includes("lea")) {
+          await say("Je travaille à partir du texte enregistré et des données structurées. Dans cette maquette, je ne peux pas juger les pixels ni dire si la case 4 ressemble à Léa. Je peux ajuster sa description ou vous proposer de régénérer la case 4.",[{label:"Ajuster la description de Léa",text:coreScenarios[0],target:"Léa"},{label:"Proposer une régénération",text:"Réessayer la case 4",target:"Case 4"}]);
+        } else if (n.includes("annul")) {
+          const a=[...state.actions].reverse().find(a=>a.status==="applied"&&a.kind!=="generation");
+          if (a) { state.busy=false; undo(a); state.busy=true; }
+          else await say("Il n'y a pas de modification appliquée à annuler. L'historique conserve les changements et leurs annulations dans cette page.");
+        } else if (n.includes("ajoute")&&n.includes("chat")&&n.includes("pixel")) {
+          if (state.chars.pixel) { await say("Pixel est déjà dans le casting. Vous pouvez le placer dans une case."); return; }
+          newAction({kind:"pixel",title:"Nouveau personnage · Pixel",changes:[change(["chars","pixel"],{name:"Pixel",photo:null,description:"Chat curieux au pelage doré."})],beforeText:Object.values(state.chars).map(c=>c.name).join(", "),afterText:Object.values(state.chars).map(c=>c.name).join(", ")+", Pixel",detail:"Personnage ajouté, photo manquante. Il n'apparaît dans aucune case tant que vous ne le placez pas.",quick:state.mode==="comic"?[{label:"Placer dans la case 2",text:"Place Pixel dans la case 2",target:"Case 2"},{label:"Placer dans la case 6",text:"Place Pixel dans la case 6",target:"Case 6"}]:[]},true);
+        } else if (n.includes("place pixel")) {
+          const num=n.includes("6")?6:2;
+          if (state.mode!=="comic"||!state.chars.pixel) { await say("Ajoutez d'abord Pixel dans le casting en mode BD."); return; }
+          const p=state.panels[num-1];
+          if (p.cast.includes("pixel")) { await say(`Pixel est déjà présent dans la case ${num}.`); return; }
+          newAction({kind:"cast",title:`Case ${num} · placer Pixel`,changes:[change(["panels",num-1,"cast"],[...p.cast,"pixel"])],beforeText:p.cast.map(id=>names[id]).join(", "),afterText:[...p.cast,"pixel"].map(id=>names[id]).join(", "),detail:"Lien de casting ajouté. Les pixels ne changent pas sans régénération.",regen:[num]},true);
+        } else if (n.includes("chapitre 3")&&n.includes("sombre")) {
+          if (state.mode!=="book") { await say("Ce scénario est disponible en mode Livre, dans le panneau maquette."); return; }
+          state.activeChapter=3;
+          const c=state.chapters[2],after="Le dôme craquait sous la nuit sans fin. Léa serra la graine dans sa paume : si la lumière s'éteignait, il ne resterait qu'un désert de cendre. Au matin, une pousse fragile brisa enfin le silence.";
+          newAction({kind:"prose",title:"Chapitre 3 · une nuit plus sombre",changes:[change(["chapters",2,"prose"],after)],beforeText:c.prose,afterText:after,detail:"Réécriture de tout le passage : vérifiez cette proposition avant de l'appliquer. Aucun changement d'illustration."});
+          renderCanvas();
+        } else if (n.includes("ajoute marc")&&n.includes("chapitre 4")) {
+          if (state.mode!=="book") { await say("Ce scénario est disponible en mode Livre."); return; }
+          state.activeChapter=4; const c=state.chapters[3];
+          if (c.cast.includes("marc")) { await say("Marc est déjà lié au chapitre 4. Aucun nouveau changement."); return; }
+          newAction({kind:"cast",title:"Chapitre 4 · ajouter Marc au casting",changes:[change(["chapters",3,"cast"],[...c.cast,"marc"])],beforeText:c.cast.map(id=>names[id]).join(", "),afterText:[...c.cast,"marc"].map(id=>names[id]).join(", "),detail:"Lien de personnage ajouté directement. La prose reste inchangée ; une illustration existante devra être mise à jour.",regen:[4]},true);
+        } else if (n.includes("raccourcis")&&n.includes("chapitre 2")) {
+          if (state.mode!=="book") { await say("Ce scénario est disponible en mode Livre."); return; }
+          state.activeChapter=2; const c=state.chapters[1],after="Max déplia la serre. Léa y posa la graine : le premier jardin lunaire avait trouvé sa maison.";
+          newAction({kind:"prose-short",title:"Chapitre 2 · texte raccourci",changes:[change(["chapters",1,"prose"],after)],beforeText:c.prose,afterText:after,detail:"Changement de texte court, appliqué directement. Vous pouvez l'annuler ; aucun pixel modifié."},true);
+        } else if (n.includes("reessayer la case 4")||n.includes("regenerer la case 4")) {
+          if (state.mode==="comic") generationCard([4],false,true);
+          else await say("Le nouvel essai de la case 4 est disponible en mode BD.");
+        } else if (n.includes("reformuler la case 4")) {
+          if (state.mode!=="comic") { await say("La reformulation d'une case est disponible en mode BD."); return; }
+          const p=state.panels[3];
+          newAction({kind:"framing",title:"Case 4 · action reformulée",changes:[change(["panels",3,"action"],"Léa dépose une goutte d'eau sur la graine, Max reste à côté de la serre.")],beforeText:p.action,afterText:"Léa dépose une goutte d'eau sur la graine, Max reste à côté de la serre.",detail:"La consigne est simplifiée. Cela ne garantit pas une génération réussie. Un nouvel essai demande votre confirmation.",regen:[4]},true);
+        } else {
+          await say("Cette maquette connaît 10 scénarios de correction, pas une conversation libre. Aucune modification pour cette demande. Essayez :\n\n"+coreScenarios.map(s=>"• "+s).join("\n")+"\n\nLes dialogues et le cadrage nécessitent de pointer la case 3 ou 5. Les trois derniers scénarios sont en mode Livre.");
+        }
+      }
+      async function submit(text,explicitTarget=null) {
+        text=text.trim();
+        if (!text&&!state.attachment) {
+          if (state.stage==="idea") { $("idea-error").hidden=false; $("idea").focus(); announce("Racontez votre idée en quelques mots pour commencer."); }
+          else { announce("Écrivez une demande avant de l'envoyer."); $("composer").focus(); }
+          return;
+        }
+        if (state.busy) { announce("Une simulation est en cours. Votre brouillon reste dans la boîte."); return; }
+        if (offline) { errorMessage("Hors ligne","Votre demande n'a pas été envoyée. Votre brouillon est conservé. Repassez en ligne dans le panneau maquette, puis réessayez.",()=>submit($("composer").value||text,explicitTarget)); return; }
+        if (state.stage==="idea") {
+          if (norm(text).includes("livre")) state.mode="book";
+          if (state.mode==="book"&&!state.chars.marc) state.chars.marc={name:"Marc",photo:null,description:"Explorateur discret."};
+          await prepare(text);
+          return;
+        }
+        if (explicitTarget) attachContext(explicitTarget,false);
+        if (/@l[eé]a\b/i.test(text)&&!state.context.includes("Léa")) state.context.push("Léa");
+        const context=[...state.context], attachment=state.attachment;
+        const user=addMessage(text||"Voici un nom de photo.",[],"user"); user.context=context;
+        $("composer").value=""; state.context=[]; state.attachment=null; $("mention-hints").hidden=true;
+        state.busy=true; renderContext(); renderControls();
+        if (mobile()) { expanded=true; syncSheet(); }
+        const thinking={id:++seq,type:"thinking"}; state.messages.push(thinking); renderMessages();
+        announce("L'assistant prépare sa réponse, simulation.");
+        const token=run;
+        await delay(350);
+        if (token!==run) return;
+        state.messages=state.messages.filter(m=>m!==thinking);
+        await route(text,context,attachment);
+        if (token!==run) return;
+        state.busy=false; render(); $("composer").focus();
+      }
+      function renderJournal() {
+        const list=state.actions.filter(a=>a.status!=="proposed");
+        $("journal-body").innerHTML=`<p class="small muted">Journal de cette page seulement. Les propositions non appliquées restent dans la conversation.</p>${list.length?list.map((a,i)=>`<article class="journal-entry"><span class="eyebrow">Changement ${i+1}</span><h3>${escape(a.title)}</h3><span class="state-label ${a.status}">${a.status==="applied"?"Appliquée":"Annulée"}</span><p style="margin-top:8px">${escape(a.beforeText)} → ${escape(a.afterText)}</p>${a.status==="applied"?`<button class="btn quiet" data-act="undo" data-id="${a.id}" ${state.busy?"disabled":""}>Annuler</button>`:""}</article>`).join(""):'<div class="empty-chat"><h3>Votre journal est encore vide.</h3><p>Les modifications appliquées et annulées apparaîtront ici.</p></div>'}`;
+      }
+      function newStory() {
+        if (state.stage==="idea") { $("idea").focus(); return; }
+        if (state.busy) { addMessage("Attendez la fin de cette simulation avant de démarrer une autre histoire. Aucune demande n'est lancée."); return; }
+        newAction({kind:"new",title:"Démarrer une nouvelle histoire ?",beforeText:"Cette histoire et son journal sont ouverts.",afterText:"Retour à une boîte à idées vide.",detail:"Cette action remplace la mémoire locale de la maquette. Rien n'est sauvegardé après le retour."});
+        if (mobile()) { expanded=true; syncSheet(); } renderMessages();
+      }
+      document.addEventListener("click",async event=>{
+        const b=event.target.closest("button");
+        if (!b||b.disabled) return;
+        if (b.dataset.close) { $(b.dataset.close).close(); return; }
+        if (b.dataset.inspire) { $("idea").value=b.dataset.inspire; $("idea").focus(); return; }
+        if (b.dataset.ctx) { attachContext(b.dataset.ctx); return; }
+        if (b.dataset.removeContext) {
+          state.context=state.context.filter(c=>c!==b.dataset.removeContext); renderContext(); renderCanvas(); $("composer").focus();
+          announce("Contexte retiré."); return;
+        }
+        if (b.dataset.quick) { await submit(b.dataset.quick,b.dataset.target); return; }
+        if (b.dataset.demoMode) { demoPreset(b.dataset.demoMode==="book"?"result":"result",b.dataset.demoMode); return; }
+        if (b.dataset.preset) { demoPreset(b.dataset.preset); return; }
+        if (b.dataset.errorRetry) {
+          const m=state.messages.find(m=>m.id===Number(b.dataset.errorRetry));
+          if (state.busy) return;
+          if (offline) { announce("Toujours hors ligne. Rétablissez le réseau dans le panneau maquette."); return; }
+          b.disabled=true; await m?.retry(); return;
+        }
+        if (b.dataset.act) {
+          const a=state.actions.find(a=>a.id===Number(b.dataset.id));
+          if (!a||state.busy) return;
+          const op=b.dataset.act;
+          if (op==="apply") apply(a);
+          if (op==="apply-regen") { apply(a,true); return; }
+          if (op==="confirm") { await startGeneration(a); return; }
+          if (op==="undo") undo(a);
+          if (op==="cancel") { a.status="undone"; a.quick=[]; a.detail="Proposition abandonnée : aucune modification effectuée."; renderMessages(); announce("Proposition annulée sans modification."); }
+          if (op==="regen") { generationCard(a.regen); return; }
+          if (op==="confirm-new") { fresh(state.mode); $("idea").focus(); announce("Nouvelle boîte à idées ouverte."); return; }
+          focusAction(a); return;
+        }
+        const cmd=b.dataset.cmd;
+        if (cmd==="theme") { document.documentElement.dataset.theme=document.documentElement.dataset.theme==="light"?"dark":"light"; renderControls(); return; }
+        if (cmd==="help") { $("help-dialog").showModal(); return; }
+        if (cmd==="journal") { renderJournal(); $("journal-dialog").showModal(); return; }
+        if (cmd==="new") { newStory(); return; }
+        if (cmd==="sheet") { expanded=!expanded; syncSheet(); return; }
+        if (cmd==="start") {
+          const idea=$("idea").value.trim();
+          await submit(idea); return;
+        }
+        if (cmd==="send") { await submit($("composer").value); return; }
+        if (cmd==="mic") { addMessage("Le microphone est décoratif dans cette maquette. Aucun enregistrement ni demande de permission. Écrivez votre idée dans la boîte."); announce("Microphone de démonstration, aucun enregistrement."); return; }
+        if (cmd==="listen"||cmd==="export") {
+          addMessage(cmd==="listen"?"Simulation « Tout écouter » : la narration de l'histoire serait lancée ici. Aucun son n'est produit.":"Simulation « Exporter » : PNG pour la planche, EPUB pour l'histoire ou le livre. Aucun téléchargement ni export réel dans cette maquette.");
+          if (mobile()) { expanded=true; syncSheet(); } return;
+        }
+        if (cmd==="attach") { $("photo-input").click(); return; }
+        if (cmd==="remove-attachment") { state.attachment=null; renderContext(); $("composer").focus(); return; }
+        if (cmd==="create") {
+          if (state.busy) return;
+          const targets=state.stage==="storyboard"?items().map(p=>p.n):items().filter(p=>stale(p)||!p.image||p.status==="error").map(p=>p.n);
+          if (!targets.length) addMessage("Aucune image à mettre à jour dans cet exemple. Demandez une correction pour voir son impact.");
+          else generationCard(targets);
+          if (mobile()) { expanded=true; syncSheet(); }
+          renderMessages(); return;
+        }
+        if (cmd==="failure") { failure=!failure; renderControls(); return; }
+        if (cmd==="offline-demo") {
+          offline=!offline; renderControls();
+          if (offline) errorMessage("Hors ligne","Aucune demande ne part. Vos textes et les images déjà disponibles restent visibles.",()=>addMessage("Le réseau de la simulation est rétabli. Vous pouvez renvoyer votre brouillon."));
+          else { addMessage("Le réseau de la simulation est rétabli. Aucun envoi automatique : votre brouillon est conservé."); announce("Retour en ligne simulé."); }
+          $("demo-panel").open=false; return;
+        }
+        if (cmd==="error-demo"||cmd==="rate-demo") {
+          errorMessage(cmd==="rate-demo"?"Trop de demandes":"Réponse indisponible",
+            cmd==="rate-demo"?"La limite simulée est atteinte. Aucun changement appliqué. Réessayez plus tard ; aucun délai n'est promis.":"La réponse simulée a échoué. Votre histoire n'a pas changé. Vous pouvez réessayer.",
+            ()=>{addMessage("Nouvel essai simulé réussi. Aucun changement n'avait été appliqué pendant l'erreur.");announce("Nouvel essai simulé réussi.");});
+          $("demo-panel").open=false; return;
+        }
+        if (cmd==="resume-demo"&&state.held) {
+          const held=state.held; state.held=null;
+          if (held.type==="generation") { state.busy=false; await startGeneration(held.action,2); }
+          else {
+            const token=run; state.busy=true; renderControls();
+            for (let i=held.timeline.step;i<3;i++) { await delay(650); if (token!==run) return; held.timeline.step=i+1; renderMessages(); }
+            state.stage="storyboard"; state.busy=false; render(); await say("Tout est préparé. Vous pouvez maintenant lancer la création depuis la toile.");
+          }
+          $("demo-panel").open=false;
+        }
+      });
+      document.addEventListener("keydown",event=>{
+        if (event.key==="Escape"&&expanded&&!document.querySelector("dialog[open]")) { expanded=false; syncSheet(); $("sheet-toggle").focus(); return; }
+        if (event.key==="Enter"&&!event.shiftKey&&!event.isComposing&&event.target.matches("#composer,#idea")) {
+          event.preventDefault(); submit(event.target.value);
+        }
+      });
+      $("composer").addEventListener("input",()=>{
+        const match=$("composer").value.match(/@([^\s@]*)$/);
+        const candidates=match?Object.values(state.chars).filter(c=>norm(c.name).startsWith(norm(match[1]))):[];
+        $("mention-hints").hidden=!candidates.length;
+        $("mention-hints").innerHTML=candidates.map(c=>`<button class="chip" data-ctx="${escape(c.name)}">@${escape(c.name)}</button>`).join("");
+      });
+      $("assistant-skip").addEventListener("click",event=>{
+        event.preventDefault();
+        if (state.stage==="idea") $("idea").focus();
+        else { if (mobile()) { expanded=true; syncSheet(); } $("composer").focus(); }
+      });
+      $("photo-input").addEventListener("change",event=>{
+        const file=event.target.files?.[0];
+        if (file) { state.attachment=file.name; renderContext(); announce("Nom de fichier joint, contenu non lu et non envoyé."); $("composer").focus(); }
+        event.target.value="";
+      });
+      $("canvas").addEventListener("dragover",event=>{
+        const target=event.target.closest("[data-character]");
+        if (target) { event.preventDefault(); target.classList.add("drag"); }
+      });
+      $("canvas").addEventListener("dragleave",event=>event.target.closest("[data-character]")?.classList.remove("drag"));
+      $("canvas").addEventListener("drop",event=>{
+        const target=event.target.closest("[data-character]");
+        if (!target) return;
+        event.preventDefault(); target.classList.remove("drag");
+        const file=event.dataTransfer.files?.[0];
+        if (file&&!state.busy) photo(file.name,state.chars[target.dataset.character].name);
+      });
+      matchMedia("(max-width: 760px)").addEventListener("change",()=>{expanded=false;syncSheet();});
+      fresh();
+    })();
+  </script>
+</body>
+</html>
