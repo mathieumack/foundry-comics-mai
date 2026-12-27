@@ -21,10 +21,38 @@ public sealed record StudioTurn(
     bool Terminal = false, bool PreparationConsent = false);
 public sealed record StudioConversation(int SchemaVersion, IReadOnlyList<StudioTurn> Turns);
 
+public sealed class StudioSessionContext
+{
+    private StudioSessionContext(string ownerId, Guid projectId)
+    {
+        OwnerId = ownerId;
+        ProjectId = projectId;
+    }
+
+    public string OwnerId { get; }
+    public Guid ProjectId { get; }
+
+    internal static StudioSessionContext FromAuthenticatedRequest(string ownerId, Guid routeProjectId)
+    {
+        if (string.IsNullOrWhiteSpace(ownerId) || routeProjectId == Guid.Empty)
+            throw new ArgumentException("A trusted owner and project are required.");
+        return new(ownerId, routeProjectId);
+    }
+
+    public void EnsureProject(ProjectDocument project)
+    {
+        if (!string.Equals(project.OwnerId, OwnerId, StringComparison.Ordinal) ||
+            !string.Equals(project.Id, ProjectId.ToString("D"), StringComparison.Ordinal) ||
+            project.Type != ProjectType.Comic || project.DeletionRequestedAt is not null)
+            throw new StudioScopeViolationException();
+    }
+}
+
 public interface IStudioConversationStore
 {
-    Task<ProjectDocument?> FindAsync(string owner, Guid projectId, CancellationToken token);
-    Task<bool> TrySaveAsync(ProjectDocument project, StudioConversation conversation, CancellationToken token);
+    Task<ProjectDocument?> FindAsync(StudioSessionContext context, CancellationToken token);
+    Task<bool> TrySaveAsync(StudioSessionContext context, ProjectDocument project,
+        StudioConversation conversation, CancellationToken token);
 }
 
 public sealed class StudioConversationStore(MaiImageGeneratorDbContext db) : IStudioConversationStore
@@ -32,16 +60,18 @@ public sealed class StudioConversationStore(MaiImageGeneratorDbContext db) : ISt
     public const int MaxTurns = 64;
     public const int MaxBytes = 256 * 1024;
 
-    public Task<ProjectDocument?> FindAsync(string owner, Guid projectId, CancellationToken token)
+    public Task<ProjectDocument?> FindAsync(StudioSessionContext context, CancellationToken token)
     {
         db.ChangeTracker.Clear();
-        return db.Projects.AsTracking().WithPartitionKey(owner).SingleOrDefaultAsync(
-            project => project.Id == projectId.ToString("D") && project.OwnerId == owner &&
+        return db.Projects.AsTracking().WithPartitionKey(context.OwnerId).SingleOrDefaultAsync(
+            project => project.Id == context.ProjectId.ToString("D") && project.OwnerId == context.OwnerId &&
                 project.Type == ProjectType.Comic && project.DeletionRequestedAt == null, token);
     }
 
-    public async Task<bool> TrySaveAsync(ProjectDocument project, StudioConversation conversation, CancellationToken token)
+    public async Task<bool> TrySaveAsync(StudioSessionContext context, ProjectDocument project,
+        StudioConversation conversation, CancellationToken token)
     {
+        context.EnsureProject(project);
         if (conversation.Turns.Count > MaxTurns)
             throw new StudioConflictException("conversation_full");
         var json = JsonSerializer.Serialize(conversation, JsonSerializerOptions.Web);
@@ -77,3 +107,4 @@ public sealed class StudioConversationStore(MaiImageGeneratorDbContext db) : ISt
 
 public sealed class StudioConflictException(string code) : Exception(code);
 public sealed class StudioNotFoundException() : Exception("not_found");
+public sealed class StudioScopeViolationException() : InvalidOperationException("Studio data escaped its authenticated project scope.");

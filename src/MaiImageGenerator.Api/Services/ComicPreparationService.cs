@@ -33,10 +33,25 @@ public sealed class ComicPreparationQueue(ServiceBusSender sender) : IComicPrepa
 public sealed class ComicPreparationService(
     IComicPreparationStore store, IComicPreparationQueue queue, TimeProvider clock, ILogger<ComicPreparationService> logger)
 {
+    public Task<ComicPreparationStatus?> ReadAsync(StudioSessionContext context, CancellationToken token) =>
+        ReadScopedAsync(context, token);
+
+    private async Task<ComicPreparationStatus?> ReadScopedAsync(StudioSessionContext context, CancellationToken token)
+    {
+        if (await FindScopedAsync(context, token) is not { } project)
+            return null;
+        return ReadStatus(project);
+    }
+
     public async Task<ComicPreparationStatus?> ReadAsync(string ownerId, Guid projectId, CancellationToken token)
     {
         if (await store.FindAsync(ownerId, projectId, token) is not { DeletionRequestedAt: null } project)
             return null;
+        return ReadStatus(project);
+    }
+
+    private ComicPreparationStatus ReadStatus(ProjectDocument project)
+    {
         var checkpoint = ComicPreparationCheckpoint.Read(project);
         var now = clock.GetUtcNow();
         return new(ComicPreparationCheckpoint.CurrentSchemaVersion,
@@ -46,11 +61,19 @@ public sealed class ComicPreparationService(
     }
 
     public async Task<ComicPreparationStageStatus?> StartKickoffAsync(
+        StudioSessionContext context, ComicKickoffRequest request, CancellationToken token)
+        => await StartKickoffCoreAsync(context.OwnerId, context.ProjectId, request, token, context);
+
+    public async Task<ComicPreparationStageStatus?> StartKickoffAsync(
         string ownerId, Guid projectId, ComicKickoffRequest request, CancellationToken token)
+        => await StartKickoffCoreAsync(ownerId, projectId, request, token, null);
+
+    private async Task<ComicPreparationStageStatus?> StartKickoffCoreAsync(
+        string ownerId, Guid projectId, ComicKickoffRequest request, CancellationToken token, StudioSessionContext? context)
     {
         for (var attempt = 0; attempt < 4; attempt++)
         {
-            if (await store.FindAsync(ownerId, projectId, token) is not { DeletionRequestedAt: null, Type: ProjectType.Comic } project)
+            if (await FindAsync(ownerId, projectId, context, token) is not { DeletionRequestedAt: null, Type: ProjectType.Comic } project)
                 return null;
             if (!ComicPreparationCheckpoint.IsPristine(project))
                 throw new ComicPreparationConflictException("Preparation requires a project without a saved script or storyboard.");
@@ -67,16 +90,20 @@ public sealed class ComicPreparationService(
             }
             var stage = new ComicPreparationStage(Guid.NewGuid(), ComicPreparationKind.Kickoff, 0,
                 now + ComicPreparationCheckpoint.StageDuration) { KickoffInput = input }.BeginDispatch(now);
-            if (await store.TrySaveAsync(project, checkpoint.With(stage), token))
-                return await DispatchAsync(ownerId, projectId, stage, token);
+            if (await SaveAsync(project, checkpoint.With(stage), context, token))
+                return await DispatchAsync(ownerId, projectId, stage, token, context);
         }
         throw new ComicPreparationConflictException("The project changed while submitting preparation.");
     }
 
     public async Task<ComicKickoffApplied?> ApplyKickoffAsync(
         string ownerId, Guid projectId, Guid stageId, CancellationToken token)
+        => await ApplyKickoffCoreAsync(ownerId, projectId, stageId, token, null);
+
+    private async Task<ComicKickoffApplied?> ApplyKickoffCoreAsync(
+        string ownerId, Guid projectId, Guid stageId, CancellationToken token, StudioSessionContext? context)
     {
-        if (await store.FindAsync(ownerId, projectId, token) is not { DeletionRequestedAt: null, Type: ProjectType.Comic } project)
+        if (await FindAsync(ownerId, projectId, context, token) is not { DeletionRequestedAt: null, Type: ProjectType.Comic } project)
             return null;
         var checkpoint = ComicPreparationCheckpoint.Read(project);
         if (checkpoint.Kickoff is not { } stage || stage.Id != stageId)
@@ -111,16 +138,20 @@ public sealed class ComicPreparationService(
         project.ComicEditorialUndoJson = null;
         project.ComicStoryboardJson = storyboardJson;
         project.UpdatedAt = now;
-        if (await store.TrySaveAsync(project, checkpoint.With(stage with { AppliedAt = now, AppliedResult = applied }), token))
+        if (await SaveAsync(project, checkpoint.With(stage with { AppliedAt = now, AppliedResult = applied }), context, token))
             return applied;
 
         // Do not rebase an application over a concurrent edit. Only an identical committed apply may replay.
-        if (await store.FindAsync(ownerId, projectId, token) is { DeletionRequestedAt: null } latest &&
+        if (await FindAsync(ownerId, projectId, context, token) is { DeletionRequestedAt: null } latest &&
             ComicPreparationCheckpoint.Read(latest).Kickoff is { AppliedAt: not null, AppliedResult: { } replay } committed &&
             committed.Id == stageId)
             return replay;
         throw new ComicPreparationConflictException("The project changed while applying the preparation.");
     }
+
+    public async Task<ComicKickoffApplied?> ApplyKickoffAsync(
+        StudioSessionContext context, Guid stageId, CancellationToken token)
+        => await ApplyKickoffCoreAsync(context.OwnerId, context.ProjectId, stageId, token, context);
 
     public Task<ComicPreparationStageStatus?> StartCreatorAsync(
         string ownerId, Guid projectId, ComicScriptProposalRequest request, CancellationToken token) =>
@@ -211,7 +242,8 @@ public sealed class ComicPreparationService(
     }
 
     private async Task<ComicPreparationStageStatus?> DispatchAsync(
-        string ownerId, Guid projectId, ComicPreparationStage stage, CancellationToken token)
+        string ownerId, Guid projectId, ComicPreparationStage stage, CancellationToken token,
+        StudioSessionContext? context = null)
     {
         var result = ComicPreparationState.Queued;
         var remaining = stage.Deadline - clock.GetUtcNow();
@@ -238,7 +270,7 @@ public sealed class ComicPreparationService(
         using var checkpointTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15), clock);
         for (var attempt = 0; attempt < 4; attempt++)
         {
-            if (await store.FindAsync(ownerId, projectId, checkpointTimeout.Token) is not { DeletionRequestedAt: null } project)
+            if (await FindAsync(ownerId, projectId, context, checkpointTimeout.Token) is not { DeletionRequestedAt: null } project)
                 return null;
             var checkpoint = ComicPreparationCheckpoint.Read(project);
             if (checkpoint.Find(stage.Id) is not { } current)
@@ -251,10 +283,32 @@ public sealed class ComicPreparationService(
                 Reason = result == ComicPreparationState.DispatchUnconfirmed ? "send-unconfirmed" :
                     result == ComicPreparationState.Expired ? "deadline" : null
             };
-            if (await store.TrySaveAsync(project, checkpoint.With(current), checkpointTimeout.Token))
+            if (await SaveAsync(project, checkpoint.With(current), context, checkpointTimeout.Token))
                 return ComicPreparationStageStatus.From(project, current, clock.GetUtcNow());
         }
         throw new ComicPreparationConflictException("Dispatch status could not be confirmed. Read the persisted stage before retrying.");
+    }
+
+    private Task<ProjectDocument?> FindScopedAsync(StudioSessionContext context, CancellationToken token) =>
+        FindAsync(context.OwnerId, context.ProjectId, context, token);
+
+    private async Task<ProjectDocument?> FindAsync(
+        string ownerId, Guid projectId, StudioSessionContext? context, CancellationToken token)
+    {
+        if (context is not null &&
+            (!string.Equals(ownerId, context.OwnerId, StringComparison.Ordinal) || projectId != context.ProjectId))
+            throw new StudioScopeViolationException();
+        var project = await store.FindAsync(ownerId, projectId, token);
+        if (project is not null)
+            context?.EnsureProject(project);
+        return project;
+    }
+
+    private Task<bool> SaveAsync(
+        ProjectDocument project, ComicPreparationCheckpoint checkpoint, StudioSessionContext? context, CancellationToken token)
+    {
+        context?.EnsureProject(project);
+        return store.TrySaveAsync(project, checkpoint, token);
     }
 }
 

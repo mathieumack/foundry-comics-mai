@@ -35,8 +35,9 @@ public sealed class StudioTurnModel(ChatClient client, IOptions<StudioOptions> o
 
 public static class StudioProjectContext
 {
-    public static object Overview(ProjectDocument project)
+    public static object Overview(StudioSessionContext context, ProjectDocument project)
     {
+        context.EnsureProject(project);
         var script = ComicScriptStorage.Read(project);
         return new
         {
@@ -58,14 +59,15 @@ public static class StudioProjectContext
         };
     }
 
-    public static object Read(ProjectDocument project, StudioEnvelope envelope)
+    public static object Read(StudioSessionContext context, ProjectDocument project, StudioEnvelope envelope)
     {
+        context.EnsureProject(project);
         var script = ComicScriptStorage.Read(project);
         var argument = StudioIntentRegistry.All.Single(item => item.Name == envelope.Name).Argument;
         var id = argument is null ? null : envelope.Arguments.GetProperty(argument).GetString();
         return envelope.Name switch
         {
-            "get_overview" => Overview(project),
+            "get_overview" => Overview(context, project),
             "get_panel" => script?.Scenes.SelectMany(scene => scene.Panels).SingleOrDefault(panel => panel.Id.ToString("D") == id)
                 ?? throw new StudioNotFoundException(),
             "get_scene" => script?.Scenes.SingleOrDefault(scene => scene.Id.ToString("D") == id)
@@ -78,10 +80,13 @@ public static class StudioProjectContext
         };
     }
 
-    public static bool HasTarget(ProjectDocument project, string id) =>
-        project.Characters.Any(character => character.Id == id) ||
-        ComicScriptStorage.Read(project)?.Scenes.Any(scene => scene.Id.ToString("D") == id ||
-            scene.Panels.Any(panel => panel.Id.ToString("D") == id)) == true;
+    public static bool HasTarget(StudioSessionContext context, ProjectDocument project, string id)
+    {
+        context.EnsureProject(project);
+        return project.Characters.Any(character => character.Id == id) ||
+            ComicScriptStorage.Read(project)?.Scenes.Any(scene => scene.Id.ToString("D") == id ||
+                scene.Panels.Any(panel => panel.Id.ToString("D") == id)) == true;
+    }
 
     private static object Character(ProjectDocument project, string? id)
     {
