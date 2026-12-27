@@ -2,11 +2,11 @@
 
 Langue : [English](assistant-studio.md) | **Français**
 
-**Backend partiellement implémenté ; interface Studio soumise au seuil.** Le propriétaire a approuvé l'expérience cible et les décisions D1–D9 dans [l'epic #140](https://github.com/mathieumack/foundry-comics-mai/issues/140). La phase 0 a publié cette référence et le [no-go natif](assistant-studio-spike.fr.md) ; la phase 1 a implémenté le moteur déterministe de changements. La phase 2 ajoute le [backend assistant](architecture.fr.md#backend-de-lassistant-studio) désactivé par défaut, mais l'interface doit attendre l'[évaluation des intentions structurées](assistant-studio-intent-evaluation.fr.md) séparée. La simulation ci-dessous n'est pas le produit.
+**Epic partiellement implémenté ; Studio BD implémenté derrière un drapeau désactivé par défaut.** Le propriétaire a approuvé l'expérience cible et les décisions D1–D9 dans [l'epic #140](https://github.com/mathieumack/foundry-comics-mai/issues/140). La phase 0 a publié cette référence et le [no-go natif](assistant-studio-spike.fr.md) ; la phase 1 a implémenté le moteur déterministe de changements. La phase 2 ajoute le [backend assistant et le Studio BD](architecture.fr.md#backend-de-lassistant-studio). Le propriétaire a autorisé le développement et les tests locaux synthétiques de l'interface tandis que l'[évaluation du modèle reste NO-GO](assistant-studio-intent-evaluation.fr.md), bloquant l'activation en production. La simulation ci-dessous n'est pas le produit.
 
 Ouvrez la [simulation française](assistant-studio-prototype.fr.html) ou [anglaise](assistant-studio-prototype.html). Ce sont des exemples scénarisés, pas le comportement d'un modèle ou un client de production.
 
-**Seuil de phase 2 : no-go.** L'évaluation des instructions actuelles est incomplète après un échec de console privée. L'implémentation UI est arrêtée ; le frontend existant reste inchangé. Consultez les [mesures et limites](assistant-studio-intent-evaluation.fr.md).
+**Seuil du modèle de phase 2 : NO-GO.** L'évaluation complémentaire est terminée ; un cas d'injection reste non observé et l'extension de refus d'autorité a échoué. L'autorisation logicielle est imposée séparément par le contexte serveur issu du principal et de la route, pas par la conformité du modèle. Le propriétaire a autorisé uniquement le développement derrière le drapeau désactivé, pas de nouveaux appels modèle ni l'activation. Consultez les [mesures](assistant-studio-intent-evaluation.fr.md) et l'[interaction BD implémentée](functional-guide.fr.md#naviguer-dans-latelier).
 
 ## 1. Concept et motivation
 
@@ -87,7 +87,7 @@ Le chemin prévu reste `Foundry:PromptModel` de l'API, `OpenAIClient.GetChatClie
 
 ## 7. Catalogue d'intentions proposé
 
-Les noms ci-dessous sont les **noms du registre d'intentions** : les mêmes 20 noms et schémas d'arguments exacts que [`tools.json`](../evaluations/assistant-tool-calling/v1/tools.json), désormais le contrat de l'intention typée renvoyée par le modèle. Les phases suivantes implémentent un routeur d'intentions déterministe, **pas des outils natifs**. Quand cette page parle d'« outils » ou de frontière d'outil du modèle, il s'agit de ces opérations du registre. Les [instructions](../evaluations/assistant-tool-calling/v1/instructions.txt) sont l'invite de la variante native évaluée, pas une invite d'intention finale, et la sortie d'intention elle-même n'est pas encore évaluée ; voir le [spike](assistant-studio-spike.fr.md).
+Les noms ci-dessous constituent le **catalogue d'intentions de l'epic** : les mêmes 20 noms et schémas d'arguments exacts que [`tools.json`](../evaluations/assistant-tool-calling/v1/tools.json). La phase 2 implémente un routeur déterministe réduit à sept opérations, **pas des outils natifs** ; les autres opérations appartiennent aux phases ultérieures. Quand cette page parle d'« outils » ou de frontière d'outil du modèle, il s'agit d'opérations du registre. Les [instructions](../evaluations/assistant-tool-calling/v1/instructions.txt) restent l'invite native historique, pas l'invite d'enveloppe de production. Les résultats structurés figurent désormais dans l'[évaluation](assistant-studio-intent-evaluation.fr.md) séparée ; la variante de production réduite reste NO-GO.
 
 | Intention | Adaptateur / responsabilité | Niveau et phase |
 | --- | --- | --- |

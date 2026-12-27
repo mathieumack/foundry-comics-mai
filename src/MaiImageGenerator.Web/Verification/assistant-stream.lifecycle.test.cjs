@@ -101,6 +101,24 @@ test("stopping while a callback is pending suppresses later events", async () =>
                 await new Promise(resolve => { release = resolve; });
             }
         });
+
+        test("malformed events abort the request and do not become a successful or retried turn", async () => {
+            const stream = await modulePromise;
+            const originalFetch = global.fetch;
+            let signal, calls = 0;
+            global.fetch = async (_, options) => {
+                calls++;
+                signal = options.signal;
+                return new Response("id: one:1\nevent: message.delta\ndata: invalid-json\n\n",
+                    { headers: { "content-type": "text/event-stream" } });
+            };
+            try {
+                await assert.rejects(stream.start("malformed", "https://example.invalid/turns", "test-token", {},
+                    { invokeMethodAsync: async () => assert.fail("Invalid JSON must not reach the component") }));
+                assert.equal(signal.aborted, true);
+                assert.equal(calls, 1);
+            } finally { global.fetch = originalFetch; }
+        });
         await firstCallback;
         stream.stop("late");
         release();

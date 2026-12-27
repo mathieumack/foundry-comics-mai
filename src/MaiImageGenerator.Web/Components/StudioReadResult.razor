@@ -1,0 +1,42 @@
+@using System.Text.Json
+
+@if (Data.ValueKind == JsonValueKind.Object && Data.TryGetProperty("result", out var result))
+{
+    @foreach (var line in Lines(result))
+    { <p>@line</p> }
+    @if (Data.TryGetProperty("name", out var name) && name.GetString() == "get_overview")
+    { <p>Je peux résumer les textes, lire une scène, une case ou un personnage, proposer une préparation et ouvrir la narration ou l'export. Je ne vois pas les images et je ne peux pas retoucher ni générer d'illustration.</p> }
+}
+
+@code {
+    [Parameter] public JsonElement Data { get; set; }
+
+    private static IEnumerable<string> Lines(JsonElement value)
+    {
+        if (value.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in value.EnumerateArray())
+                foreach (var line in Lines(item)) yield return line;
+        }
+        else if (value.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in value.EnumerateObject())
+            {
+                var label = property.Name switch
+                {
+                    "title" => "Histoire", "name" => "Personnage", "goal" => "Objectif",
+                    "moment" or "depictedInstant" => "Instant", "action" or "visibleAction" => "Action",
+                    "framing" => "Cadrage", "text" => "Dialogue", "obstacle" => "Obstacle",
+                    "change" => "Évolution", "readerTakeaway" => "À retenir", _ => null
+                };
+                if (label is not null && property.Value.ValueKind == JsonValueKind.String &&
+                    !string.IsNullOrWhiteSpace(property.Value.GetString()))
+                    yield return $"{label} : {property.Value.GetString()}";
+                else if (property.Name == "missingPhoto" && property.Value.ValueKind == JsonValueKind.True)
+                    yield return "Photo de référence manquante.";
+                else if (property.Name is "panels" or "characters" or "scenes" or "dialogue")
+                    foreach (var line in Lines(property.Value)) yield return line;
+            }
+        }
+    }
+}

@@ -18,7 +18,7 @@ On-demand comic and book-chapter narration uses the same private account and API
 
 Validate the active graph with:
 
-`ASSISTANT_STUDIO_ENABLED` defaults to `false` in both parameter mappings and becomes the same API setting. It adds no Azure resource or model. The Web reads the authenticated API capabilities instead of an independent build-time flag. Keep it disabled until the [intent evaluation](../docs/assistant-studio-intent-evaluation.md) ([Français](../docs/assistant-studio-intent-evaluation.fr.md)) and Studio UI are accepted. See [assistant settings](../docs/deployment.md) ([Français](../docs/deployment.fr.md)) for configurable per-instance caps; this change does not authorize provisioning or a live preparation smoke test.
+`ASSISTANT_STUDIO_ENABLED` defaults to `false` in both parameter mappings and becomes the same API setting. It adds no Azure resource or model. The Web reads authenticated API capabilities instead of an independent build-time flag. The owner approved disabled-flag UI development and synthetic local checks, but the [model evaluation remains NO-GO](../docs/assistant-studio-intent-evaluation.md) ([Français](../docs/assistant-studio-intent-evaluation.fr.md)) and still blocks production activation. See [assistant settings](../docs/deployment.md) ([Français](../docs/deployment.fr.md)) for configurable per-instance caps; this change does not authorize provisioning or a live preparation smoke test.
 
 ```powershell
 az bicep build --file .\infra\main.bicep

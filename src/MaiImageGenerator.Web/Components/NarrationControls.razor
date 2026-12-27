@@ -26,7 +26,7 @@
     </div>
     <p id="@(IdPrefix + "-help")" class="hint">@DisabledReason</p>
     <p class="narration-notice">Voix de synthèse (MAI Voice), générée par IA. Version de prévisualisation publique, sans SLA.</p>
-    <p role="status" aria-live="polite" aria-atomic="true" class="visually-hidden">@(TranscriptLoading ? "Chargement de la transcription…" : Announcement)</p>
+    @if (AnnounceStatus) { <p role="status" aria-live="polite" aria-atomic="true" class="visually-hidden">@(TranscriptLoading ? "Chargement de la transcription…" : Announcement)</p> }
     @if (Error is not null) { <p class="error" role="alert">@Error</p> }
     @if (Plan is null && !TranscriptLoading && CanRetryTranscript)
     {
@@ -53,6 +53,7 @@
 
 @code {
     [Parameter] public string IdPrefix { get; set; } = "narration";
+    [Parameter] public bool AnnounceStatus { get; set; } = true;
     [Parameter] public string ButtonId { get; set; } = "narration-play";
     [Parameter] public string ListenLabel { get; set; } = "Écouter la planche";
     [Parameter] public NarrationPlanResponse? Plan { get; set; }

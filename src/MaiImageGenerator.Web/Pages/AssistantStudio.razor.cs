@@ -25,6 +25,16 @@ public partial class AssistantStudio
     private readonly string streamId = Guid.NewGuid().ToString("N");
     private readonly List<string> selections = [];
     private IReadOnlyList<GenerationSummaryResponse> boards = [];
+    private ComicStoryboardWorkspace? storyboard;
+    private GenerationResponse? board;
+    private readonly Dictionary<int, (Uri Uri, string Data)> panelImages = [];
+    private string? boardImage, artworkError;
+    private Uri? boardImageUri;
+    private CancellationTokenSource? artworkCancellation;
+    private Task? progressTask, artworkTask;
+    private Guid? selectedBoard;
+    private NarrationSource? narrationSource;
+    private ElementReference exportsElement, narrationElement;
     private ProjectResponse? project;
     private ComicScriptDraft? script;
     private StudioConversation? conversation;
@@ -36,7 +46,17 @@ public partial class AssistantStudio
     private int runVersion, loadVersion;
     private string idea = "", message = "";
     private string? error, announcement;
-    private bool loading = true, enabled, busy, disposed, mobileExpanded;
+    private bool loading = true, enabled, busy, disposed, mobileExpanded, exportOpen, narrationOpen;
+    private string? focusSection;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        var section = focusSection;
+        focusSection = null;
+        if (disposed || section is null) return;
+        if (section == "exports") await exportsElement.FocusAsync();
+        else if (section == "narration") await narrationElement.FocusAsync();
+    }
 
     protected override async Task OnParametersSetAsync()
     {
@@ -48,6 +68,8 @@ public partial class AssistantStudio
             runVersion++;
             progressCancellation?.Cancel();
             progressCancellation = null;
+            artworkCancellation?.Cancel();
+            artworkCancellation = null;
             if (stream is not null) await stream.InvokeVoidAsync("stop", streamId);
             if (disposed || currentLoad != loadVersion) return;
             pendingTurn = null;
@@ -58,6 +80,16 @@ public partial class AssistantStudio
         script = null;
         conversation = null;
         boards = [];
+        storyboard = null;
+        board = null;
+        panelImages.Clear();
+        selectedBoard = null;
+        boardImage = null;
+        boardImageUri = null;
+        artworkError = null;
+        narrationSource = null;
+        focusSection = null;
+        exportOpen = narrationOpen = false;
         selections.Clear();
         loading = true;
         error = null;
@@ -98,9 +130,10 @@ public partial class AssistantStudio
         try
         {
             var authorIdea = idea.Trim();
-            var title = authorIdea.Length <= 80 ? authorIdea : authorIdea[..80].TrimEnd() + "…";
+            var defaults = StudioIdeaDefaults.From(authorIdea);
             var created = await Generation.CreateProjectAsync(
-                new(title, "Ligne claire", ProjectType.Comic, authorIdea), lifetime.Token);
+                new(defaults.Title, defaults.Style, ProjectType.Comic, authorIdea), lifetime.Token);
+            if (disposed) return;
             InitialTurn.ProjectId = created.ProjectId;
             InitialTurn.Idea = authorIdea;
             InitialTurn.TurnId = Guid.NewGuid();
@@ -118,13 +151,19 @@ public partial class AssistantStudio
     {
         var currentLoad = loadVersion;
         var loaded = await Generation.GetProjectAsync(id, lifetime.Token);
+        if (disposed || ProjectId != id || currentLoad != loadVersion) return;
+        if (loaded.ProjectId != id) throw new GenerationApiException("Le projet reçu ne correspond pas au Studio ouvert.");
         if (loaded.Type != ProjectType.Comic) throw new GenerationApiException("Le Studio prend uniquement en charge les BD.");
         var loadedScript = await Generation.GetComicScriptAsync(id, lifetime.Token);
+        if (disposed || ProjectId != id || currentLoad != loadVersion) return;
+        var loadedStoryboard = await Generation.GetComicStoryboardAsync(id, lifetime.Token);
         var loadedBoards = await Generation.ListBoardsAsync(id, lifetime.Token);
         if (disposed || ProjectId != id || currentLoad != loadVersion) return;
         project = loaded;
         script = loadedScript;
+        storyboard = loadedStoryboard;
         boards = loadedBoards;
+        await ReloadArtworkAsync(id);
     }
 
     private async Task ReloadConversationAsync(Guid id)
@@ -137,6 +176,10 @@ public partial class AssistantStudio
     private Task SendAsync() => SendMessageAsync(message);
     private Task AskCapabilitiesAsync() => SendMessageAsync("Que peux-tu faire ?");
     private Task RetryAsync() => pendingTurn is { } retry ? RunTurnAsync(retry) : Task.CompletedTask;
+    private Task ResumeIdeaAsync() => project?.SourceIdea is { Length: > 0 } source &&
+        CanResumeIdea ? RunTurnAsync(new(Guid.NewGuid(), source, [], true)) : Task.CompletedTask;
+    private bool CanResumeIdea => project is { Characters.Count: 0, SourceIdea.Length: > 0 } &&
+        script is null && storyboard is null && boards.Count == 0 && conversation?.Turns.Count == 0 && pendingTurn is null;
 
     private async Task SendMessageAsync(string text)
     {
@@ -164,6 +207,7 @@ public partial class AssistantStudio
             if (!tokenResult.TryGetToken(out var token))
                 throw new AccessTokenNotAvailableException(Navigation, tokenResult, []);
             stream ??= await JS.InvokeAsync<IJSObjectReference>("import", lifetime.Token, "./js/assistant-stream.js");
+            if (disposed || currentRun != runVersion || ProjectId != projectId) return;
             callback ??= DotNetObjectReference.Create(this);
             var api = Configuration["ApiBaseUrl"] ?? throw new InvalidOperationException("ApiBaseUrl is required.");
             var url = new Uri(new Uri(api), $"api/projects/{projectId:D}/assistant/turns").AbsoluteUri;
@@ -171,6 +215,7 @@ public partial class AssistantStudio
             if (disposed || currentRun != runVersion || project?.ProjectId != projectId) return;
             if (!result.Cancelled && result.Status is not (>= 200 and < 300))
                 error = result.Status == 429 ? "Trop de demandes. Réessayez dans un instant." :
+                    result.Code == "turn_active" ? "Un tour est déjà en cours. Actualisez la conversation avant de réessayer." :
                     $"Le tour n'a pas été confirmé (HTTP {result.Status}).";
             await ReloadConversationAsync(projectId);
             if (conversation?.Turns.Any(turn => turn.ClientTurnId == request.ClientTurnId && turn.Terminal) == true)
@@ -190,8 +235,34 @@ public partial class AssistantStudio
     {
         if (disposed || project is null || pendingTurn is null ||
             !eventId.StartsWith(pendingTurn.ClientTurnId.ToString("D") + ":", StringComparison.OrdinalIgnoreCase)) return;
-        await ReloadConversationAsync(project.ProjectId);
-        StartProgress();
+        var request = pendingTurn;
+        var currentRun = runVersion;
+        if (type == "ui.action")
+        {
+            using var value = JsonDocument.Parse(data);
+            await OpenActionAsync(value.RootElement);
+        }
+        if (disposed || runVersion != currentRun || pendingTurn != request) return;
+        // Events are already persisted by the server. Avoid a database round trip for every SSE event.
+        var parts = eventId.Split(':');
+        if (parts.Length != 2 || !int.TryParse(parts[1], out var sequence) || sequence <= 0) return;
+        using var payload = JsonDocument.Parse(data);
+        if (conversation?.Turns.SingleOrDefault(t => t.ClientTurnId == request.ClientTurnId) is null && type == "turn.started")
+        {
+            var now = DateTimeOffset.UtcNow;
+            conversation ??= new(1, []);
+            conversation = conversation with { Turns = conversation.Turns.Append(
+                new(request.ClientTurnId, request.Message, request.Selections, request.InitialPreparationConsent,
+                    now, now.AddMinutes(1), [], false, false)).ToArray() };
+        }
+        if (conversation?.Turns.SingleOrDefault(t => t.ClientTurnId == request.ClientTurnId) is { } turn)
+        {
+            if (turn.Events.Any(e => e.Sequence == sequence)) return;
+            conversation = conversation with { Turns = conversation.Turns.Select(t => t == turn
+                ? t with { Events = t.Events.Append(new(sequence, type, payload.RootElement.Clone())).OrderBy(e => e.Sequence).ToArray(),
+                    Terminal = type is "turn.completed" or "turn.error" || t.Terminal }
+                : t).ToArray() };
+        }
         announcement = type == "job.updated" ? "Préparation actualisée." : "Conversation actualisée.";
         StateHasChanged();
     });
@@ -199,22 +270,33 @@ public partial class AssistantStudio
     private async Task ConfirmPreparationAsync(Guid turnId)
     {
         if (project is null || busy) return;
+        var id = project.ProjectId;
+        var version = loadVersion;
         if (await Dialogs.Confirm("Lancer la préparation de cette histoire ?", "Confirmer", new ConfirmOptions
             { OkButtonText = "Préparer", CancelButtonText = "Annuler" }) != true) return;
+        if (disposed || project?.ProjectId != id || version != loadVersion) return;
         busy = true;
-        try { await Studio.PreparationAsync(project.ProjectId, turnId, true, lifetime.Token); await ReloadConversationAsync(project.ProjectId); StartProgress(); }
-        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException) { error = exception.Message; }
+        try { await Studio.PreparationAsync(id, turnId, true, lifetime.Token); await ReloadConversationAsync(id); if (version == loadVersion) StartProgress(); }
+        catch (AccessTokenNotAvailableException exception) { if (version == loadVersion) exception.Redirect(); }
+        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException) { if (version == loadVersion) error = exception.Message; }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
-        finally { busy = false; }
+        finally { if (version == loadVersion) busy = false; }
     }
 
     private async Task ClearAsync()
     {
-        if (project is null || busy || await Dialogs.Confirm("Effacer toute la conversation ? Les préparations ne seront pas annulées.",
+        if (project is null || busy) return;
+        var id = project.ProjectId;
+        var version = loadVersion;
+        if (await Dialogs.Confirm("Effacer toute la conversation ? Les préparations ne seront pas annulées.",
             "Effacer la conversation", new ConfirmOptions { OkButtonText = "Effacer", CancelButtonText = "Annuler" }) != true) return;
-        try { await Studio.DeleteConversationAsync(project.ProjectId, lifetime.Token); await ReloadConversationAsync(project.ProjectId); }
-        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException) { error = exception.Message; }
+        if (disposed || project?.ProjectId != id || version != loadVersion) return;
+        busy = true;
+        try { await Studio.DeleteConversationAsync(id, lifetime.Token); await ReloadConversationAsync(id); }
+        catch (AccessTokenNotAvailableException exception) { if (version == loadVersion) exception.Redirect(); }
+        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException) { if (version == loadVersion) error = exception.Message; }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        finally { if (version == loadVersion) busy = false; }
     }
 
     private void ToggleSelection(string id)
@@ -225,34 +307,56 @@ public partial class AssistantStudio
     }
     private void SelectMention(ChangeEventArgs args)
     {
-        if (args.Value is string { Length: > 0 } id && !selections.Contains(id)) ToggleSelection(id);
+        if (args.Value is string { Length: > 0 } id && !selections.Contains(id))
+        {
+            ToggleSelection(id);
+            var character = project?.Characters.FirstOrDefault(c => c.CharacterId == id);
+            if (character is not null) message = (message.TrimEnd() + " @" + character.Name + " ").TrimStart();
+        }
+    }
+    private void MessageChanged(ChangeEventArgs args)
+    {
+        message = args.Value?.ToString() ?? "";
+        foreach (var character in project?.Characters ?? [])
+        {
+            var mention = "@" + character.Name;
+            if (System.Text.RegularExpressions.Regex.IsMatch(message,
+                System.Text.RegularExpressions.Regex.Escape(mention) + @"(?=$|[\s,.!?;:])",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant) &&
+                !selections.Contains(character.CharacterId))
+                ToggleSelection(character.CharacterId);
+        }
     }
 
     private async Task RefreshAsync()
     {
         if (project is null || busy) return;
+        var id = project.ProjectId;
+        var version = loadVersion;
+        error = artworkError = null;
         try
         {
-            await ReloadConversationAsync(project.ProjectId);
-            await ReloadProjectAsync(project.ProjectId);
+            await ReloadConversationAsync(id);
+            if (version != loadVersion || disposed) return;
+            await ReloadProjectAsync(id);
+            if (version != loadVersion || disposed) return;
             StartProgress();
             announcement = "Conversation actualisée.";
         }
         catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
         catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or JsonException)
-        { error = exception.Message; }
+        { if (version == loadVersion && !disposed) error = exception.Message; }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
     }
 
     private void StartProgress()
     {
         if (progressCancellation is not null || project is null || conversation is null) return;
-        var turn = conversation.Turns.LastOrDefault(item =>
-            (item.InitialPreparationConsent || item.PreparationConsent) &&
-            item.Events.Any(e => e.Type == "job.updated" && JobState(e.Data) is "Queued" or "Running" or "Dispatching" or "Completed"));
+        var turn = conversation.Turns.LastOrDefault(item => (item.InitialPreparationConsent || item.PreparationConsent) &&
+            item.Events.LastOrDefault(e => e.Type == "job.updated") is { } job && NeedsPreparationRefresh(job.Data));
         if (turn is null) return;
         progressCancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-        _ = PollProgressAsync(project.ProjectId, turn.ClientTurnId, progressCancellation);
+        progressTask = PollProgressAsync(project.ProjectId, turn.ClientTurnId, progressCancellation);
     }
 
     private async Task PollProgressAsync(Guid projectId, Guid turnId, CancellationTokenSource cancellation)
@@ -266,10 +370,12 @@ public partial class AssistantStudio
                 {
                     if (disposed || project?.ProjectId != projectId) return;
                     await Studio.PreparationAsync(projectId, turnId, false, cancellation.Token);
+                    if (disposed || cancellation.IsCancellationRequested || progressCancellation != cancellation ||
+                        project?.ProjectId != projectId) return;
                     await ReloadConversationAsync(projectId);
                     var state = conversation?.Turns.SingleOrDefault(t => t.ClientTurnId == turnId)?
                         .Events.LastOrDefault(e => e.Type == "job.updated");
-                    if (state is null || JobState(state.Data) is not ("Queued" or "Running" or "Dispatching"))
+                    if (state is null || !NeedsPreparationRefresh(state.Data))
                     {
                         await ReloadProjectAsync(projectId);
                         cancellation.Cancel();
@@ -283,7 +389,7 @@ public partial class AssistantStudio
         catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
         catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or JsonException)
         {
-            if (!disposed)
+            if (!disposed && project?.ProjectId == projectId && progressCancellation == cancellation)
                 await InvokeAsync(() => { error = "Le suivi de la préparation a échoué. Actualisez pour réessayer."; StateHasChanged(); });
         }
         finally
@@ -293,11 +399,170 @@ public partial class AssistantStudio
         }
     }
     private string Selected(string id) => selections.Contains(id) ? "true" : "false";
-    private string SelectionLabel(string id) => project?.Characters.FirstOrDefault(c => c.CharacterId == id)?.Name ?? id;
+    private string SelectionLabel(string id)
+    {
+        if (project?.Characters.FirstOrDefault(c => c.CharacterId == id) is { } character) return character.Name;
+        var panel = CanvasPanels.FirstOrDefault(p => p.Panel.Id.ToString("D") == id);
+        return panel.Panel is not null ? $"Case {panel.Slot}" : id;
+    }
+    private void Announce(string? value) { if (!disposed && value is not null) announcement = value; }
     private static string Text(JsonElement data, string key) =>
         data.ValueKind == JsonValueKind.Object && data.TryGetProperty(key, out var value) ? value.ToString() : "";
     private static string JobState(JsonElement data) =>
         data.ValueKind == JsonValueKind.Object && data.TryGetProperty("stage", out var stage) ? Text(stage, "state") : "État indisponible";
+    private static bool NeedsPreparationRefresh(JsonElement data) =>
+        JobState(data) is "Queued" or "Running" or "Dispatching" ||
+        JobState(data) == "Completed" && data.TryGetProperty("stage", out var stage) &&
+        (!stage.TryGetProperty("appliedAt", out var applied) || applied.ValueKind == JsonValueKind.Null);
+    private static string JobLabel(JsonElement data) => JobState(data) switch
+    {
+        "Queued" => "En attente", "Dispatching" => "Envoi en cours", "Running" => "Préparation en cours",
+        "Completed" => "Préparation terminée", "Failed" => "Préparation échouée",
+        "NeedsIntervention" => "Intervention nécessaire", _ => JobState(data)
+    };
+    private async Task ReloadArtworkAsync(Guid id)
+    {
+        if (selectedBoard is null || !boards.Any(b => b.GenerationId == selectedBoard))
+            selectedBoard = boards.OrderByDescending(b => b.CreatedAt).FirstOrDefault()?.GenerationId;
+        if (selectedBoard is not { } boardId) return;
+        var version = loadVersion;
+        var loaded = await Generation.GetAsync(boardId, lifetime.Token);
+        if (disposed || ProjectId != id || version != loadVersion || selectedBoard != boardId) return;
+        board = loaded;
+        StartArtworkRefresh(id, boardId);
+    }
+    private void StartArtworkRefresh(Guid id, Guid boardId)
+    {
+        if (artworkCancellation is not null) return;
+        artworkCancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        artworkTask = RefreshArtworkAsync(id, boardId, artworkCancellation);
+    }
+    private async Task RefreshArtworkAsync(Guid id, Guid boardId, CancellationTokenSource cancellation)
+    {
+        try
+        {
+            do
+            {
+                var current = board;
+                if (current is null) return;
+                // Publish each downloaded panel independently, before waiting for pending artwork.
+                foreach (var panel in current.Panels.Where(p => p.ImageUri is not null))
+                {
+                    if (panelImages.TryGetValue(panel.Number, out var image) && image.Uri == panel.ImageUri) continue;
+                    try
+                    {
+                        var data = await Generation.DownloadDataUrlAsync(panel.ImageUri!, cancellation.Token);
+                        if (!IsCurrent()) return;
+                        await InvokeAsync(() => { panelImages[panel.Number] = (panel.ImageUri!, data); StateHasChanged(); });
+                    }
+                    catch (Exception e) when (e is GenerationApiException or HttpRequestException)
+                    {
+                        if (!IsCurrent()) return;
+                        await InvokeAsync(() => { artworkError = "Une image n'a pas pu être chargée. Actualisez pour réessayer."; StateHasChanged(); });
+                    }
+                }
+                if (current.BoardUri is { } uri && boardImageUri != uri)
+                {
+                    try
+                    {
+                        var data = await Generation.DownloadDataUrlAsync(uri, cancellation.Token);
+                        if (!IsCurrent()) return;
+                        await InvokeAsync(() => { boardImage = data; boardImageUri = uri; StateHasChanged(); });
+                    }
+                    catch (Exception e) when (e is GenerationApiException or HttpRequestException)
+                    {
+                        if (!IsCurrent()) return;
+                        await InvokeAsync(() => { artworkError = "La planche n'a pas pu être chargée. Actualisez pour réessayer."; StateHasChanged(); });
+                    }
+                }
+                if (current.Status is not (GenerationStatus.Pending or GenerationStatus.Processing)) return;
+                await Task.Delay(TimeSpan.FromSeconds(5), cancellation.Token);
+                var updated = await Generation.GetAsync(boardId, cancellation.Token);
+                if (!IsCurrent()) return;
+                await InvokeAsync(() => { board = updated; StateHasChanged(); });
+            } while (IsCurrent());
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        catch (AccessTokenNotAvailableException e) { if (IsCurrent()) e.Redirect(); }
+        catch (Exception e) when (e is GenerationApiException or HttpRequestException or JsonException)
+        {
+            if (IsCurrent()) await InvokeAsync(() => { artworkError = "Le suivi des images a échoué. Actualisez pour réessayer."; StateHasChanged(); });
+        }
+        finally
+        {
+            if (artworkCancellation == cancellation) artworkCancellation = null;
+            cancellation.Dispose();
+        }
+        bool IsCurrent() => !disposed && !cancellation.IsCancellationRequested && ProjectId == id && selectedBoard == boardId;
+    }
+    private async Task SelectBoardAsync(ChangeEventArgs args)
+    {
+        if (project is null || !Guid.TryParse(args.Value?.ToString(), out var id) || !boards.Any(b => b.GenerationId == id)) return;
+        artworkCancellation?.Cancel();
+        artworkCancellation = null;
+        selectedBoard = id;
+        panelImages.Clear();
+        boardImage = null;
+        boardImageUri = null;
+        board = null;
+        artworkError = null;
+        narrationOpen = false;
+        await RefreshAsync();
+    }
+    private IReadOnlyList<(ComicScriptPanel Panel, int Slot)> CanvasPanels =>
+        storyboard?.Draft is { } draft && script is not null
+            ? draft.Placements.OrderBy(p => p.Slot).Select(p =>
+                (Panel: script.Scenes.SelectMany(s => s.Panels).SingleOrDefault(s => s.Id == p.PanelId), p.Slot))
+                .Where(p => p.Panel is not null).Select(p => (p.Panel!, p.Slot)).ToArray()
+            : script?.Scenes.OrderBy(s => s.Order).SelectMany(s => s.Panels.OrderBy(p => p.Order))
+                .Select((p, i) => (p, i + 1)).ToArray() ?? [];
+    private BoardTemplateDefinition CanvasLayout => storyboard?.Draft is { } draft
+        ? BoardTemplateDefinitions.Get(draft.Template)
+        : BoardTemplateDefinitions.Resolve(BoardTemplate.Standard, Math.Max(1, CanvasPanels.Count));
+    private string PanelStyle(int slot)
+    {
+        var layout = CanvasLayout;
+        if (slot < 1 || slot > layout.Slots.Count) return "";
+        var cell = layout.Slots[slot - 1];
+        return $"grid-row:{cell.Row + 1}/span {cell.RowSpan};grid-column:{cell.Column + 1}/span {cell.ColumnSpan}";
+    }
+    private PanelGenerationResponse? ArtworkFor(Guid panelId)
+    {
+        var placement = board?.Run?.StoryboardApproval?.Placements.SingleOrDefault(p => p.PanelId == panelId);
+        return placement is null ? null : board?.Panels.SingleOrDefault(p => p.Number == placement.Slot);
+    }
+    private static string ImageLabel(PanelGenerationResponse? panel) => panel?.Status switch
+    {
+        PanelGenerationStatus.Completed => "Illustration disponible", PanelGenerationStatus.Processing => "Illustration en cours",
+        PanelGenerationStatus.Failed => "Illustration échouée", PanelGenerationStatus.Pending => "Illustration en attente",
+        _ => "Aucune illustration générée"
+    };
+    private async Task OpenActionAsync(JsonElement data)
+    {
+        if (Text(data, "name") == "export") await OpenExportsAsync();
+        else if (Text(data, "name") == "open_narration" && data.TryGetProperty("result", out var result) &&
+            Guid.TryParse(Text(result, "targetId"), out var target)) await OpenNarrationAsync(target);
+    }
+    private async Task OpenNarrationAsync(Guid? target = null)
+    {
+        if (project is null || board is null)
+        { error = "La narration sera disponible lorsqu'une planche sera sauvegardée."; return; }
+        var panel = target is { } panelId ? ArtworkFor(panelId) : null;
+        if (target is not null && panel is null)
+        { error = "Cette case n'est pas présente dans la planche sélectionnée."; return; }
+        narrationSource = new(project.ProjectId, board.GenerationId, PanelNumber: panel?.Number);
+        narrationOpen = true;
+        focusSection = "narration";
+        StateHasChanged();
+        await Task.CompletedTask;
+    }
+    private async Task OpenExportsAsync()
+    {
+        exportOpen = true;
+        focusSection = "exports";
+        StateHasChanged();
+        await Task.CompletedTask;
+    }
     private Task ToggleThemeAsync() => JS.InvokeVoidAsync("maiStudio.toggleTheme").AsTask();
 
     public async ValueTask DisposeAsync()
@@ -306,6 +571,8 @@ public partial class AssistantStudio
         runVersion++;
         loadVersion++;
         lifetime.Cancel();
+        if (progressTask is not null) await progressTask;
+        if (artworkTask is not null) await artworkTask;
         if (stream is not null)
         {
             try { await stream.InvokeVoidAsync("stop", streamId); await stream.DisposeAsync(); }
@@ -315,5 +582,5 @@ public partial class AssistantStudio
         lifetime.Dispose();
     }
 
-    private sealed record StreamResult(int? Status = null, bool Cancelled = false);
+    private sealed record StreamResult(int? Status = null, bool Cancelled = false, string? Code = null);
 }

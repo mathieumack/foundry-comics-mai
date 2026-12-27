@@ -1,0 +1,428 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Reflection;
+using System.Text.Json;
+using MaiImageGenerator.Web.Models;
+using MaiImageGenerator.Web.Pages;
+using MaiImageGenerator.Web.Services;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.AspNetCore.Components.Web.HtmlRendering;
+using Microsoft.AspNetCore.Components.WebAssembly.Authentication;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.JSInterop;
+using Radzen;
+using Xunit;
+
+namespace MaiImageGenerator.Tests;
+
+public sealed class StudioRenderingTests
+{
+    private static readonly Guid ProjectId = Guid.Parse("11111111-1111-1111-1111-111111111111");
+    private static readonly Guid PanelId = Guid.Parse("22222222-2222-2222-2222-222222222222");
+    private static readonly Guid BoardId = Guid.Parse("33333333-3333-3333-3333-333333333333");
+    private static readonly Guid SceneId = Guid.Parse("44444444-4444-4444-4444-444444444444");
+    private static readonly Guid SecondPanelId = Guid.Parse("55555555-5555-5555-5555-555555555555");
+
+    [Fact]
+    public async Task DisabledStudio_DoesNotReadProjectOrOpenStream()
+    {
+        await using var fixture = new Fixture(new FakeApi { Enabled = false });
+        var root = await fixture.Render(ProjectId);
+        Assert.Contains("Studio indisponible", await fixture.Html(root));
+        Assert.Single(fixture.Api.Calls);
+        Assert.Empty(fixture.Js.Requests);
+    }
+
+    [Fact]
+    public async Task CapabilityFailure_DoesNotHideLegacyLibrary()
+    {
+        await using var fixture = new Fixture(new FakeApi { CapabilitiesFail = true });
+        var root = await fixture.RenderProjects();
+        var html = await fixture.Html(root);
+        Assert.Contains("Synthetic story", html);
+        Assert.DoesNotContain("Ouvrir avec l'assistant", html);
+        Assert.DoesNotContain("role=\"alert\"", html);
+    }
+
+    [Fact]
+    public async Task IdeaBox_HasNoWizard_AndAnnouncesInferredChoices()
+    {
+        await using var fixture = new Fixture(new FakeApi());
+        var root = await fixture.Render(null);
+        await fixture.Set("idea", "Une aventure manga. Un chat entre dans un jardin.");
+        var html = await fixture.Html(root);
+        Assert.Contains("page de six cases · Manga · Une aventure manga", html);
+        Assert.Contains("Démarrer et préparer", html);
+        Assert.DoesNotContain("<select", html);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, "role=\"log\""));
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, "aria-live=\"polite\""));
+        await fixture.Call("CreateAsync");
+        Assert.Equal("Une aventure manga", fixture.Api.Created!.Title);
+        Assert.Equal("Manga", fixture.Api.Created.Context);
+        Assert.Equal("Une aventure manga. Un chat entre dans un jardin.", fixture.Initial.Idea);
+        Assert.EndsWith($"/studio/{ProjectId:D}", fixture.Navigation.Uri);
+    }
+
+    [Fact]
+    public async Task Reload_RestoresConversation_AndNeverAutomaticallyReissuesInitialIdea()
+    {
+        var api = new FakeApi();
+        api.Conversation = new(1, [Turn("Persisted author request", "Persisted assistant reply")]);
+        await using var fixture = new Fixture(api);
+        var root = await fixture.Render(ProjectId);
+        await fixture.WaitForArtwork();
+        var html = await fixture.Html(root);
+        Assert.Contains("Persisted author request", html);
+        Assert.Contains("Persisted assistant reply", html);
+        Assert.Contains("Photo manquante", html);
+        Assert.Contains("Aucune illustration générée", html);
+        Assert.DoesNotContain("Préparer mon idée sauvegardée", html);
+        Assert.Empty(fixture.Js.Requests);
+        Assert.All(api.Calls, c => Assert.StartsWith("GET ", c));
+    }
+
+    [Fact]
+    public async Task SavedUnreservedIdea_RequiresExplicitClickToResume()
+    {
+        await using var fixture = new Fixture(new FakeApi { Pristine = true });
+        var root = await fixture.Render(ProjectId);
+        Assert.Contains("Préparer mon idée sauvegardée", await fixture.Html(root));
+        Assert.Empty(fixture.Js.Requests);
+        await fixture.Call("ResumeIdeaAsync");
+        var request = Assert.Single(fixture.Js.Requests);
+        Assert.True(request.InitialPreparationConsent);
+        Assert.Equal("Synthetic idea", request.Message);
+        await fixture.Call("ResumeIdeaAsync");
+        Assert.Single(fixture.Js.Requests);
+    }
+
+    [Fact]
+    public async Task InitialHandoff_IsConsumedOnce_AndUncertainReservationCannotBeRestarted()
+    {
+        await using var fixture = new Fixture(new FakeApi { Pristine = true });
+        fixture.Initial.ProjectId = ProjectId;
+        fixture.Initial.Idea = "Synthetic idea";
+        fixture.Initial.TurnId = Guid.NewGuid();
+        fixture.Js.FailNext = true;
+        var root = await fixture.Render(ProjectId);
+        await fixture.ChangeProject(ProjectId);
+        await fixture.Call("ResumeIdeaAsync");
+        Assert.Single(fixture.Js.Requests);
+        Assert.Equal(fixture.Initial.TurnId, fixture.Js.Requests[0].ClientTurnId);
+        Assert.Null(fixture.Initial.Idea);
+        Assert.Contains("Vérifier ce tour sans nouvel appel", await fixture.Html(root));
+    }
+
+    [Fact]
+    public async Task ProjectSwitch_ClearsContext_AndRejectsMismatchedResponse()
+    {
+        await using var fixture = new Fixture(new FakeApi());
+        var root = await fixture.Render(ProjectId);
+        await fixture.Call("ToggleSelection", "ada");
+        await fixture.ChangeProject(Guid.Parse("66666666-6666-6666-6666-666666666666"));
+        var html = await fixture.Html(root);
+        Assert.DoesNotContain("Retirer Ada", html);
+        Assert.DoesNotContain("Synthetic moment", html);
+        Assert.Contains("Cette histoire n'est pas disponible", html);
+        Assert.Null(fixture.Field("project"));
+    }
+
+    [Fact]
+    public async Task TypedMention_SelectsKnownCharacter_AndRetryKeepsIdenticalTurn()
+    {
+        await using var fixture = new Fixture(new FakeApi());
+        var root = await fixture.Render(ProjectId);
+        await fixture.Call("MessageChanged", new ChangeEventArgs { Value = "Parle-moi de @Ada." });
+        Assert.Contains("Retirer Ada", await fixture.Html(root));
+        fixture.Js.FailNext = true;
+        await fixture.Call("SendAsync");
+        Assert.Contains("n'a pas été confirmé", await fixture.Html(root));
+        await fixture.Call("RetryAsync");
+        Assert.Equal(2, fixture.Js.Requests.Count);
+        Assert.Equal(fixture.Js.Requests[0], fixture.Js.Requests[1]);
+        Assert.Equal(["ada"], fixture.Js.Requests[0].Selections);
+        Assert.False(fixture.Js.Requests[0].InitialPreparationConsent);
+    }
+
+    [Fact]
+    public async Task ContextSelection_IsCapped_AndForeignLateCallbacksAreIgnored()
+    {
+        await using var fixture = new Fixture(new FakeApi());
+        var root = await fixture.Render(ProjectId);
+        for (var index = 0; index < 9; index++) await fixture.Call("ToggleSelection", $"id-{index}");
+        Assert.Contains("Huit éléments au maximum", await fixture.Html(root));
+        var calls = fixture.Api.Calls.Count;
+        await fixture.Component!.OnStudioEvent("foreign:1", "message.delta", """{"text":"foreign reply"}""");
+        Assert.Equal(calls, fixture.Api.Calls.Count);
+        Assert.DoesNotContain("foreign reply", await fixture.Html(root));
+    }
+
+    [Fact]
+    public async Task PartialArtwork_RendersBeforePendingPanel_AndUsesAuthenticatedClient()
+    {
+        var api = new FakeApi { HasBoard = true };
+        await using var fixture = new Fixture(api);
+        var root = await fixture.Render(ProjectId);
+        var html = await fixture.Html(root);
+        Assert.Contains("data:image/png;base64", html);
+        Assert.Contains("Illustration disponible", html);
+        Assert.Contains("Illustration en attente", html);
+        Assert.Contains("GET /api/artifact/panel", api.Calls);
+        Assert.DoesNotContain("src=\"/api/", html);
+        Assert.Contains("grid-row:1/span 1", html);
+    }
+
+    [Fact]
+    public async Task FailedImage_RemainsExplicit_WithoutHidingSavedText()
+    {
+        await using var fixture = new Fixture(new FakeApi { HasBoard = true, ImageFails = true });
+        var root = await fixture.Render(ProjectId);
+        await fixture.WaitForArtwork();
+        var html = await fixture.Html(root);
+        Assert.Contains("Une image n'a pas pu être chargée", html);
+        Assert.Contains("Synthetic moment", html);
+    }
+
+    [Fact]
+    public async Task UiActions_OpenShellExportsAndNarration_WithoutAutoplayOrExtraStatusRegion()
+    {
+        await using var fixture = new Fixture(new FakeApi { HasBoard = true });
+        var root = await fixture.Render(ProjectId);
+        await fixture.Call("OpenActionAsync", JsonSerializer.SerializeToElement(new { name = "export" }));
+        var html = await fixture.Html(root);
+        Assert.Contains("Télécharger le PNG", html);
+        Assert.Contains("Exporter en EPUB", html);
+        await fixture.Call("OpenActionAsync", JsonSerializer.SerializeToElement(new
+        { name = "open_narration", result = new { targetId = PanelId } }));
+        html = await fixture.Html(root);
+        Assert.Contains("Écouter la case 1", html);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, "aria-live=\"polite\""));
+        Assert.DoesNotContain("maiNarration.play", fixture.Js.Calls);
+    }
+
+    [Fact]
+    public async Task AppliedPreparation_DoesNotStartAnotherPoll()
+    {
+        var api = new FakeApi();
+        var turn = Turn("Idea", "Ready") with { InitialPreparationConsent = true };
+        api.Conversation = new(1, [turn with { Events = [Job("Completed", DateTimeOffset.UtcNow)] }]);
+        await using var fixture = new Fixture(api);
+        await fixture.Render(ProjectId);
+        Assert.Null(fixture.Field("progressTask"));
+        Assert.DoesNotContain(api.Calls, c => c.StartsWith("POST", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ErasingConversation_RequiresConfirmation_AndDoesNotCancelPreparation()
+    {
+        var api = new FakeApi { Conversation = new(1, [Turn("Saved", "Reply")]) };
+        await using var fixture = new Fixture(api);
+        var root = await fixture.Render(ProjectId);
+        var cancelled = fixture.Call("ClearAsync");
+        await fixture.CloseDialog(false);
+        await cancelled;
+        Assert.Contains("Saved", await fixture.Html(root));
+        Assert.DoesNotContain(api.Calls, c => c.StartsWith("DELETE", StringComparison.Ordinal));
+        var confirmed = fixture.Call("ClearAsync");
+        await fixture.CloseDialog(true);
+        await confirmed;
+        Assert.DoesNotContain("<p>Saved</p>", await fixture.Html(root));
+        Assert.Single(api.Calls, c => c.StartsWith("DELETE", StringComparison.Ordinal));
+        Assert.DoesNotContain(api.Calls, c => c.Contains("cancel", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task ShellStates_HaveOneLogAndStatus_AndCanProduceSyntheticBrowserPreviews()
+    {
+        await using var fixture = new Fixture(new FakeApi { HasBoard = true });
+        var root = await fixture.Render(ProjectId);
+        await fixture.WaitForArtwork();
+        await fixture.Set("mobileExpanded", true);
+        var html = await fixture.Html(root);
+        Assert.Contains("aria-expanded=\"true\"", html);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, "role=\"log\""));
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, "aria-live=\"polite\""));
+        var directory = Environment.GetEnvironmentVariable("STUDIO_PREVIEW_DIRECTORY");
+        if (string.IsNullOrWhiteSpace(directory)) return;
+        Directory.CreateDirectory(directory);
+        var web = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "MaiImageGenerator.Web"));
+        File.Copy(Path.Combine(web, "wwwroot", "css", "app.css"), Path.Combine(directory, "app.css"), true);
+        File.Copy(Path.Combine(web, "Pages", "AssistantStudio.razor.css"), Path.Combine(directory, "studio.css"), true);
+        foreach (var theme in new[] { "light", "dark" })
+            await File.WriteAllTextAsync(Path.Combine(directory, $"studio-{theme}.html"),
+                $"""<!doctype html><html lang="fr" data-theme="{theme}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Synthetic Studio rendering - {theme}</title><link rel="stylesheet" href="app.css"><link rel="stylesheet" href="studio.css"></head><body>{html}</body></html>""");
+        await File.WriteAllTextAsync(Path.Combine(directory, "studio-mobile.html"),
+            """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>390 px synthetic Studio layout</title></head><body><h1>Static Razor preview - 390 px mobile viewport</h1><iframe title="Synthetic mobile Studio" src="studio-light.html" width="390" height="850" style="border:1px solid #777"></iframe></body></html>""");
+    }
+
+    [Fact]
+    public async Task CompletedPreparation_IsAppliedFromPersistedConsent_AndStopsPolling()
+    {
+        var api = new FakeApi();
+        var turn = Turn("Idea", "Ready") with { InitialPreparationConsent = true };
+        api.Conversation = new(1, [turn with { Events = [Job("Completed", null)] }]);
+        await using var fixture = new Fixture(api);
+        await fixture.Render(ProjectId);
+        var task = Assert.IsAssignableFrom<Task>(fixture.Field("progressTask"));
+        await task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Single(api.Calls, c => c.EndsWith("/preparation", StringComparison.Ordinal));
+        Assert.Null(fixture.Field("progressCancellation"));
+    }
+
+    private static StudioConversationTurn Turn(string message, string reply) =>
+        new(Guid.NewGuid(), message, [], false, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(1),
+            [new(1, "message.delta", JsonSerializer.SerializeToElement(new { text = reply }))], true, false);
+    private static StudioConversationEvent Job(string state, DateTimeOffset? applied) =>
+        new(1, "job.updated", JsonSerializer.SerializeToElement(new { stage = new { state, appliedAt = applied } }));
+
+    private sealed class Fixture : IAsyncDisposable
+    {
+        private readonly ServiceProvider services;
+        private readonly HtmlRenderer renderer;
+        private readonly Activator activator = new();
+        public FakeApi Api { get; }
+        public FakeJs Js { get; } = new();
+        public TestNavigation Navigation { get; } = new();
+        public StudioInitialTurn Initial { get; } = new();
+        public AssistantStudio? Component => activator.Components.OfType<AssistantStudio>().FirstOrDefault();
+        public Fixture(FakeApi api)
+        {
+            Api = api;
+            var http = new HttpClient(api) { BaseAddress = new("https://studio.test/") };
+            services = new ServiceCollection().AddLogging()
+                .AddSingleton<IJSRuntime>(Js).AddSingleton<NavigationManager>(Navigation)
+                .AddSingleton<IAccessTokenProvider>(new Tokens())
+                .AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+                { ["ApiBaseUrl"] = "https://studio.test/", ["AzureAd:DefaultAccessTokenScopes:0"] = "synthetic-scope" }).Build())
+                .AddSingleton(new StudioApiClient(http)).AddSingleton(new GenerationApiClient(http))
+                .AddSingleton(Initial).AddSingleton<DialogService>().AddSingleton<NotificationService>()
+                .AddSingleton<IComponentActivator>(activator).BuildServiceProvider();
+            renderer = new(services, services.GetRequiredService<ILoggerFactory>());
+        }
+        public Task<HtmlRootComponent> Render(Guid? id) => renderer.Dispatcher.InvokeAsync(() =>
+            renderer.RenderComponentAsync<AssistantStudio>(ParameterView.FromDictionary(new Dictionary<string, object?>
+            { [nameof(AssistantStudio.ProjectId)] = id })));
+        public Task<HtmlRootComponent> RenderProjects() =>
+            renderer.Dispatcher.InvokeAsync(() => renderer.RenderComponentAsync<Projects>());
+        public Task ChangeProject(Guid id) => renderer.Dispatcher.InvokeAsync(() =>
+            ((IComponent)Component!).SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?>
+            { [nameof(AssistantStudio.ProjectId)] = id })));
+        public Task CloseDialog(bool confirmed) => renderer.Dispatcher.InvokeAsync(() => services.GetRequiredService<DialogService>().Close(confirmed));
+        public Task<string> Html(HtmlRootComponent root) => renderer.Dispatcher.InvokeAsync(() =>
+        {
+            if (Component is not null) typeof(ComponentBase).GetMethod("StateHasChanged", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(Component, null);
+            return WebUtility.HtmlDecode(root.ToHtmlString());
+        });
+        public object? Field(string name) => typeof(AssistantStudio).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(Component);
+        public async Task WaitForArtwork() { if (Field("artworkTask") is Task task) await task.WaitAsync(TimeSpan.FromSeconds(5)); }
+        public Task Set(string name, object value) => renderer.Dispatcher.InvokeAsync(() =>
+            typeof(AssistantStudio).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(Component, value));
+        public Task Call(string method, params object?[] args) => renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var result = typeof(AssistantStudio).GetMethod(method, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(Component, args);
+            if (result is Task task) await task;
+        });
+        public async ValueTask DisposeAsync() { await renderer.DisposeAsync(); await services.DisposeAsync(); }
+    }
+    private sealed class Activator : IComponentActivator
+    {
+        public List<IComponent> Components { get; } = [];
+        public IComponent CreateInstance(Type type)
+        {
+            var component = (IComponent)System.Activator.CreateInstance(type)!;
+            Components.Add(component);
+            return component;
+        }
+    }
+    private sealed class FakeApi : HttpMessageHandler
+    {
+        public bool Enabled = true, CapabilitiesFail, HasBoard, ImageFails, Pristine;
+        public List<string> Calls { get; } = [];
+        public CreateProjectRequest? Created;
+        public StudioConversation Conversation = new(1, []);
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            Calls.Add($"{request.Method} {path}");
+            if (path == "/api/assistant/capabilities")
+                return CapabilitiesFail ? new(HttpStatusCode.ServiceUnavailable) : Json(new StudioCapabilities(Enabled, true, false));
+            if (path.EndsWith("/conversation", StringComparison.Ordinal))
+            {
+                if (request.Method == HttpMethod.Delete) Conversation = new(1, []);
+                return Json(Conversation);
+            }
+            if (path.EndsWith("/preparation", StringComparison.Ordinal))
+            {
+                Conversation = Conversation with { Turns = Conversation.Turns.Select(t => t with { Events = [Job("Completed", DateTimeOffset.UtcNow)] }).ToArray() };
+                return Json(new { });
+            }
+            var project = new ProjectResponse(ProjectId, "Synthetic story", "Ligne claire", ProjectType.Comic, "Synthetic idea",
+                DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, Pristine ? [] : [new("ada", "Ada", [])]);
+            if (path == "/api/projects" && request.Method == HttpMethod.Post)
+            { Created = await request.Content!.ReadFromJsonAsync<CreateProjectRequest>(token); return Json(project); }
+            if (path == "/api/projects") return Json(new[] { project });
+            if (path.StartsWith("/api/projects/", StringComparison.Ordinal) &&
+                path.Count(c => c == '/') == 3) return Json(project);
+            if (path.EndsWith("/comic-script", StringComparison.Ordinal))
+                return Pristine ? new(HttpStatusCode.NoContent) : Json(new ComicScriptDraft { Scenes = [new() { Id = SceneId, Order = 1, Panels =
+                    [new() { Id = PanelId, Order = 1, DepictedInstant = "Synthetic moment" },
+                     new() { Id = SecondPanelId, Order = 2 }] }] });
+            if (path.EndsWith("/comic-storyboard", StringComparison.Ordinal)) return new(HttpStatusCode.NoContent);
+            if (path.EndsWith("/boards", StringComparison.Ordinal))
+                return Json(HasBoard ? new[] { new GenerationSummaryResponse(BoardId, "Saved board", DateTimeOffset.UtcNow,
+                    GenerationStatus.Completed, null, 2, 1) } : []);
+            if (path == $"/api/generations/{BoardId:D}")
+                return Json(new GenerationResponse(BoardId, "Saved board", null, null, DateTimeOffset.UtcNow, false,
+                    BoardTemplate.Standard, [], GenerationStatus.Completed, 2, 1,
+                    [new(1, "Synthetic", [], PanelGenerationStatus.Completed, null, new("/api/artifact/panel", UriKind.Relative), null),
+                     new(2, "Pending", [], PanelGenerationStatus.Pending, null, null, null)],
+                    new("/api/artifact/board", UriKind.Relative), null,
+                    Run: new(new(Guid.NewGuid(), 1, 1, BoardTemplate.Standard, ComicReadingDirection.LeftToRight, 2, 1,
+                        [new(SceneId, PanelId, 1, 0, 0, 1, 1), new(SceneId, SecondPanelId, 2, 0, 1, 1, 1)]))));
+            if (path.StartsWith("/api/artifact/", StringComparison.Ordinal))
+                return ImageFails && path.EndsWith("/panel", StringComparison.Ordinal) ? new(HttpStatusCode.ServiceUnavailable) :
+                    new(HttpStatusCode.OK) { Content = new ByteArrayContent(Convert.FromBase64String(
+                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j8n8AAAAASUVORK5CYII="))
+                    { Headers = { ContentType = new("image/png") } } };
+            throw new InvalidOperationException($"Unexpected synthetic route {request.Method} {path}");
+        }
+        private static HttpResponseMessage Json<T>(T value) => new(HttpStatusCode.OK) { Content = JsonContent.Create(value) };
+    }
+    private sealed class FakeJs : IJSRuntime, IJSObjectReference
+    {
+        public bool FailNext;
+        public List<StudioTurnRequest> Requests { get; } = [];
+        public List<string> Calls { get; } = [];
+        public ValueTask<T> InvokeAsync<T>(string name, object?[]? args) => InvokeAsync<T>(name, default, args);
+        public ValueTask<T> InvokeAsync<T>(string name, CancellationToken token, object?[]? args)
+        {
+            Calls.Add(name);
+            if (name == "import") return ValueTask.FromResult((T)(object)this);
+            if (name == "start")
+            {
+                Requests.Add((StudioTurnRequest)args![3]!);
+                if (FailNext) { FailNext = false; throw new JSException("synthetic interruption"); }
+                return ValueTask.FromResult(JsonSerializer.Deserialize<T>("""{"status":200}""", JsonSerializerOptions.Web)!);
+            }
+            return ValueTask.FromResult(default(T)!);
+        }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+    private sealed class Tokens : IAccessTokenProvider
+    {
+        public ValueTask<AccessTokenResult> RequestAccessToken() => RequestAccessToken(new());
+        public ValueTask<AccessTokenResult> RequestAccessToken(AccessTokenRequestOptions options) =>
+            ValueTask.FromResult(new AccessTokenResult(AccessTokenResultStatus.Success,
+                new AccessToken { Value = "synthetic-token", Expires = DateTimeOffset.UtcNow.AddMinutes(1), GrantedScopes = ["synthetic-scope"] },
+                "", null));
+    }
+    private sealed class TestNavigation : NavigationManager
+    {
+        public TestNavigation() => Initialize("https://studio.test/", "https://studio.test/projects");
+        protected override void NavigateToCore(string uri, bool forceLoad)
+        { Uri = ToAbsoluteUri(uri).ToString(); NotifyLocationChanged(false); }
+    }
+}

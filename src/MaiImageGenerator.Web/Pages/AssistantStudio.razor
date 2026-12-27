@@ -26,19 +26,31 @@
         else
         {
             <section class="assistant-canvas" aria-label="Votre histoire">
-                @if (project is null)
+                @if (project is null && ProjectId is not null)
+                {
+                    <h1>Cette histoire n'est pas disponible</h1>
+                    <p>Revenez à votre bibliothèque pour choisir une BD accessible.</p>
+                }
+                else if (project is null)
                 {
                     <h1>Une idée. Une histoire.</h1>
-                    <p>Racontez votre idée : l'assistant prépare une BD avec un style ligne claire et une page classique de six cases. Vous pourrez ensuite compléter votre histoire.</p>
+                    <p>Racontez votre idée : l'assistant prépare le scénario, les personnages et le storyboard sans formulaire.</p>
                     <label for="assistant-idea">Votre idée de BD</label>
                     <textarea id="assistant-idea" @bind="idea" @bind:event="oninput" maxlength="2000" rows="6" placeholder="Une astronaute découvre une graine sur la Lune…"></textarea>
-                    <DictationButton TargetId="assistant-idea" Disabled="@busy" />
+                    <DictationButton TargetId="assistant-idea" Disabled="@busy" AnnounceStatus="false" AnnouncementChanged="Announce" />
+                    <p>Choix initiaux : @StudioIdeaDefaults.From(idea).Description</p>
                     <p>En démarrant, vous autorisez la préparation initiale du scénario, des personnages et du storyboard. Aucune image n'est générée.</p>
                     <button class="btn primary" type="button" disabled="@busy" @onclick="CreateAsync">Démarrer et préparer ma BD</button>
                 }
                 else
                 {
                     <h1>@project.Title</h1>
+                    <p>Choix initiaux : page de six cases · @(project.Context ?? "Ligne claire") · titre tiré de votre idée. Aucune image n'est générée par l'assistant.</p>
+                    @if (CanResumeIdea)
+                    {
+                        <p>Idée sauvegardée : @project.SourceIdea</p>
+                        <button class="btn" type="button" disabled="@busy" @onclick="ResumeIdeaAsync">Préparer mon idée sauvegardée</button>
+                    }
                     <p>Personnages · sélectionnez un élément pour donner son contexte à l'assistant.</p>
                     <div class="assistant-chips">
                         @foreach (var character in project.Characters)
@@ -51,37 +63,60 @@
                     @if (script is null) { <p>Le scénario n'est pas encore prêt. La préparation apparaît dans la conversation.</p> }
                     else
                     {
-                        @foreach (var scene in script.Scenes.OrderBy(item => item.Order))
-                        {
-                            <h2>Scène @scene.Order</h2>
-                            <div class="assistant-panels">
-                                @foreach (var panel in scene.Panels.OrderBy(item => item.Order))
+                        <h2>Storyboard · lecture seule</h2>
+                        <div class="assistant-panels" style="@($"grid-template-columns:repeat({CanvasLayout.Columns},minmax(0,1fr))")">
+                                @foreach (var (panel, slot) in CanvasPanels)
                                 {
-                                    <button type="button" class="assistant-panel" aria-pressed="@Selected(panel.Id.ToString())" @onclick="() => ToggleSelection(panel.Id.ToString())">
-                                        <strong>Case @panel.Order</strong>
+                                    var artwork = ArtworkFor(panel.Id);
+                                    <button type="button" class="assistant-panel" style="@PanelStyle(slot)" aria-pressed='@Selected(panel.Id.ToString("D"))' @onclick='() => ToggleSelection(panel.Id.ToString("D"))'>
+                                        <strong>Case @slot</strong>
+                                        @if (artwork is not null && panelImages.TryGetValue(artwork.Number, out var image) && image.Uri == artwork.ImageUri)
+                                        { <img src="@image.Data" alt="@($"Illustration sauvegardée de la case {slot}")" /> }
                                         <span>@panel.DepictedInstant</span><span>@panel.VisibleAction</span><span>@panel.Framing</span>
                                         @foreach (var line in panel.Dialogue ?? []) { <span>@line.SpeakerId : @line.Text</span> }
-                                        <small>Illustration : consultez la planche dans l'atelier classique.</small>
+                                        <small>@ImageLabel(artwork)</small>
                                     </button>
                                 }
-                            </div>
-                        }
+                        </div>
                     }
                     @if (boards.Count > 0)
                     {
-                        <section aria-label="Écouter la planche"><NarrationBar Source="@(new NarrationSource(project.ProjectId, boards[0].GenerationId))" IdPrefix="assistant-narration" /></section>
-                        <a class="btn" href="@($"/projects/{project.ProjectId:D}?generationId={boards[0].GenerationId:D}")">Ouvrir et exporter la planche</a>
+                        <label for="assistant-board">Planche sauvegardée</label>
+                        <select id="assistant-board" value="@selectedBoard" disabled="@busy" @onchange="SelectBoardAsync">
+                            @foreach (var saved in boards) { <option value="@saved.GenerationId">@saved.Title</option> }
+                        </select>
+                        <p>@board?.CompletedPanelCount / @board?.PanelCount illustrations disponibles · @board?.FailedPanelCount échec(s)</p>
+                        <button class="btn" type="button" @onclick="() => OpenNarrationAsync()">Écouter</button>
+                        <button class="btn" type="button" @onclick="OpenExportsAsync">Exporter</button>
+                    }
+                    @if (artworkError is not null) { <p role="alert" class="error">@artworkError</p> }
+                    @if (narrationOpen && narrationSource is not null)
+                    {
+                        <section @ref="narrationElement" tabindex="-1" aria-label="Écouter la planche">
+                            <NarrationBar @key="narrationSource" Source="@narrationSource" IdPrefix="assistant-narration" AnnounceStatus="false" AnnouncementChanged="Announce" />
+                            <button type="button" class="btn" @onclick="() => narrationOpen = false">Fermer la narration</button>
+                        </section>
+                    }
+                    @if (exportOpen)
+                    {
+                        <section @ref="exportsElement" tabindex="-1" aria-label="Exporter la planche">
+                            <h2>Exporter</h2>
+                            @if (boardImage is not null) { <a class="btn" href="@boardImage" download="mai-comic-board.png">Télécharger le PNG</a> }
+                            else { <p>Le PNG sera disponible après la composition de la planche.</p> }
+                            <EpubExportButton @key="project.ProjectId" ProjectId="@project.ProjectId"
+                                Disabled="@(!boards.Any(b => b.Status == GenerationStatus.Completed) || boards.Any(b => b.Status is GenerationStatus.Pending or GenerationStatus.Processing))" />
+                        </section>
                     }
                 }
             </section>
             <section class="assistant-dock @(mobileExpanded ? "expanded" : "")" aria-label="Assistant">
-                <button type="button" class="btn assistant-sheet-toggle" aria-expanded="@mobileExpanded" aria-controls="assistant-sheet-content" @onclick="() => mobileExpanded = !mobileExpanded">
+                <button type="button" class="btn assistant-sheet-toggle" aria-expanded='@(mobileExpanded ? "true" : "false")' aria-controls="assistant-sheet-content" @onclick="() => mobileExpanded = !mobileExpanded">
                     @(mobileExpanded ? "Réduire l'assistant" : "Ouvrir l'assistant")
                 </button>
                 <div id="assistant-sheet-content">
                 <h2>Votre assistant</h2>
                 <p>Je peux lire les textes de votre BD, mais je ne vois pas les images. Vous gardez la main sur chaque action.</p>
-                <div role="log" aria-label="Conversation avec l'assistant" class="assistant-log">
+                <div role="log" aria-live="off" aria-label="Conversation avec l'assistant" class="assistant-log">
                     @if (conversation?.Turns.Count is not > 0) { <p>Bonjour ! Racontez-moi votre histoire ou demandez-moi ce que je peux faire.</p> }
                     @if (conversation is not null)
                     {
@@ -91,26 +126,28 @@
                             @foreach (var item in turn.Events)
                             {
                                 @if (item.Type == "message.delta") { <article><strong>Assistant</strong><p>@Text(item.Data, "text")</p></article> }
-                                else if (item.Type == "read.result") { <article><strong>Assistant</strong><pre>@item.Data.GetRawText()</pre></article> }
-                                else if (item.Type == "job.updated") { <article><strong>Préparation</strong><p>@JobState(item.Data)</p></article> }
+                                else if (item.Type == "read.result") { <article><strong>Assistant</strong><StudioReadResult Data="@item.Data" /></article> }
+                                else if (item.Type == "job.updated") { <article><strong>Préparation</strong><p>@JobLabel(item.Data)</p><small>Scénario, personnages et storyboard · aucune illustration</small></article> }
                                 else if (item.Type == "turn.error") { <article><strong>Assistant</strong><p>Le tour n'a pas abouti : @Text(item.Data, "code")</p></article> }
                                 else if (item.Type == "preparation.proposed")
                                 {
-                                    <article><p>Préparer : @Text(item.Data, "idea")</p><button class="btn" disabled="@busy" @onclick="() => ConfirmPreparationAsync(turn.ClientTurnId)">Confirmer la préparation</button></article>
+                                    <article><p>Préparer : @Text(item.Data, "idea")</p>
+                                        @if (!turn.PreparationConsent && !turn.InitialPreparationConsent)
+                                        { <button type="button" class="btn" disabled="@busy" @onclick="() => ConfirmPreparationAsync(turn.ClientTurnId)">Confirmer la préparation</button> }
+                                        else { <p>Votre consentement a été sauvegardé.</p> }
+                                    </article>
                                 }
-                                else if (item.Type == "ui.action") { <article><p>Cette action est disponible depuis l'atelier classique.</p></article> }
+                                else if (item.Type == "ui.action") { <article><button type="button" class="btn" @onclick="() => OpenActionAsync(item.Data)">@(Text(item.Data, "name") == "export" ? "Ouvrir l'export" : "Ouvrir la narration")</button></article> }
                             }
                         }
                     }
                 </div>
-                <p role="status" aria-live="polite">@announcement</p>
-                @if (error is not null) { <p class="error" role="alert">@error</p> }
                 @if (project is not null)
                 {
                     <button class="btn" type="button" disabled="@busy" @onclick="RefreshAsync">Actualiser la conversation et la préparation</button>
                     @if (pendingTurn is not null && !busy)
                     {
-                        <button class="btn" type="button" @onclick="RetryAsync">Vérifier ou reprendre ce tour</button>
+                        <button class="btn" type="button" @onclick="RetryAsync">Vérifier ce tour sans nouvel appel</button>
                     }
                     <div class="assistant-chips">
                         @foreach (var selected in selections) { <button type="button" class="btn" @onclick="() => ToggleSelection(selected)">Retirer @SelectionLabel(selected)</button> }
@@ -121,16 +158,21 @@
                         @foreach (var character in project.Characters) { <option value="@character.CharacterId">@character.Name</option> }
                     </select>
                     <label for="assistant-message">Votre message</label>
-                    <textarea id="assistant-message" @bind="message" @bind:event="oninput" maxlength="2000" rows="3"></textarea>
-                    <DictationButton TargetId="assistant-message" ProjectId="@project.ProjectId" Disabled="@busy" />
+                    <textarea id="assistant-message" value="@message" @oninput="MessageChanged" aria-describedby="assistant-mentions-help" maxlength="2000" rows="3"></textarea>
+                    <p id="assistant-mentions-help" class="hint">Tapez @@ suivi du nom exact d'un personnage pour l'ajouter au contexte. Les cases et personnages sélectionnés sont indiqués ci-dessus.</p>
+                    <DictationButton TargetId="assistant-message" ProjectId="@project.ProjectId" Disabled="@busy" AnnounceStatus="false" AnnouncementChanged="Announce" />
                     <div class="assistant-actions">
                         <button class="btn primary" type="button" disabled="@busy" @onclick="SendAsync">Envoyer</button>
                         <button class="btn" type="button" disabled="@busy" @onclick="AskCapabilitiesAsync">Que peux-tu faire ?</button>
+                        <button class="btn" type="button" disabled="@busy" @onclick='() => SendMessageAsync("Résume mon histoire.")'>Résumer</button>
+                        <button class="btn" type="button" disabled="@busy" @onclick='() => SendMessageAsync("Quels personnages manquent de photo ?")'>Photos manquantes</button>
                         <button class="btn" type="button" disabled="@busy" @onclick="ClearAsync">Effacer la conversation</button>
                     </div>
                 }
                 </div>
             </section>
+            <p class="visually-hidden" role="status" aria-live="polite" aria-atomic="true">@announcement</p>
+            @if (error is not null) { <p class="error assistant-error" role="alert">@error</p> }
         }
     </main>
 </div>

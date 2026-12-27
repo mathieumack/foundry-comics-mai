@@ -6,6 +6,7 @@
 @inject NavigationManager Navigation
 @inject DialogService Dialogs
 @inject StudioApiClient Studio
+@inject ILogger<Projects> Logger
 
 <PageTitle>Mon atelier · MAI Studio</PageTitle>
 
@@ -106,7 +107,7 @@
         try { studioEnabled = (await Studio.CapabilitiesAsync(cancellation.Token)).Enabled; }
         catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
         catch (Exception exception) when (exception is GenerationApiException or HttpRequestException)
-        { error = $"Les fonctionnalités de l'assistant n'ont pas pu être vérifiées. {exception.Message}"; }
+        { Logger.LogWarning("Studio capability lookup failed; legacy library remains available."); }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
     }
 

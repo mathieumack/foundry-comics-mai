@@ -9,6 +9,10 @@
 .assistant-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .75rem; }
 .assistant-panel { display: flex; flex-direction: column; gap: .5rem; min-height: 12rem; padding: 1rem; text-align: left; color: inherit; background: transparent; border: 1px solid var(--cp-border); border-radius: .5rem; cursor: pointer; }
 .assistant-panel[aria-pressed="true"], .assistant-chips [aria-pressed="true"] { outline: 3px solid var(--cp-accent); }
+.assistant-panel img { max-width: 100%; height: auto; border-radius: .25rem; }
+.assistant-panel { overflow-wrap: anywhere; }
+.assistant-error { grid-column: 1 / -1; }
+.assistant-canvas select { max-width: 100%; }
 .assistant-shell button, .assistant-shell a.btn, .assistant-shell select { min-height: 44px; }
 .assistant-shell :focus-visible { outline: 3px solid var(--cp-accent); outline-offset: 3px; }
 .assistant-log { max-height: 52vh; overflow-y: auto; overflow-wrap: anywhere; }
@@ -19,7 +23,7 @@
     .assistant-header { padding: 1rem; flex-wrap: wrap; }
     .assistant-workspace { grid-template-columns: 1fr; padding: 1rem 1rem 7rem; }
     .assistant-dock { position: fixed; z-index: 20; left: 0; right: 0; bottom: 0; max-height: 5rem; overflow: hidden; border-radius: 1rem 1rem 0 0; padding: .5rem 1rem; }
-    .assistant-dock.expanded { max-height: 90dvh; overflow-y: auto; }
+    .assistant-dock.expanded { height: 90dvh; max-height: 90dvh; overflow-y: auto; }
     .assistant-dock:not(.expanded) #assistant-sheet-content { display: none; }
     .assistant-sheet-toggle { display: block; width: 100%; }
     .assistant-log { max-height: 35dvh; }

@@ -11,7 +11,14 @@ export async function start(id, url, accessToken, request, callback) {
             body: JSON.stringify(request),
             signal: state.controller.signal
         });
-        if (!response.ok) return { status: response.status };
+        if (!response.ok) {
+            let code;
+            if (response.headers.get("content-type")?.includes("json")) {
+                const value = await response.json();
+                if (typeof value.code === "string" && /^[a-z_]{1,64}$/.test(value.code)) code = value.code;
+            }
+            return { status: response.status, code };
+        }
         if (!response.body || !response.headers.get("content-type")?.toLowerCase().startsWith("text/event-stream"))
             throw new Error("invalid_stream");
 
@@ -49,6 +56,7 @@ export async function start(id, url, accessToken, request, callback) {
         }
     } catch (error) {
         if (state.controller.signal.aborted) return { cancelled: true };
+        state.controller.abort();
         throw error;
     } finally {
         if (active.get(id) === state) active.delete(id);

@@ -17,6 +17,9 @@ public partial class NarrationBar
     [Parameter] public string? ContentVersion { get; set; }
     [Parameter] public string? DisabledReason { get; set; }
     [Parameter] public bool HasSavedText { get; set; } = true;
+    [Parameter] public bool AnnounceStatus { get; set; } = true;
+    [Parameter] public EventCallback<string?> AnnouncementChanged { get; set; }
+    private string? lastAnnouncement;
 
     private readonly string id = $"narration-{Guid.NewGuid():N}";
     private SpeechApiClient? Speech;
@@ -69,6 +72,12 @@ public partial class NarrationBar
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        var status = transcriptLoading ? "Chargement de la transcription…" : announcement;
+        if (lastAnnouncement != status)
+        {
+            lastAnnouncement = status;
+            await AnnouncementChanged.InvokeAsync(status);
+        }
         if (registered || disposed) return;
         try
         {
