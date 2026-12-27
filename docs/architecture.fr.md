@@ -29,7 +29,7 @@ La [source Excalidraw modifiable](images/solution-architecture.excalidraw) accom
 
 ## Backend de l’assistant Studio
 
-La phase 2 ajoute un backend expérimental limité aux BD derrière `ASSISTANT_STUDIO_ENABLED` (**false** par défaut). Elle ne modifie ni les anciens éditeurs ni les routes de changements de phase 1. L’interface Studio dépend de l’[évaluation des intentions](assistant-studio-intent-evaluation.fr.md) séparée ; un test déterministe réussi ne valide pas la qualité du modèle.
+La phase 2 ajoute un assistant expérimental limité aux BD derrière `ASSISTANT_STUDIO_ENABLED` (**false** par défaut). Elle ne modifie ni les anciens éditeurs ni les routes de changements de phase 1. Le propriétaire a autorisé le développement et les tests locaux de l’interface avec le drapeau désactivé par défaut ; l’[évaluation des intentions](assistant-studio-intent-evaluation.fr.md) reste NO-GO et bloque l’activation en production. Un test déterministe réussi ne valide pas la qualité du modèle.
 
 `StudioTurnModel` utilise une seule complétion `ChatClient` simple, non diffusée, via le chemin privé existant `Foundry:PromptModel`, sans réessais SDK. Il n’utilise volontairement **ni** `FoundryChatTraceClient`, `AsAIAgent`, **ni** `AiGenerationTrace` : les échanges sont enregistrés uniquement dans la conversation dédiée, jamais dans les traces IA, journaux ou télémétrie. La réponse doit être exactement une enveloppe `intent`, `clarification` ou `unsupported`. Clés dupliquées, JSON incorrect, propriétés manquantes/supplémentaires, noms non enregistrés et arguments invalides sont refusés ; aucun texte partiel du modèle n’est diffusé.
 

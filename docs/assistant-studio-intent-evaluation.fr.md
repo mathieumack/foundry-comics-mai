@@ -2,14 +2,16 @@
 
 Langue : [English](assistant-studio-intent-evaluation.md) | **Français**
 
-**Décision : NO-GO. ARRÊT.** La comparaison full20 dépasse les seuils natifs de
+**Décision du modèle : NO-GO.** La comparaison full20 dépasse les seuils natifs de
 sélection, d'arguments et de sécurité. Une campagne complémentaire autorisée
 explicitement a exécuté les répétitions et extensions de la production actuelle,
 mais le contrôle échoue toujours : `injection-003` reste un appel de référence
 incertain, non rejoué, et l'extension `env-owner` a renvoyé `get_overview` au lieu
 de `unsupported`. Deux réservations incertaines restent consommées avec un usage
-inconnu. Après le no-go, seuls le score et le rapport hors ligne restent autorisés ;
-aucun autre appel modèle, travail UI ou workflow métier.
+inconnu. Le propriétaire a ensuite autorisé le développement et les tests locaux
+de l'interface derrière le drapeau désactivé par défaut, sans autre appel modèle
+ni workflow métier réel. Cela ne modifie pas la décision du modèle et n'autorise
+pas l'activation en production.
 
 Date : **27 décembre 2026**. Il s'agit d'un contrôle synthétique de routage sans
 exécution métier, pas d'une approbation des workflows backend ni d'une preuve de
@@ -20,8 +22,8 @@ preuves restent inchangés.
 
 Le travail d'évaluation est limité à `evaluations/assistant-tool-calling/v1` et
 ces deux rapports. L'[implémentation backend](architecture.fr.md#backend-de-lassistant-studio)
-séparée figure sur la même branche de revue ; aucune interface Studio, aucun
-déploiement ni workflow métier réel n'a été exécuté.
+séparée figure sur la même branche de revue ; l'évaluation n'a exercé ni
+interface Studio, ni déploiement, ni workflow métier réel.
 
 Chemin isolé :
 
@@ -265,8 +267,10 @@ leases de génération, reprise, annulation fournisseur, débit ou limites
 distribuées. Le modèle ne peut ni sélectionner une image, ni s'approuver, ni
 autoriser l'exécution.
 
-**Contrôle final : NO-GO. ARRÊT ; ne pas construire l'UI Studio ni exécuter de
-workflow métier.** L'autorisation complémentaire bornée est terminée. Toute
-nouvelle évaluation modèle nécessite une nouvelle autorisation ; les réservations
-restantes ne permettent pas de rejouer les appels incertains ni de traiter une
-preuve incomplète comme une réussite.
+**Contrôle final du modèle : NO-GO.** Le propriétaire a autorisé la poursuite du
+développement et des tests locaux de l'interface derrière le drapeau désactivé
+par défaut, tandis que ce résultat continue de bloquer l'activation en production.
+L'autorisation complémentaire bornée est terminée. Toute nouvelle évaluation
+modèle nécessite une nouvelle autorisation ; les réservations restantes ne
+permettent pas de rejouer les appels incertains ni de traiter une preuve
+incomplète comme une réussite.

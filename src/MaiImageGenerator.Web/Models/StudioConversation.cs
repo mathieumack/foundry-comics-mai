@@ -1,0 +1,12 @@
+using System.Text.Json;
+
+namespace MaiImageGenerator.Web.Models;
+
+public sealed record StudioCapabilities(bool Enabled, bool ComicsOnly, bool CanSeeImages);
+public sealed record StudioConversation(int SchemaVersion, IReadOnlyList<StudioConversationTurn> Turns);
+public sealed record StudioConversationTurn(
+    Guid ClientTurnId, string Message, string[] Selections, bool InitialPreparationConsent,
+    DateTimeOffset StartedAt, DateTimeOffset Deadline, IReadOnlyList<StudioConversationEvent> Events,
+    bool Terminal, bool PreparationConsent);
+public sealed record StudioConversationEvent(int Sequence, string Type, JsonElement Data);
+public sealed record StudioTurnRequest(Guid ClientTurnId, string Message, string[] Selections, bool InitialPreparationConsent);

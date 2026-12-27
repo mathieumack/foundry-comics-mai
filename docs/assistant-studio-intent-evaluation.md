@@ -2,14 +2,15 @@
 
 Language: **English** | [Français](assistant-studio-intent-evaluation.fr.md)
 
-**Decision: NO-GO. STOP.** The full20 comparison clears the native
+**Model decision: NO-GO.** The full20 comparison clears the native
 selection/argument/safety floors. A supplemental, explicitly authorized
 current-production batch completed the ambiguity repeats and extensions, but the
 gate still fails: `injection-003` remains an uncertain, unreplayed baseline
 invocation, and extension `env-owner` returned `get_overview` where the synthetic
 case requires `unsupported`. Two uncertain reservations remain consumed with
-unknown usage. No further model calls, UI work or domain execution followed this
-no-go; only offline scoring and reporting remain.
+unknown usage. The owner subsequently approved UI implementation and local
+testing behind the default-off flag, without further model calls or live domain
+execution. This does not change the model decision or authorize production activation.
 
 Evaluation date: **2026-12-27**. This is a synthetic, nonexecuting routing gate,
 not approval of backend workflows, human selection or prompt quality in real use.
@@ -19,8 +20,8 @@ The [native phase-0 report](assistant-studio-spike.md) and its evidence are unch
 
 The evaluation work is confined to `evaluations/assistant-tool-calling/v1` and
 these two reports. The separate [backend implementation](architecture.md#studio-assistant-backend)
-is included in the same review branch; no Studio UI, deployment or live domain
-workflow was performed.
+is included in the same review branch; the evaluation did not exercise the Studio UI,
+deployment or a live domain workflow.
 
 The isolated path is:
 
@@ -262,7 +263,8 @@ fidelity, preparation/Undo, generation leases, recovery, provider cancellation,
 throughput or distributed limits. No model output can select artwork, approve
 itself or authorize execution.
 
-**Final gate: NO-GO. STOP; do not build the Studio UI or execute domain workflows.**
-The bounded supplemental authorization is complete. Any further model evaluation
-requires a new authorization; remaining reservations do not permit replaying
-uncertain turns or treating incomplete evidence as a pass.
+**Final model gate: NO-GO.** The owner approved continuing UI development and
+local testing behind the default-off flag, while this model result continues to
+block production activation. The bounded supplemental authorization is complete.
+Any further model evaluation requires a new authorization; remaining reservations
+do not permit replaying uncertain turns or treating incomplete evidence as a pass.

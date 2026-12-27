@@ -29,7 +29,7 @@ The [editable Excalidraw source](images/solution-architecture.excalidraw) accomp
 
 ## Studio assistant backend
 
-Phase 2 adds an experimental, comic-only backend behind `ASSISTANT_STUDIO_ENABLED` (default **false**). It does not alter the legacy editors or phase-1 change endpoints. The Studio UI is gated on the separate [intent evaluation](assistant-studio-intent-evaluation.md); a passing deterministic test is not a model-quality go.
+Phase 2 adds an experimental, comic-only assistant behind `ASSISTANT_STUDIO_ENABLED` (default **false**). It does not alter the legacy editors or phase-1 change endpoints. The owner authorized UI development and local testing with the flag off by default; the separate [intent evaluation](assistant-studio-intent-evaluation.md) remains NO-GO and blocks production activation. A passing deterministic test is not a model-quality go.
 
 `StudioTurnModel` uses one plain, non-streaming `ChatClient` completion through the existing private `Foundry:PromptModel` path, with SDK retries disabled. It deliberately does **not** use `FoundryChatTraceClient`, `AsAIAgent` or `AiGenerationTrace`: conversation bodies are stored only in the dedicated conversation, never AI traces, logs or telemetry. One response must be exactly an `intent`, `clarification` or `unsupported` envelope. Duplicate keys, malformed JSON, missing/extra properties, unregistered names and invalid arguments are rejected; no partial model text is streamed.
 
