@@ -28,6 +28,17 @@ public sealed class StudioApiClient(HttpClient http)
         await EnsureSuccessAsync(response);
     }
 
+    public async Task<StudioConversation?> ReadTurnAsync(Guid projectId, Guid turnId, CancellationToken token)
+    {
+        using var response = await http.GetAsync($"{Path(projectId)}/turns/{turnId:D}", token);
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return null;
+        await EnsureSuccessAsync(response);
+        var result = await response.Content.ReadFromJsonAsync<StudioConversation>(token);
+        return result is { SchemaVersion: 1, Turns.Count: 1 } &&
+            result.Turns[0].ClientTurnId == turnId ? result :
+            throw new GenerationApiException("Le tour reçu ne correspond pas à la vérification demandée.");
+    }
+
     public async Task PreparationAsync(Guid projectId, Guid turnId, bool confirm, CancellationToken token)
     {
         using var response = await http.PostAsync($"{Path(projectId)}/turns/{turnId:D}/{(confirm ? "prepare" : "preparation")}", null, token);

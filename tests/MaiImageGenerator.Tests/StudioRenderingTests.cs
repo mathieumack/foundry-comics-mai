@@ -131,7 +131,7 @@ public sealed class StudioRenderingTests
     }
 
     [Fact]
-    public async Task TypedMention_SelectsKnownCharacter_AndRetryKeepsIdenticalTurn()
+    public async Task MissingTurn_VerificationIsReadOnly_AndNewSendRequiresComposerAction()
     {
         await using var fixture = new Fixture(new FakeApi());
         var root = await fixture.Render(ProjectId);
@@ -140,11 +140,94 @@ public sealed class StudioRenderingTests
         fixture.Js.FailNext = true;
         await fixture.Call("SendAsync");
         Assert.Contains("n'a pas été confirmé", await fixture.Html(root));
+        var original = Assert.Single(fixture.Js.Requests);
+        var calls = fixture.Api.Calls.Count;
         await fixture.Call("RetryAsync");
+        Assert.Equal($"GET /api/projects/{ProjectId:D}/assistant/turns/{original.ClientTurnId:D}",
+            Assert.Single(fixture.Api.Calls.Skip(calls)));
+        Assert.Single(fixture.Js.Requests);
+        Assert.Contains("Aucune réservation trouvée", await fixture.Html(root));
+        Assert.Equal(original.Message, fixture.Field("message"));
+        Assert.Equal(["ada"], original.Selections);
+        Assert.False(original.InitialPreparationConsent);
+        await fixture.Call("RetryAsync");
+        Assert.Single(fixture.Js.Requests);
+        Assert.Null(fixture.Field("progressTask"));
+        Assert.All(fixture.Api.Calls, c => Assert.StartsWith("GET ", c));
+        await fixture.Call("SendAsync");
         Assert.Equal(2, fixture.Js.Requests.Count);
-        Assert.Equal(fixture.Js.Requests[0], fixture.Js.Requests[1]);
-        Assert.Equal(["ada"], fixture.Js.Requests[0].Selections);
-        Assert.False(fixture.Js.Requests[0].InitialPreparationConsent);
+        Assert.NotEqual(original.ClientTurnId, fixture.Js.Requests[1].ClientTurnId);
+        Assert.Equal(original.Message, fixture.Js.Requests[1].Message);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExistingTurn_VerificationRestoresOnlyMatchingEvents_WithoutStreamOrPreparation(bool terminal)
+    {
+        var previous = Turn("Earlier message", "Earlier reply");
+        var api = new FakeApi { Conversation = new(1, [previous]) };
+        await using var fixture = new Fixture(api);
+        var root = await fixture.Render(ProjectId);
+        await fixture.Set("message", "Original request");
+        fixture.Js.FailNext = true;
+        await fixture.Call("SendAsync");
+        var original = Assert.Single(fixture.Js.Requests);
+        var recorded = Turn(original.Message, "Recorded reply") with
+        {
+            ClientTurnId = original.ClientTurnId, Terminal = terminal, InitialPreparationConsent = true,
+            Events = [new(1, "message.delta", JsonSerializer.SerializeToElement(new { text = "Recorded reply" })),
+                Job("Running", null)]
+        };
+        api.Conversation = new(1, [previous, recorded]);
+        var calls = api.Calls.Count;
+        var jsCalls = fixture.Js.Calls.Count;
+        await fixture.Call("RetryAsync");
+        var html = await fixture.Html(root);
+        Assert.Contains("Earlier reply", html);
+        Assert.Contains("Recorded reply", html);
+        Assert.Contains("Préparation en cours", html);
+        Assert.Equal(terminal, fixture.Field("pendingTurn") is null);
+        Assert.Equal($"GET /api/projects/{ProjectId:D}/assistant/turns/{original.ClientTurnId:D}",
+            Assert.Single(api.Calls.Skip(calls)));
+        Assert.Equal(jsCalls, fixture.Js.Calls.Count);
+        Assert.Single(fixture.Js.Requests);
+        Assert.Null(fixture.Field("progressTask"));
+        Assert.All(api.Calls, c => Assert.StartsWith("GET ", c));
+    }
+
+    [Fact]
+    public async Task MissingTurn_VerificationPreservesNewComposerEdits()
+    {
+        await using var fixture = new Fixture(new FakeApi());
+        await fixture.Render(ProjectId);
+        await fixture.Set("message", "Original request");
+        fixture.Js.FailNext = true;
+        await fixture.Call("SendAsync");
+        await fixture.Set("message", "New unsent edit");
+        await fixture.Call("RetryAsync");
+        Assert.Equal("New unsent edit", fixture.Field("message"));
+        Assert.Single(fixture.Js.Requests);
+    }
+
+    [Fact]
+    public async Task SavedPreparationReservationWithoutJob_ShowsUncertainty_AndStreamAcceptsReservation()
+    {
+        var stageId = Guid.NewGuid();
+        var turn = Turn("Saved idea", "Reply") with { InitialPreparationConsent = true };
+        var api = new FakeApi { Conversation = new(1, [turn]) };
+        await using var fixture = new Fixture(api);
+        var root = await fixture.Render(ProjectId);
+        Assert.Contains("aucun état de préparation associé n'est confirmé", await fixture.Html(root));
+        await fixture.Set("pendingTurn", new StudioTurnRequest(turn.ClientTurnId, turn.Message, [], true));
+        await fixture.Component!.OnStudioEvent($"{turn.ClientTurnId:D}:2", "preparation.reserved",
+            JsonSerializer.Serialize(new { stageId }));
+        var restored = Assert.IsType<StudioConversation>(fixture.Field("conversation"));
+        Assert.Equal(stageId, Assert.Single(restored.Turns).PreparationStageId);
+        Assert.Contains(Assert.Single(restored.Turns).Events, e => e.Type == "preparation.reserved");
+        Assert.Null(fixture.Field("progressTask"));
+        Assert.Empty(fixture.Js.Requests);
+        Assert.All(api.Calls, c => Assert.StartsWith("GET ", c));
     }
 
     [Fact]
@@ -249,13 +332,20 @@ public sealed class StudioRenderingTests
         if (string.IsNullOrWhiteSpace(directory)) return;
         Directory.CreateDirectory(directory);
         var web = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "MaiImageGenerator.Web"));
-        File.Copy(Path.Combine(web, "wwwroot", "css", "app.css"), Path.Combine(directory, "app.css"), true);
-        File.Copy(Path.Combine(web, "Pages", "AssistantStudio.razor.css"), Path.Combine(directory, "studio.css"), true);
+        var css = await File.ReadAllTextAsync(Path.Combine(web, "wwwroot", "css", "app.css"));
+        css = System.Text.RegularExpressions.Regex.Replace(css, """url\(["']?([^"')]+)["']?\)""", match =>
+        {
+            var asset = Path.GetFullPath(Path.Combine(web, "wwwroot", "css", match.Groups[1].Value));
+            return $"url(\"data:image/png;base64,{Convert.ToBase64String(File.ReadAllBytes(asset))}\")";
+        });
+        css += await File.ReadAllTextAsync(Path.Combine(web, "Pages", "AssistantStudio.razor.css"));
+        string Preview(string theme) =>
+            $"""<!doctype html><html lang="fr" data-theme="{theme}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Synthetic Studio rendering - {theme}</title><style>{css}</style></head><body>{html}</body></html>""";
         foreach (var theme in new[] { "light", "dark" })
             await File.WriteAllTextAsync(Path.Combine(directory, $"studio-{theme}.html"),
-                $"""<!doctype html><html lang="fr" data-theme="{theme}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Synthetic Studio rendering - {theme}</title><link rel="stylesheet" href="app.css"><link rel="stylesheet" href="studio.css"></head><body>{html}</body></html>""");
+                Preview(theme));
         await File.WriteAllTextAsync(Path.Combine(directory, "studio-mobile.html"),
-            """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>390 px synthetic Studio layout</title></head><body><h1>Static Razor preview - 390 px mobile viewport</h1><iframe title="Synthetic mobile Studio" src="studio-light.html" width="390" height="850" style="border:1px solid #777"></iframe></body></html>""");
+            $"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>390 px synthetic Studio layout</title></head><body><h1>Static Razor preview - 390 px mobile viewport</h1><iframe title="Synthetic mobile Studio" srcdoc="{WebUtility.HtmlEncode(Preview("light"))}" width="390" height="850" style="border:1px solid #777"></iframe></body></html>""");
     }
 
     [Fact]
@@ -359,6 +449,10 @@ public sealed class StudioRenderingTests
                 Conversation = Conversation with { Turns = Conversation.Turns.Select(t => t with { Events = [Job("Completed", DateTimeOffset.UtcNow)] }).ToArray() };
                 return Json(new { });
             }
+            if (request.Method == HttpMethod.Get && path.StartsWith($"/api/projects/{ProjectId:D}/assistant/turns/", StringComparison.Ordinal) &&
+                Guid.TryParse(path.Split('/').Last(), out var turnId))
+                return Conversation.Turns.SingleOrDefault(t => t.ClientTurnId == turnId) is { } turn
+                    ? Json(new StudioConversation(1, [turn])) : new(HttpStatusCode.NotFound);
             var project = new ProjectResponse(ProjectId, "Synthetic story", "Ligne claire", ProjectType.Comic, "Synthetic idea",
                 DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, Pristine ? [] : [new("ada", "Ada", [])]);
             if (path == "/api/projects" && request.Method == HttpMethod.Post)

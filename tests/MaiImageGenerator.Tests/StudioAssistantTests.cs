@@ -258,6 +258,105 @@ public sealed class StudioAssistantTests
     }
 
     [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task LostJobEventRecoversExactStageAndAppliesOnce(bool initial, bool beforeDispatch)
+    {
+        var store = new MemoryStore();
+        const string idea = "A beacon at sea";
+        store.Project.SourceIdea = idea;
+        var queue = new RecordingQueue { AfterSend = () => store.RejectWrites = true };
+        var model = new FakeModel("""{"kind":"intent","name":"prepare_comic","arguments":{"idea":"A beacon at sea"}}""");
+        var preparationStore = new PreparationStore(store)
+        {
+            AfterFirstSave = beforeDispatch ? () =>
+            {
+                store.RejectWrites = true;
+                throw new OperationCanceledException();
+            } : null
+        };
+        StudioTurnService Create() => new(store, model,
+            new(preparationStore, queue, TimeProvider.System, NullLogger<ComicPreparationService>.Instance),
+            new(), Options.Create(new StudioOptions()), TimeProvider.System, NullLogger<StudioTurnService>.Instance);
+        var request = new StudioTurnRequest(Guid.NewGuid(), idea, InitialPreparationConsent: initial);
+        if (initial)
+            await Assert.ThrowsAsync<StudioConflictException>(() => Create().RunAsync(Context(store), request,
+                (_, _) => Task.CompletedTask, default));
+        else
+        {
+            await Create().RunAsync(Context(store), request, (_, _) => Task.CompletedTask, default);
+            if (beforeDispatch)
+                await Assert.ThrowsAsync<OperationCanceledException>(() => Create().ConfirmPreparationAsync(Context(store), request.ClientTurnId, default));
+            else
+                await Assert.ThrowsAsync<StudioConflictException>(() => Create().ConfirmPreparationAsync(Context(store), request.ClientTurnId, default));
+        }
+        var reserved = StudioConversationStore.Read(store.Project).Turns.Single();
+        Assert.DoesNotContain(reserved.Events, item => item.Type == "job.updated");
+        var checkpoint = ComicPreparationCheckpoint.Read(store.Project);
+        Assert.Equal(checkpoint.Kickoff!.Id, reserved.PreparationStageId);
+        store.RejectWrites = false;
+        var restored = await Create().ReadTurnAsync(Context(store), request.ClientTurnId, default);
+        Assert.Equal(checkpoint.Kickoff.Id, restored.Turns.Single().Events.Single(item => item.Type == "job.updated")
+            .Data.GetProperty("stage").GetProperty("id").GetGuid());
+        await Create().RefreshPreparationAsync(Context(store), request.ClientTurnId, default);
+        await Create().ConfirmPreparationAsync(Context(store), request.ClientTurnId, default);
+        await Create().RunAsync(Context(store), request, (_, _) => Task.CompletedTask, default);
+        var completed = checkpoint.Kickoff with
+        {
+            State = ComicPreparationState.Completed, Cast = [],
+            Proposal = new ComicScriptDraft
+            {
+                Scenes = [new() { Id = Guid.NewGuid(), Order = 1, Panels = Enumerable.Range(1, 6)
+                    .Select(order => new ComicScriptPanel { Id = Guid.NewGuid(), Order = order,
+                        DepictedInstant = "A beacon", VisibleAction = "The light shines", Framing = "Wide" }).ToList() }]
+            }
+        };
+        store.Project.ComicPreparationJson = JsonSerializer.Serialize(checkpoint.With(completed), JsonSerializerOptions.Web);
+        var writes = preparationStore.Writes;
+        var applied = await Create().RefreshPreparationAsync(Context(store), request.ClientTurnId, default);
+        Assert.Equal(JsonSerializer.Serialize(applied),
+            JsonSerializer.Serialize(await Create().RefreshPreparationAsync(Context(store), request.ClientTurnId, default)));
+        Assert.Equal(writes + 1, preparationStore.Writes);
+        Assert.NotNull(store.Project.ComicStoryboardJson);
+        Assert.Equal(1, model.Calls);
+        Assert.Equal(beforeDispatch ? 0 : 1, queue.Calls);
+        await Assert.ThrowsAsync<StudioNotFoundException>(() => Create().ReadTurnAsync(Context(store, "foreign"), request.ClientTurnId, default));
+        await Assert.ThrowsAsync<StudioNotFoundException>(() => Create().RefreshPreparationAsync(
+            StudioSessionContext.FromAuthenticatedRequest("owner", Guid.NewGuid()), request.ClientTurnId, default));
+    }
+
+    [Fact]
+    public async Task ReservedConsentCannotAdoptAnUnrelatedStageOrDispatchAgain()
+    {
+        var store = new MemoryStore();
+        var id = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var turn = new StudioTurn(id, "An idea", [], false, now, now.AddMinutes(1), [],
+            Terminal: true, PreparationConsent: true, PreparationStageId: Guid.NewGuid());
+        await store.TrySaveAsync(Context(store), store.Project, new(1, [turn]), default);
+        var model = new FakeModel("{}");
+        var queue = new RecordingQueue();
+        var service = new StudioTurnService(store, model,
+            new(new PreparationStore(store), queue, TimeProvider.System, NullLogger<ComicPreparationService>.Instance),
+            new(), Options.Create(new StudioOptions()), TimeProvider.System, NullLogger<StudioTurnService>.Instance);
+        var missing = await Assert.ThrowsAsync<StudioConflictException>(() => service.ConfirmPreparationAsync(Context(store), id, default));
+        Assert.Equal("preparation_status_unconfirmed", missing.Message);
+        store.Project.ComicPreparationJson = JsonSerializer.Serialize(new ComicPreparationCheckpoint(1, null, null,
+            new(Guid.NewGuid(), ComicPreparationKind.Kickoff, 0, now.AddMinutes(5))), JsonSerializerOptions.Web);
+        Assert.DoesNotContain((await service.ReadAsync(Context(store), default)).Turns.Single().Events, item => item.Type == "job.updated");
+        var changed = await Assert.ThrowsAsync<StudioConflictException>(() => service.RefreshPreparationAsync(Context(store), id, default));
+        Assert.Equal("preparation_changed", changed.Message);
+        Assert.Equal(0, model.Calls);
+        Assert.Equal(0, queue.Calls);
+        await store.TrySaveAsync(Context(store), store.Project, new(1, [turn with { PreparationStageId = null }]), default);
+        var unassociated = await Assert.ThrowsAsync<StudioConflictException>(() => service.ConfirmPreparationAsync(Context(store), id, default));
+        Assert.Equal("preparation_unassociated", unassociated.Message);
+        Assert.Equal(0, queue.Calls);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task HttpBoundaryFlagIsolationSseAndRateLimit(bool enabled)
@@ -295,6 +394,9 @@ public sealed class StudioAssistantTests
             http.DefaultRequestHeaders.Remove("X-MS-CLIENT-PRINCIPAL-ID");
             http.DefaultRequestHeaders.Add("X-MS-CLIENT-PRINCIPAL-ID", "owner");
             var request = new StudioTurnRequest(Guid.NewGuid(), "Que peux-tu faire ?");
+            using var missingTurn = await http.GetAsync(path + $"/turns/{request.ClientTurnId}");
+            Assert.Equal(HttpStatusCode.NotFound, missingTurn.StatusCode);
+            Assert.Equal(0, model.Calls);
             using var response = await http.PostAsJsonAsync(path + "/turns", request);
             Assert.Equal(enabled ? HttpStatusCode.OK : HttpStatusCode.NotFound, response.StatusCode);
             if (!enabled)
@@ -309,6 +411,10 @@ public sealed class StudioAssistantTests
             Assert.Contains("no-store", response.Headers.CacheControl!.ToString());
             Assert.True(events.IndexOf("event: turn.started") < events.IndexOf("event: read.result"));
             Assert.True(events.IndexOf("event: read.result") < events.IndexOf("event: turn.completed"));
+            using var recordedTurn = await http.GetAsync(path + $"/turns/{request.ClientTurnId}");
+            Assert.Equal(HttpStatusCode.OK, recordedTurn.StatusCode);
+            Assert.Single((await recordedTurn.Content.ReadFromJsonAsync<StudioConversation>())!.Turns);
+            Assert.Equal(1, model.Calls);
             using var otherProject = await http.GetAsync($"/api/projects/{Guid.NewGuid()}/assistant/conversation");
             Assert.Equal(HttpStatusCode.NotFound, otherProject.StatusCode);
             Assert.Equal(1, model.Calls);
@@ -318,6 +424,8 @@ public sealed class StudioAssistantTests
             Assert.Contains("rate_limited", await rateLimited.Content.ReadAsStringAsync());
             http.DefaultRequestHeaders.Remove("X-MS-CLIENT-PRINCIPAL-ID");
             http.DefaultRequestHeaders.Add("X-MS-CLIENT-PRINCIPAL-ID", "foreign");
+            using var foreignTurn = await http.GetAsync(path + $"/turns/{request.ClientTurnId}");
+            Assert.Equal(HttpStatusCode.NotFound, foreignTurn.StatusCode);
             using var foreign = await http.PostAsJsonAsync(path + "/turns", request);
             Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
             Assert.Equal(1, model.Calls);
@@ -401,6 +509,7 @@ public sealed class StudioAssistantTests
 
     private sealed class MemoryStore : IStudioConversationStore
     {
+        public bool RejectWrites;
         public Guid Id { get; } = Guid.NewGuid();
         public ProjectDocument Project { get; }
         public MemoryStore() => Project = new() { Id = Id.ToString("D"), OwnerId = "owner", Type = ProjectType.Comic };
@@ -410,6 +519,7 @@ public sealed class StudioAssistantTests
             StudioConversation conversation, CancellationToken token)
         {
             context.EnsureProject(project);
+            if (RejectWrites) return Task.FromResult(false);
             project.StudioConversationJson = JsonSerializer.Serialize(conversation, JsonSerializerOptions.Web);
             return Task.FromResult(true);
         }
@@ -456,11 +566,15 @@ public sealed class StudioAssistantTests
 
     private sealed class PreparationStore(MemoryStore store) : IComicPreparationStore
     {
+        public int Writes;
+        public Action? AfterFirstSave;
         public Task<ProjectDocument?> FindAsync(string ownerId, Guid projectId, CancellationToken token) =>
             store.FindAsync(StudioSessionContext.FromAuthenticatedRequest(ownerId, projectId), token);
         public Task<bool> TrySaveAsync(ProjectDocument project, ComicPreparationCheckpoint checkpoint, CancellationToken token)
         {
+            Writes++;
             project.ComicPreparationJson = JsonSerializer.Serialize(checkpoint, JsonSerializerOptions.Web);
+            if (Writes == 1) AfterFirstSave?.Invoke();
             return Task.FromResult(true);
         }
     }
@@ -475,9 +589,11 @@ public sealed class StudioAssistantTests
     private sealed class RecordingQueue : IComicPreparationQueue
     {
         public int Calls;
+        public Action? AfterSend;
         public Task EnqueueAsync(MaiImageGenerator.Shared.Messages.ComicPreparationMessage request, CancellationToken token)
         {
             Calls++;
+            AfterSend?.Invoke();
             return Task.CompletedTask;
         }
     }

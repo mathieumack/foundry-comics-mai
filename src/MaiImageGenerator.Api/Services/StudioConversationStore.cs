@@ -18,7 +18,7 @@ public sealed record StudioEvent(int Sequence, string Type, JsonElement Data);
 public sealed record StudioTurn(
     Guid ClientTurnId, string Message, string[] Selections, bool InitialPreparationConsent,
     DateTimeOffset StartedAt, DateTimeOffset Deadline, IReadOnlyList<StudioEvent> Events,
-    bool Terminal = false, bool PreparationConsent = false);
+    bool Terminal = false, bool PreparationConsent = false, Guid? PreparationStageId = null);
 public sealed record StudioConversation(int SchemaVersion, IReadOnlyList<StudioTurn> Turns);
 
 public sealed class StudioSessionContext

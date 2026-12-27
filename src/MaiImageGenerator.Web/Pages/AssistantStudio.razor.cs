@@ -175,7 +175,48 @@ public partial class AssistantStudio
 
     private Task SendAsync() => SendMessageAsync(message);
     private Task AskCapabilitiesAsync() => SendMessageAsync("Que peux-tu faire ?");
-    private Task RetryAsync() => pendingTurn is { } retry ? RunTurnAsync(retry) : Task.CompletedTask;
+    private async Task RetryAsync()
+    {
+        if (project is null || busy || pendingTurn is not { } retry) return;
+        var id = project.ProjectId;
+        var currentRun = ++runVersion;
+        busy = true;
+        error = null;
+        announcement = "Vérification du tour enregistré…";
+        try
+        {
+            var recorded = await Studio.ReadTurnAsync(id, retry.ClientTurnId, lifetime.Token);
+            if (disposed || currentRun != runVersion || ProjectId != id) return;
+            if (recorded is null)
+            {
+                if (string.IsNullOrWhiteSpace(message)) message = retry.Message;
+                error = "Aucune réservation trouvée pour ce tour. Aucun nouvel appel n'a été lancé. " +
+                    "Votre message est conservé ; choisissez Envoyer pour une nouvelle demande.";
+                announcement = "Réservation introuvable. Aucun nouvel appel.";
+                return;
+            }
+            var turn = recorded.Turns[0];
+            conversation ??= new(1, []);
+            conversation = conversation with
+            {
+                Turns = conversation.Turns.Any(t => t.ClientTurnId == retry.ClientTurnId)
+                    ? conversation.Turns.Select(t => t.ClientTurnId == retry.ClientTurnId ? turn : t).ToArray()
+                    : conversation.Turns.Append(turn).ToArray()
+            };
+            if (turn.Terminal) pendingTurn = null;
+            // Verification only restores recorded state; it must not start a stream or preparation polling.
+            announcement = turn.Terminal ? "Tour enregistré restauré. Aucun nouvel appel." :
+                "Tour enregistré encore en cours. Aucun nouvel appel.";
+        }
+        catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
+        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or JsonException)
+        {
+            if (currentRun == runVersion && !disposed)
+                error = "La vérification du tour a échoué. Aucun nouvel appel n'a été lancé. " + exception.Message;
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        finally { if (currentRun == runVersion) busy = false; }
+    }
     private Task ResumeIdeaAsync() => project?.SourceIdea is { Length: > 0 } source &&
         CanResumeIdea ? RunTurnAsync(new(Guid.NewGuid(), source, [], true)) : Task.CompletedTask;
     private bool CanResumeIdea => project is { Characters.Count: 0, SourceIdea.Length: > 0 } &&
@@ -260,6 +301,9 @@ public partial class AssistantStudio
             if (turn.Events.Any(e => e.Sequence == sequence)) return;
             conversation = conversation with { Turns = conversation.Turns.Select(t => t == turn
                 ? t with { Events = t.Events.Append(new(sequence, type, payload.RootElement.Clone())).OrderBy(e => e.Sequence).ToArray(),
+                    PreparationStageId = type == "preparation.reserved" &&
+                        payload.RootElement.TryGetProperty("stageId", out var stageId) && stageId.TryGetGuid(out var reservedId)
+                        ? reservedId : t.PreparationStageId,
                     Terminal = type is "turn.completed" or "turn.error" || t.Terminal }
                 : t).ToArray() };
         }

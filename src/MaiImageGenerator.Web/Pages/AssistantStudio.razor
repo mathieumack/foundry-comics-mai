@@ -139,6 +139,11 @@
                                 }
                                 else if (item.Type == "ui.action") { <article><button type="button" class="btn" @onclick="() => OpenActionAsync(item.Data)">@(Text(item.Data, "name") == "export" ? "Ouvrir l'export" : "Ouvrir la narration")</button></article> }
                             }
+                            @if ((turn.InitialPreparationConsent || turn.PreparationConsent || turn.PreparationStageId is not null ||
+                                turn.Events.Any(e => e.Type == "preparation.reserved")) && !turn.Events.Any(e => e.Type == "job.updated"))
+                            {
+                                <article><strong>Préparation</strong><p>Consentement sauvegardé, mais aucun état de préparation associé n'est confirmé. Actualisez pour vérifier ; aucune nouvelle préparation ne sera lancée automatiquement.</p></article>
+                            }
                         }
                     }
                 </div>

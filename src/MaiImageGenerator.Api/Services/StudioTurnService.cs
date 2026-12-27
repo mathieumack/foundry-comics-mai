@@ -23,22 +23,32 @@ public sealed class StudioTurnService(
     public async Task<StudioConversation> ReadAsync(StudioSessionContext context, CancellationToken token)
     {
         var saved = StudioConversationStore.Read(await FindAsync(context, token));
-        var latest = saved.Turns.Any(turn => turn.Events.Any(item => item.Type == "job.updated"))
+        var latest = saved.Turns.Any(turn => StageId(turn) is not null)
             ? (await preparation.ReadAsync(context, token))?.Kickoff : null;
         // Expired reservations are displayed as interrupted, never resumed by a read or a retry.
         return saved with
         {
             Turns = saved.Turns.Select(turn =>
             {
-                if (latest is not null)
-                    turn = turn with { Events = turn.Events.Select(item => item.Type == "job.updated" &&
-                        item.Data.GetProperty("stage").GetProperty("id").GetString() == latest.Id.ToString("D")
-                        ? Event(item.Sequence, item.Type, JobCard(latest)) : item).ToArray() };
+                if (latest is not null && StageId(turn) == latest.Id)
+                    turn = turn with { Events = turn.Events.Any(item => item.Type == "job.updated")
+                        ? turn.Events.Select(item => item.Type == "job.updated"
+                            ? Event(item.Sequence, item.Type, JobCard(latest)) : item).ToArray()
+                        : turn.Events.Append(Event(turn.Events.Count + 1, "job.updated", JobCard(latest))).ToArray() };
                 return !turn.Terminal && turn.Deadline <= clock.GetUtcNow()
                     ? turn with { Terminal = true, Events = turn.Events.Append(
                         Event(turn.Events.Count + 1, "turn.error", new { code = "turn_interrupted" })).ToArray() } : turn;
             }).ToArray()
         };
+    }
+
+    public async Task<StudioConversation> ReadTurnAsync(
+        StudioSessionContext context, Guid clientTurnId, CancellationToken token)
+    {
+        var conversation = await ReadAsync(context, token);
+        var turn = conversation.Turns.SingleOrDefault(item => item.ClientTurnId == clientTurnId)
+            ?? throw new StudioNotFoundException();
+        return conversation with { Turns = [turn] };
     }
 
     public async Task DeleteAsync(StudioSessionContext context, CancellationToken token)
@@ -129,8 +139,12 @@ public sealed class StudioTurnService(
                     }, linked.Token);
                 else if (initialConsent)
                 {
-                    var stage = await preparation.StartKickoffAsync(context,
-                        new(1, request.Message, BoardTemplate.Standard), linked.Token) ?? throw new StudioNotFoundException();
+                    var stageId = Guid.NewGuid();
+                    current = current with { PreparationStageId = stageId };
+                    // Commit the exact association before stage persistence or dispatch; no stage is inferred later.
+                    await AppendAsync("preparation.reserved", new { stageId }, linked.Token);
+                    var stage = await preparation.StartStudioKickoffAsync(context,
+                        new(1, request.Message, BoardTemplate.Standard), stageId, linked.Token) ?? throw new StudioNotFoundException();
                     await AppendAsync("job.updated", JobCard(stage), linked.Token);
                 }
                 else
@@ -196,11 +210,13 @@ public sealed class StudioTurnService(
     {
         var conversation = await ReadAsync(context, token);
         var turn = conversation.Turns.SingleOrDefault(item => item.ClientTurnId == clientTurnId) ?? throw new StudioNotFoundException();
-        var job = turn.Events.LastOrDefault(item => item.Type == "job.updated");
-        if (!(turn.InitialPreparationConsent || turn.PreparationConsent) || job is null)
+        if (!(turn.InitialPreparationConsent || turn.PreparationConsent))
             throw new StudioConflictException("preparation_consent_required");
+        var stageId = StageId(turn) ?? throw new StudioConflictException("preparation_unassociated");
         var status = await preparation.ReadAsync(context, token) ?? throw new StudioNotFoundException();
-        if (status.Kickoff?.Id.ToString("D") != job.Data.GetProperty("stage").GetProperty("id").GetString())
+        if (status.Kickoff is null)
+            throw new StudioConflictException("preparation_status_unconfirmed");
+        if (status.Kickoff.Id != stageId)
             throw new StudioConflictException("preparation_changed");
         if (status.Kickoff is { State: ComicPreparationState.Completed } stage)
             return await preparation.ApplyKickoffAsync(context, stage.Id, token) ?? throw new StudioNotFoundException();
@@ -222,12 +238,13 @@ public sealed class StudioTurnService(
                 !ComicPreparationCheckpoint.IsPristine(project))
                 throw new StudioConflictException("preparation_unavailable");
             var idea = proposal.Data.GetProperty("idea").GetString()!;
-            turn = turn with { PreparationConsent = true };
+            var stageId = Guid.NewGuid();
+            turn = turn with { PreparationConsent = true, PreparationStageId = stageId };
             conversation = Replace(conversation, turn);
             // A lost/uncertain dispatch is NOT automatically repeated by another confirmation.
             if (!await store.TrySaveAsync(context, project, conversation, token))
                 throw new StudioConflictException("conversation_changed");
-            var stage = await preparation.StartKickoffAsync(context, new(1, idea, BoardTemplate.Standard), token)
+            var stage = await preparation.StartStudioKickoffAsync(context, new(1, idea, BoardTemplate.Standard), stageId, token)
                 ?? throw new StudioNotFoundException();
             project = await FindAsync(context, token);
             conversation = StudioConversationStore.Read(project);
@@ -242,6 +259,15 @@ public sealed class StudioTurnService(
 
     private static StudioConversation Replace(StudioConversation conversation, StudioTurn turn) =>
         conversation with { Turns = conversation.Turns.Select(item => item.ClientTurnId == turn.ClientTurnId ? turn : item).ToArray() };
+
+    private static Guid? StageId(StudioTurn turn)
+    {
+        if (!(turn.InitialPreparationConsent || turn.PreparationConsent)) return null;
+        if (turn.PreparationStageId is { } id) return id;
+        // Older conversations can recover from their already persisted exact job card.
+        return turn.Events.LastOrDefault(item => item.Type == "job.updated") is { } job
+            ? job.Data.GetProperty("stage").GetProperty("id").GetGuid() : null;
+    }
 
     private static object JobCard(ComicPreparationStageStatus stage) => new
     {

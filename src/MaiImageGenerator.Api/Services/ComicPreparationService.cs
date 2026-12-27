@@ -64,12 +64,17 @@ public sealed class ComicPreparationService(
         StudioSessionContext context, ComicKickoffRequest request, CancellationToken token)
         => await StartKickoffCoreAsync(context.OwnerId, context.ProjectId, request, token, context);
 
+    internal Task<ComicPreparationStageStatus?> StartStudioKickoffAsync(
+        StudioSessionContext context, ComicKickoffRequest request, Guid reservedStageId, CancellationToken token)
+        => StartKickoffCoreAsync(context.OwnerId, context.ProjectId, request, token, context, reservedStageId);
+
     public async Task<ComicPreparationStageStatus?> StartKickoffAsync(
         string ownerId, Guid projectId, ComicKickoffRequest request, CancellationToken token)
         => await StartKickoffCoreAsync(ownerId, projectId, request, token, null);
 
     private async Task<ComicPreparationStageStatus?> StartKickoffCoreAsync(
-        string ownerId, Guid projectId, ComicKickoffRequest request, CancellationToken token, StudioSessionContext? context)
+        string ownerId, Guid projectId, ComicKickoffRequest request, CancellationToken token, StudioSessionContext? context,
+        Guid? reservedStageId = null)
     {
         for (var attempt = 0; attempt < 4; attempt++)
         {
@@ -83,12 +88,19 @@ public sealed class ComicPreparationService(
             if (checkpoint.Kickoff is { } existing)
             {
                 var status = ComicPreparationStageStatus.From(project, existing, now);
+                // Studio may recover only its pre-reserved stage, never adopt another caller's work.
+                if (reservedStageId is { } expected)
+                {
+                    if (existing.Id != expected)
+                        throw new ComicPreparationConflictException("The reserved preparation stage does not match.");
+                    return status;
+                }
                 // Only an explicit start after a terminal, unapplied attempt grants a new stage and budget.
                 if (existing.AppliedAt is not null || status.State is not (ComicPreparationState.Failed or
                     ComicPreparationState.Expired or ComicPreparationState.Unknown or ComicPreparationState.Stale))
                     return status;
             }
-            var stage = new ComicPreparationStage(Guid.NewGuid(), ComicPreparationKind.Kickoff, 0,
+            var stage = new ComicPreparationStage(reservedStageId ?? Guid.NewGuid(), ComicPreparationKind.Kickoff, 0,
                 now + ComicPreparationCheckpoint.StageDuration) { KickoffInput = input }.BeginDispatch(now);
             if (await SaveAsync(project, checkpoint.With(stage), context, token))
                 return await DispatchAsync(ownerId, projectId, stage, token, context);

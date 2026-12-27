@@ -40,6 +40,10 @@ public sealed class StudioAssistantController(
     public Task<IActionResult> Read(Guid projectId, CancellationToken token) =>
         ExecuteAsync(projectId, async context => Ok(await turns.ReadAsync(context, token)));
 
+    [HttpGet("turns/{clientTurnId:guid}")]
+    public Task<IActionResult> ReadTurn(Guid projectId, Guid clientTurnId, CancellationToken token) =>
+        ExecuteAsync(projectId, async context => Ok(await turns.ReadTurnAsync(context, clientTurnId, token)));
+
     [HttpDelete("conversation")]
     [RequestSizeLimit(1024)]
     public Task<IActionResult> Delete(Guid projectId, [FromQuery] bool confirmed, CancellationToken token) =>
