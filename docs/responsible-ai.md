@@ -16,6 +16,10 @@ The application invokes models through explicit service operations. It does not 
 
 ## What can go wrong?
 
+The experimental comic assistant (disabled by default) can misroute a request or ask an unnecessary question. Its [separate intent evaluation](assistant-studio-intent-evaluation.md) is a release gate, not a safety or usability certification. It cannot see photos or pixels, edit a story, generate artwork, select versions, approve or delete through model intents. Initial preparation requires the idea-box author's consent; other preparation proposals require a click. Preparation is billable even though image generation is excluded.
+
+Only a bounded saved-text project summary, validated context selections, the current message and up to eight completed conversation turns are sent to the existing private text model. Old history is dropped to fit the input cap; images, reference files and unrelated projects are not sent. Conversation content is kept in the owner's existing project document (64 turns/256 KiB), not AI traces, application logs or telemetry. Erasing a conversation is irreversible and does not undo preparation or cancel an existing job. Project deletion removes it. Use synthetic non-sensitive content. Real-author, screen-reader, distributed-load and live idea-to-prepared-comic checks remain unverified.
+
 - Text can contain invented facts, stereotypes, bias, contradictions, or unsuitable material.
 - Images may contain visual errors, unintended content, unreadable lettering, or inconsistent characters.
 - Reference images guide comic and linked book-chapter character identity but cannot guarantee fidelity.

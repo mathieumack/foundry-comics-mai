@@ -2,9 +2,11 @@
 
 Langue : [English](assistant-studio.md) | **Français**
 
-**Proposé, pas encore implémenté.** Le propriétaire a approuvé l'expérience cible et les décisions D1–D9 dans [l'epic #140](https://github.com/mathieumack/foundry-comics-mai/issues/140). La [phase 0 (#141)](https://github.com/mathieumack/foundry-comics-mai/issues/141) publie cette référence ; elle n'implémente ni assistant, ni moteur de changements, ni endpoint, ni drapeau, ni déploiement. Après le [no-go natif](assistant-studio-spike.fr.md), le propriétaire demande de poursuivre avec le repli à intention structurée.
+**Backend partiellement implémenté ; interface Studio soumise au seuil.** Le propriétaire a approuvé l'expérience cible et les décisions D1–D9 dans [l'epic #140](https://github.com/mathieumack/foundry-comics-mai/issues/140). La phase 0 a publié cette référence et le [no-go natif](assistant-studio-spike.fr.md) ; la phase 1 a implémenté le moteur déterministe de changements. La phase 2 ajoute le [backend assistant](architecture.fr.md#backend-de-lassistant-studio) désactivé par défaut, mais l'interface doit attendre l'[évaluation des intentions structurées](assistant-studio-intent-evaluation.fr.md) séparée. La simulation ci-dessous n'est pas le produit.
 
 Ouvrez la [simulation française](assistant-studio-prototype.fr.html) ou [anglaise](assistant-studio-prototype.html). Ce sont des exemples scénarisés, pas le comportement d'un modèle ou un client de production.
+
+**Seuil de phase 2 : no-go.** L'évaluation des instructions actuelles est incomplète après un échec de console privée. L'implémentation UI est arrêtée ; le frontend existant reste inchangé. Consultez les [mesures et limites](assistant-studio-intent-evaluation.fr.md).
 
 ## 1. Concept et motivation
 

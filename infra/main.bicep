@@ -72,6 +72,9 @@ param speechNarrationRequested bool = true
 @description('Speech narration model selected by the configured voice suffix; not a model deployment.')
 param speechNarrationModel string = 'MAI-Voice-2.1-Flash'
 
+@description('Enable the experimental comic Studio. Disabled by default; legacy editors remain available.')
+param assistantStudioEnabled bool = false
+
 // Generate unique suffix based on resource group
 var suffix = substring(uniqueString(resourceGroup().id, environmentName), 0, 3)
 
@@ -525,6 +528,7 @@ module apiContainerApp 'modules/hosting/container-app.bicep' = {
     speechDictationApiVersion: speechDictationApiVersion
     speechNarrationEnabled: speechNarrationEnabled
     speechNarrationModel: speechNarrationModel
+    assistantStudioEnabled: assistantStudioEnabled
     foundryImageDeploymentName: foundry.outputs.imageDeploymentName
     maxParallelImages: imageGenerationMaxParallelism
     azureAISearchEndpoint: aiSearch.outputs.searchServiceEndpoint

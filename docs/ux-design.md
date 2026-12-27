@@ -6,7 +6,7 @@ Language: **English** | [Français](ux-design.fr.md)
 
 ### Planned direction: conversational studio
 
-The owner-approved [conversational studio design](assistant-studio.md) and [standalone simulation](assistant-studio-prototype.html) explore one read-only artwork canvas plus one assistant for comics and books. This is **proposed, not implemented**, and does not replace the current frontend described below. The [phase-0 decision](assistant-studio-spike.md) records a native no-go and the owner-directed structured-intent fallback; existing editors remain a flagged fallback during transition.
+The owner-approved [conversational studio design](assistant-studio.md) and [standalone simulation](assistant-studio-prototype.html) explore one read-only artwork canvas plus one assistant for comics and books. The backend is **partially implemented**, but the new frontend must wait for the [intent evaluation gate](assistant-studio-intent-evaluation.md) and does not replace the current frontend described below. The [phase-0 decision](assistant-studio-spike.md) records a native no-go and the owner-directed structured-intent fallback; existing editors remain unchanged and reachable.
 
 ### Approved palette
 

@@ -6,7 +6,7 @@ Langue : [English](ux-design.md) | **Français**
 
 ### Orientation prévue : atelier conversationnel
 
-La [conception approuvée par le propriétaire](assistant-studio.fr.md) et la [simulation autonome](assistant-studio-prototype.fr.html) explorent une toile en lecture seule avec un assistant pour BD et livres. C'est **proposé, non implémenté**, sans remplacer le frontend actuel décrit ci-dessous. La [décision de phase 0](assistant-studio-spike.fr.md) indique un no-go natif et le repli à intention structurée demandé par le propriétaire ; les éditeurs existants restent un secours derrière un drapeau pendant la transition.
+La [conception approuvée par le propriétaire](assistant-studio.fr.md) et la [simulation autonome](assistant-studio-prototype.fr.html) explorent une toile en lecture seule avec un assistant pour BD et livres. Le backend est **partiellement implémenté**, mais la nouvelle interface doit attendre le [seuil d’évaluation des intentions](assistant-studio-intent-evaluation.fr.md) et ne remplace pas le frontend actuel décrit ci-dessous. La [décision de phase 0](assistant-studio-spike.fr.md) indique un no-go natif et le repli à intention structurée demandé par le propriétaire ; les éditeurs existants restent inchangés et accessibles.
 
 ### Palette approuvée
 

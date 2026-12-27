@@ -10,6 +10,8 @@ La plupart des libellés de l’interface sont actuellement en français ; la se
 
 ## Naviguer dans l’atelier
 
+Le backend Studio pour BD est expérimental et désactivé par défaut. L’atelier, l’assistant de création et les éditeurs actuels restent inchangés. La nouvelle interface ne doit pas être activée avant réussite du [seuil d’évaluation des intentions structurées](assistant-studio-intent-evaluation.fr.md). Elle permet de lire le texte enregistré et de préparer avec consentement explicite, sans retouche ni génération d’illustrations ; elle ne peut pas examiner les images. Les conversations persistées sont bornées et effaçables avec confirmation, sans annuler la préparation de l’histoire.
+
 | Point d’entrée | Expérience utilisateur |
 | --- | --- |
 | `/` | Atelier créatif authentifié. |

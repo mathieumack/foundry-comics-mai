@@ -10,6 +10,8 @@ Most interface labels are currently French; the harness execution disclosure use
 
 ## Navigate the workshop
 
+The comic Studio backend is experimental and disabled by default. The current workshop, wizard and editors remain unchanged. The new assistant interface must not be enabled before the [structured-intent evaluation gate](assistant-studio-intent-evaluation.md) passes. It supports saved-text reads and explicitly consented preparation, not retouching or artwork generation; it cannot inspect images. Persisted conversations are bounded and can be erased with confirmation, without undoing story preparation.
+
 | Entry point | User experience |
 | --- | --- |
 | `/` | Authenticated creative workshop. |

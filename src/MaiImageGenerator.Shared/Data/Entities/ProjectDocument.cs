@@ -21,6 +21,7 @@ public sealed class ProjectDocument
     public string? ComicPreparationJson { get; set; }
     public string? VisualBibleJson { get; set; }
     public string? StudioChangeJournalJson { get; set; }
+    public string? StudioConversationJson { get; set; }
     public List<ProjectCharacter> Characters { get; set; } = [];
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }

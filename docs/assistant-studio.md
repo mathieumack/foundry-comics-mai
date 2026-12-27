@@ -2,9 +2,11 @@
 
 Language: **English** | [Français](assistant-studio.fr.md)
 
-**Proposed, not yet implemented.** The owner approved the target experience and decisions D1–D9 in [epic #140](https://github.com/mathieumack/foundry-comics-mai/issues/140). [Phase 0 (#141)](https://github.com/mathieumack/foundry-comics-mai/issues/141) publishes this reference; it does not implement an assistant, change engine, endpoint, feature flag or deployment. The owner directed later phases to use the structured-intent fallback after the [native tool-calling no-go](assistant-studio-spike.md).
+**Partially implemented backend; Studio UI gated.** The owner approved the target experience and decisions D1–D9 in [epic #140](https://github.com/mathieumack/foundry-comics-mai/issues/140). Phase 0 published this reference and the [native tool-calling no-go](assistant-studio-spike.md); phase 1 implemented the deterministic change engine. Phase 2 adds the disabled-by-default [assistant backend](architecture.md#studio-assistant-backend), but the UI must wait for the separate [structured-intent evaluation](assistant-studio-intent-evaluation.md). The simulation below is not the product.
 
 Open the standalone [English simulation](assistant-studio-prototype.html) or [French simulation](assistant-studio-prototype.fr.html). These are scripted examples, not model behavior or a production client.
+
+**Phase-2 gate: no-go.** The current-production evaluation is incomplete after a private-console failure. UI implementation stopped; the existing frontend is unchanged. See the [measured results and limitations](assistant-studio-intent-evaluation.md).
 
 ## 1. Concept and motivation
 

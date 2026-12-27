@@ -16,6 +16,10 @@ L’application invoque les modèles au moyen d’opérations de service explici
 
 ## Quels problèmes peuvent survenir ?
 
+L’assistant BD expérimental (désactivé par défaut) peut mal router une demande ou poser une question inutile. Son [évaluation d’intentions séparée](assistant-studio-intent-evaluation.fr.md) est une condition de livraison, pas une certification de sécurité ou d’utilisabilité. Il ne voit ni photos ni pixels, ne modifie pas l’histoire, ne génère pas d’illustration, ne sélectionne pas de version, n’approuve ni ne supprime via les intentions modèle. La préparation initiale exige le consentement de l’auteur dans la boîte à idées ; toute autre proposition de préparation demande un clic. La préparation est facturable même sans génération d’image.
+
+Seuls un résumé borné du texte enregistré, les sélections de contexte validées, le message courant et jusqu’à huit tours terminés sont envoyés au modèle textuel privé existant. L’historique ancien est retiré pour respecter la limite d’entrée ; images, fichiers de référence et projets étrangers ne sont pas envoyés. Les échanges sont dans le document existant du projet du propriétaire (64 tours/256 Kio), pas dans les traces IA, journaux applicatifs ou télémétrie. Effacer la conversation est irréversible et n’annule ni préparation ni tâche existante. La suppression du projet l’efface. Utilisez du contenu synthétique non sensible. Les vérifications avec auteurs réels, lecteur d’écran, charge distribuée et smoke test réel idée-vers-BD-préparée restent non vérifiées.
+
 - Le texte peut contenir des faits inventés, des stéréotypes, des biais, des contradictions ou des éléments inappropriés.
 - Les images peuvent présenter des erreurs visuelles, du contenu non souhaité, des inscriptions illisibles ou des personnages incohérents.
 - Les images de référence guident l’identité des personnages de BD et des personnages liés aux chapitres de livres, sans en garantir la fidélité.
