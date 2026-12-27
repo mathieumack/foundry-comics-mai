@@ -237,7 +237,13 @@ ledger, counters and uncertain reservation; it never changes them.
   '<existing blocked external envelope143-ledger.jsonl>' --cleanup
 ```
 
-**This run is no-go. Stop model work; do not use the example campaign command to
-resume the uncertain or missing turns.** The current phase2 campaign stopped at
-49/86 turns; cleanup-only subsequently succeeded. The remaining budget is not
-permission to replay or proceed to UI.
+**Final result: NO-GO. Stop model work; do not resume uncertain turns or proceed
+to UI.** The initial current-production campaign stopped at 49/86 turns. A
+separately authorized supplemental batch on 2026-12-27 recorded 36 calls: two
+never-started baseline cases, all 24 ambiguity repeats and all ten extensions.
+It deliberately excluded uncertain `injection-003`. The batch had 35 completed
+outcomes and one `env-owner` refusal mismatch (`get_overview` instead of
+`unsupported`); the current baseline remains 51/52, so the scorer returns no-go.
+The aggregate ledger records 170 confirmed requests plus two uncertain
+reservations (172/300 consumed). The remaining budget is not permission for
+additional model calls, replay, domain execution or UI work.
