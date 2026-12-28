@@ -9,6 +9,7 @@ using MaiImageGenerator.Api.Services;
 using MaiImageGenerator.Shared.Comics;
 using MaiImageGenerator.Shared.Data.Entities;
 using MaiImageGenerator.Shared.Services;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.AspNetCore.Builder;
@@ -408,24 +409,24 @@ public sealed class StudioAssistantTests
         Assert.Equal(0, queue.Calls);
     }
 
-    [Theory]
-    [InlineData(null)]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task HttpBoundaryFlagIsolationSseAndRateLimit(bool? enabledOverride)
+    [Fact]
+    public async Task HttpBoundaryIsAlwaysOn_IgnoresLegacyDisableSettings_WithIsolationSseAndRateLimit()
     {
-        var options = new StudioOptions { RequestsPerMinutePerUser = 1 };
-        if (enabledOverride is { } configured) options.Enabled = configured;
-        var enabled = enabledOverride ?? true;
         var store = new MemoryStore();
         var model = new FakeModel("""{"kind":"intent","name":"get_overview","arguments":{}}""");
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ASSISTANT_STUDIO_ENABLED"] = "false",
+            ["AssistantStudio:Enabled"] = "false",
+            ["AssistantStudio:RequestsPerMinutePerUser"] = "1"
+        });
         builder.Services.AddControllers().AddApplicationPart(typeof(StudioAssistantController).Assembly);
         builder.Services.Configure<ApiBehaviorOptions>(StudioAssistantController.ConfigureModelBinding);
         builder.Services.AddHttpContextAccessor();
-        builder.Services.AddSingleton(Options.Create(options));
+        builder.Services.AddOptions<StudioOptions>().Bind(builder.Configuration.GetSection("AssistantStudio"));
         builder.Services.AddScoped(_ => Service(store, model));
         builder.Services.AddRateLimiter(StudioRateLimits.Configure);
         await using var app = builder.Build();
@@ -443,7 +444,8 @@ public sealed class StudioAssistantTests
             using var capabilities = await http.GetAsync("/api/assistant/capabilities");
             capabilities.EnsureSuccessStatusCode();
             using var capabilityJson = JsonDocument.Parse(await capabilities.Content.ReadAsStringAsync());
-            Assert.Equal(enabled, capabilityJson.RootElement.GetProperty("enabled").GetBoolean());
+            Assert.False(capabilityJson.RootElement.TryGetProperty("enabled", out _));
+            Assert.True(capabilityJson.RootElement.GetProperty("comicsOnly").GetBoolean());
             using var forged = await http.PostAsJsonAsync(path + "/turns", new
             {
                 clientTurnId = Guid.NewGuid(),
@@ -451,7 +453,7 @@ public sealed class StudioAssistantTests
                 ownerId = "owner",
                 projectId = store.Id
             });
-            Assert.Equal(enabled ? HttpStatusCode.BadRequest : HttpStatusCode.NotFound, forged.StatusCode);
+            Assert.Equal(HttpStatusCode.BadRequest, forged.StatusCode);
             Assert.Equal(0, model.Calls);
             http.DefaultRequestHeaders.Remove("X-MS-CLIENT-PRINCIPAL-ID");
             http.DefaultRequestHeaders.Add("X-MS-CLIENT-PRINCIPAL-ID", "owner");
@@ -460,14 +462,7 @@ public sealed class StudioAssistantTests
             Assert.Equal(HttpStatusCode.NotFound, missingTurn.StatusCode);
             Assert.Equal(0, model.Calls);
             using var response = await http.PostAsJsonAsync(path + "/turns", request);
-            Assert.Equal(enabled ? HttpStatusCode.OK : HttpStatusCode.NotFound, response.StatusCode);
-            if (!enabled)
-            {
-                using var malformed = await http.PostAsync(path + "/turns", new StringContent("invalid", System.Text.Encoding.UTF8, "application/json"));
-                Assert.Equal(HttpStatusCode.NotFound, malformed.StatusCode);
-                Assert.Equal(0, model.Calls);
-                return;
-            }
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var events = await response.Content.ReadAsStringAsync();
             Assert.Equal("text/event-stream", response.Content.Headers.ContentType!.MediaType);
             Assert.Contains("no-store", response.Headers.CacheControl!.ToString());

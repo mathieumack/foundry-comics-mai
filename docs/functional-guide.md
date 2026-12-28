@@ -14,9 +14,9 @@ After an uncertain Studio send, **Vérifier ce tour sans nouvel appel** reads on
 
 Optional synthetic rendering previews (`STUDIO_PREVIEW_DIRECTORY`, for example `files\studio-preview`) embed their CSS, background assets and mobile iframe content. They can be opened independently; they do not prove live authentication or generation.
 
-The experimental comic Studio is now enabled by default, following the owner's rollout decision on 28 December 2026. The [historical model evaluation remains NO-GO](assistant-studio-intent-evaluation.md); activation is not a new passing evaluation. Studio supports saved-text reads, comic retouching, consented preparation and author-confirmed illustration; it cannot inspect images. **Atelier classique** remains available for full editing and image generation. No editor has been retired, and book creation/editing remains in the existing wizard and book workspace.
+The comic Studio is now always available, following the owner's rollout decisions on 28 December 2026. The [historical model evaluation remains NO-GO](assistant-studio-intent-evaluation.md); availability is not a new passing evaluation. Studio supports saved-text reads, comic retouching, consented preparation and author-confirmed illustration; it cannot inspect images. **Atelier classique** remains available for full editing and image generation. No editor has been retired, and book creation/editing remains in the existing wizard and book workspace.
 
-When the authenticated capability is enabled, primary new-comic links and comic cards open Studio. **Créer un livre illustré** opens `/new/book` with Book selected; book cards keep opening the book editor. Choose **Créer dans l'atelier classique**, a comic card's **Atelier classique**, or `/new` to opt out per journey. If Studio is disabled, comic navigation uses the classic wizard/editor. A failed capability request is reported and also keeps these classic paths available; a direct unavailable Studio still links to the classic project or wizard. Administrators can explicitly disable Studio with the [deployment flag](deployment.md#studio-rollout-and-product-gates).
+When the authenticated capability lookup succeeds, primary new-comic links and comic cards open Studio. **Créer un livre illustré** opens `/new/book` with Book selected; book cards keep opening the book editor. Choose **Créer dans l'atelier classique**, a comic card's **Atelier classique**, or `/new` to use the classic path per journey. A failed capability request is reported and keeps comic navigation on the classic wizard/editor; a direct unavailable Studio still links to the classic project or wizard. Studio has no administrator disable setting: it is always available once authenticated, as described in the [deployment guide](deployment.md#studio-rollout-and-product-gates).
 
 `/studio` offers an idea box without wizard fields. The title comes from the leading sentence (capped at 80 characters); explicit manga or watercolour wording selects that style, otherwise clear-line style is used. The initial layout is always a six-panel page in this phase. These choices are announced, not hidden model decisions. **Start and prepare** consents to the original idea's text preparation, not image generation. If navigation/reload happens before a turn was reserved, the saved idea offers an explicit preparation button; an uncertain turn can only be checked using the same client ID, never automatically reissued as a fresh paid request.
 
@@ -44,8 +44,8 @@ Images arrive independently; one failure does not discard successful artwork. Ne
 
 | Entry point | User experience |
 | --- | --- |
-| `/` | Authenticated creative workshop; primary comic creation opens Studio when enabled. |
-| `/projects` | Private library; comic cards prefer Studio when enabled, books keep their editor. |
+| `/` | Authenticated creative workshop; primary comic creation opens Studio after a successful capability lookup. |
+| `/projects` | Private library; comic cards prefer Studio after a successful capability lookup, books keep their editor. |
 | `/studio`, `/studio/{projectId}` | Comic idea box or saved comic's assistant and read-only storyboard. |
 | `/new`, `/new?inspire=true` | Explicit classic three-step wizard, including the classic inspiration box. |
 | `/new/book` | Existing three-step wizard with Book selected. |

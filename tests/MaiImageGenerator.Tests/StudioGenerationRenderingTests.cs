@@ -603,7 +603,7 @@ public sealed class StudioGenerationRenderingTests
             JsonElement? body = request.Content is null ? null : await request.Content.ReadFromJsonAsync<JsonElement>(token);
             if (request.Method == HttpMethod.Get) Reads.Add(path);
             else Writes.Add(new(request.Method, path, body));
-            if (path == "/api/assistant/capabilities") return Json(new StudioCapabilities(true, true, false));
+            if (path == "/api/assistant/capabilities") return Json(new StudioCapabilities(true, false));
             if (path.EndsWith("/generation-proposals"))
             {
                 if (request.Method == HttpMethod.Get) return JournalFails ? new(HttpStatusCode.ServiceUnavailable) : Json(Statuses);

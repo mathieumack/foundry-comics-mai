@@ -16,9 +16,11 @@ pas l'activation en production.
 **Décision de déploiement, 28 décembre 2026 :** le propriétaire a ensuite autorisé
 l'activation par défaut du Studio BD implémenté, en conservant les parcours
 classiques et livre. Cela remplace la restriction d'activation précédente,
-**pas** ce résultat NO-GO. Aucune nouvelle évaluation modèle ni aucun smoke test
-payant n'a été autorisé ou exécuté ; les mesures et réservations incertaines
-ci-dessous sont inchangées.
+**pas** ce résultat NO-GO. Le propriétaire a ensuite demandé de supprimer le
+drapeau de déploiement obsolète : le drapeau désactivé par défaut mentionné
+ci-dessus n'existe plus et le Studio est disponible sans condition. Aucune
+nouvelle évaluation modèle ni aucun smoke test payant n'a été autorisé ou
+exécuté ; les mesures et réservations incertaines ci-dessous sont inchangées.
 
 Date : **27 décembre 2026**. Il s'agit d'un contrôle synthétique de routage sans
 exécution métier, pas d'une approbation des workflows backend ni d'une preuve de

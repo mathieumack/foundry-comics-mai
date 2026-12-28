@@ -22,9 +22,9 @@
                 <span class="eyebrow">Petite idée, grande aventure</span>
                 <h2>Et si votre prochaine<br />histoire commençait<br />par <em>« et si… »</em> ?</h2>
                 <p>Une BD qui pétille ou un livre qui transporte.<br />Imaginez l'histoire. Créez la suite avec MAI.</p>
-                <a class="btn primary" href="@CreationUri">@(studioEnabled ? "Créer ma BD avec l'assistant" : "Donner vie à mon idée")<RadzenIcon Icon="arrow_forward" /></a>
+                <a class="btn primary" href="@CreationUri">@(studioAvailable ? "Créer ma BD avec l'assistant" : "Donner vie à mon idée")<RadzenIcon Icon="arrow_forward" /></a>
                 <a class="btn" href="/new/book">Créer un livre illustré</a>
-                @if (studioEnabled) { <a class="link-btn" href="/new">Créer dans l'atelier classique</a> }
+                @if (studioAvailable) { <a class="link-btn" href="/new">Créer dans l'atelier classique</a> }
                 <span class="hero-footnote">Vous gardez la main, à chaque étape.</span>
             </div>
             <div class="hero-art">
@@ -70,7 +70,7 @@
                         <div class="project-card-copy"><span class="eyebrow">Votre univers</span><h3>@project.Title</h3><div class="card-meta"><span>@project.Characters.Count personnage(s)</span><time datetime="@project.UpdatedAt.ToString("O")">Modifié le @project.UpdatedAt.ToLocalTime().ToString("d MMM yyyy", System.Globalization.CultureInfo.GetCultureInfo("fr-FR"))</time></div></div>
                     </a>
                     <div class="project-card-actions">
-                        @if (studioEnabled && project.Type == ProjectType.Comic)
+                        @if (studioAvailable && project.Type == ProjectType.Comic)
                         {
                             <a class="link-btn" href="@($"/projects/{project.ProjectId:D}")">Atelier classique</a>
                         }
@@ -96,19 +96,19 @@
     private string search = string.Empty;
     private ProjectType? filter;
     private bool isLoading = true;
-    private bool studioEnabled;
+    private bool studioAvailable;
     private bool studioUnavailable;
     private string? error;
     private Guid? deletingProjectId;
     private bool IsLibrary => new Uri(Navigation.Uri).AbsolutePath.TrimEnd('/').Equals("/projects", StringComparison.OrdinalIgnoreCase);
-    private string CreationUri => studioEnabled ? "/studio" : "/new";
+    private string CreationUri => studioAvailable ? "/studio" : "/new";
     private IEnumerable<ProjectResponse> FilteredProjects => projects.Where(p =>
         (filter is null || p.Type == filter) && p.Title.Contains(search.Trim(), StringComparison.CurrentCultureIgnoreCase));
 
     protected override async Task OnInitializedAsync()
     {
         await LoadAsync();
-        try { studioEnabled = (await Studio.CapabilitiesAsync(cancellation.Token)).Enabled; }
+        try { await Studio.CapabilitiesAsync(cancellation.Token); studioAvailable = true; }
         catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
         catch (Exception exception) when (exception is GenerationApiException or HttpRequestException)
         {
@@ -180,7 +180,7 @@
 
     private string ProjectUri(ProjectResponse project) => project.Type == ProjectType.Book
         ? $"/projects/{project.ProjectId:D}/book"
-        : studioEnabled ? $"/studio/{project.ProjectId:D}" : $"/projects/{project.ProjectId:D}";
+        : studioAvailable ? $"/studio/{project.ProjectId:D}" : $"/projects/{project.ProjectId:D}";
 
     public void Dispose() { cancellation.Cancel(); cancellation.Dispose(); }
 }
