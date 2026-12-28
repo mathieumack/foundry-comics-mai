@@ -911,6 +911,9 @@ public partial class AssistantStudio
         ? $"{job.Status} · {BookOperationLabel(job.Proposal)} · {job.Completed} terminée(s) · {job.Failed} échec(s)."
         : GenerationJobLabel(data);
 
+    // The book's export button is keyed by the same project id, and keys must be unique among siblings.
+    private (Guid? ProjectId, string Tool) AuthorToolsKey => (project?.ProjectId, "author-tools");
+
     private bool BookExportDisabled => busy || bookPlan is null || bookPlan.IsGenerating ||
         bookPlan.Status != GenerationStatus.Completed || bookPlan.Chapters.Count == 0 ||
         bookPlan.Chapters.Any(chapter => string.IsNullOrWhiteSpace(chapter.Prose) ||

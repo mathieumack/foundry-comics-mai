@@ -58,8 +58,15 @@ a lost confirmation, scoped reformulation drafts, navigation consent, the over-l
 visual-entry selection (choose, save, then confirm; rejection keeps Confirm disabled) and the
 Studio's mounting of the author tools with their navigation guard.
 `ComicPreparationWorkshopTests*` renders the real author tools against a mocked API (script, storyboard
-pacing, continuity, visual bible, editorial, lettering, free board consent and no-resend, book plan
-count/replace confirmation, read-only traces).
+pacing, continuity, visual bible, editorial, lettering, free board consent and no-resend, free-board
+drafts kept by slot across layouts, scaffold "Proposer mes scènes" with replace confirmation and no
+automatic retry, book plan count/replace confirmation, read-only traces) and checks, with the
+assistant lock on, that every already-open editor ignores its controls and handlers and that, on
+release, clean editors re-read while dirty drafts and revision errors are kept.
+`StudioRenderingTests.AuthorTools.cs` drives the whole book page (`AssistantStudio`): it opens
+**Plan du livre** and **Détails et traces IA** for a real book, creates a chapter plan for a legacy
+book with no plan and no characters, asks for the replace confirmation, locks the open plan tool
+during a busy assistant request, and asserts the keyed chapter-switch narration player is disposed.
 They do not prove browser focus/keyboard behavior, live Entra, Service Bus, models, or
 end-to-end generation. No app session or paid service is required.
 
@@ -127,5 +134,14 @@ case, le consentement avant navigation, le choix des entrées visuelles au-delà
 outils de l'auteur dans le Studio avec leur protection de navigation.
 `ComicPreparationWorkshopTests*` rend les vrais outils de l'auteur face à une API simulée (scénario,
 rythme du storyboard, continuité, bible visuelle, éditorial, lettrage, consentement et absence de
-renvoi de la planche libre, nombre de chapitres et confirmation de remplacement du plan du livre,
-traces en lecture seule).
+renvoi de la planche libre, brouillons de la planche libre conservés par emplacement d'une mise en
+page à l'autre, proposition de scènes « Proposer mes scènes » avec confirmation de remplacement et
+sans nouvel essai automatique, nombre de chapitres et confirmation de remplacement du plan du livre,
+traces en lecture seule) et vérifie, verrou de l'assistant activé, que chaque éditeur déjà ouvert
+ignore ses commandes et ses gestionnaires puis, à la levée du verrou, que les éditeurs propres se
+relisent tandis que les brouillons et les erreurs de révision sont conservés.
+`StudioRenderingTests.AuthorTools.cs` pilote la page de livre complète (`AssistantStudio`) : il ouvre
+**Plan du livre** et **Détails et traces IA** pour un vrai livre, crée un plan de chapitres pour un
+livre ancien sans plan ni personnages, demande la confirmation de remplacement, verrouille l'outil de
+plan ouvert pendant une requête occupée de l'assistant et vérifie que le lecteur de narration indexé
+est libéré au changement de chapitre.

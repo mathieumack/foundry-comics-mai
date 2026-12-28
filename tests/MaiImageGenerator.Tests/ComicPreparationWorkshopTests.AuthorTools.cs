@@ -1,5 +1,7 @@
 using System.Net;
+using System.Text.Json;
 using System.Text.RegularExpressions;
+using MaiImageGenerator.Api.Services;
 using MaiImageGenerator.Web.Components;
 using MaiImageGenerator.Web.Models;
 using Microsoft.AspNetCore.Components;
@@ -234,6 +236,283 @@ public sealed partial class ComicPreparationWorkshopTests
         Assert.Contains("Planche « Saved board »", text);
         Assert.Contains("Impact de la bible visuelle sur cette planche", text);
         Assert.Empty(api.Commands);
+    }
+
+    [Fact]
+    public async Task AssistantLock_FreezesEveryAlreadyOpenEditor_ThenRefreshesCleanOnesAndKeepsDraftsAndRevisionErrors()
+    {
+        var fixture = new ComicContinuityTests.Fixture();
+        await using (var db = fixture.Open())
+        {
+            var initial = ComicContinuityService.Read(fixture.Project)!;
+            await new ComicContinuityService(db).SaveAsync(fixture.Project, new(initial.Version, fixture.Facts), default);
+        }
+
+        var stairs = Guid.NewGuid();
+        using var api = new WorkshopApi
+        {
+            Continuity = fixture,
+            Script = JsonSerializer.Deserialize<ComicScriptDraft>(fixture.Project.ComicScriptJson!, JsonSerializerOptions.Web),
+            Bible = new(1, 1, [new(stairs, 1, VisualBibleKind.Location, null, "Station", "Stone stairs", null, null, [])])
+        };
+        await using var workshop = await WorkshopRenderer.OpenAsync(api);
+        await workshop.ToolAsync("Brouillon du storyboard");
+        await workshop.ToolAsync("Bible visuelle");
+        await workshop.ToolAsync("Continuité");
+        await workshop.EditAsync("Dusk", "Nightfall", tag: "input");
+        Assert.Equal([true], api.Probe.Dirty);
+        var (scripts, bibles, storyboards, continuities) = (api.ScriptReads, api.BibleReads, api.StoryboardReads, api.ContinuityReads);
+
+        await workshop.LockAsync(true);
+        Assert.False(await workshop.IsButtonEnabledAsync("Enregistrer la continuité"));
+        Assert.False(await workshop.IsButtonEnabledAsync("Recharger la continuité"));
+        Assert.False(await workshop.IsButtonEnabledAsync("Recharger la bible"));
+        Assert.False(await workshop.IsButtonEnabledAsync("Préparer le storyboard"));
+        await workshop.ClickAsync("Enregistrer la continuité", allowDisabled: true);
+        await workshop.ClickAsync("Recharger la continuité", allowDisabled: true);
+        await workshop.ClickAsync("Ajouter le repère", allowDisabled: true);
+        await workshop.ClickAsync("Recharger la bible", allowDisabled: true);
+        await workshop.ClickAsync("Préparer le storyboard", allowDisabled: true);
+        Assert.Empty(api.Commands);
+        Assert.Equal((scripts, bibles, storyboards, continuities), (api.ScriptReads, api.BibleReads, api.StoryboardReads, api.ContinuityReads));
+        Assert.DoesNotContain("Nouveau", await workshop.TextAsync());
+        Assert.False(await workshop.HasButtonAsync("Bible visuelle · non enregistré"));
+        Assert.Equal([true], api.Probe.Dirty);
+
+        // The assistant changed the bible while the tools were locked; the unsaved continuity facts survive its release.
+        api.Bible = new(1, 2, [new(stairs, 2, VisualBibleKind.Location, null, "Station", "Marble stairs", null, null, [])]);
+        await workshop.LockAsync(false);
+        Assert.True(await workshop.HasInputAsync("Marble stairs"));
+        Assert.Equal(bibles + 1, api.BibleReads);
+        Assert.Equal(storyboards + 1, api.StoryboardReads);
+        Assert.Equal(scripts + 1, api.ScriptReads);
+        Assert.True(await workshop.HasInputAsync("Nightfall", tag: "input"));
+        Assert.True(await workshop.IsButtonEnabledAsync("Enregistrer la continuité"));
+        Assert.Equal([true], api.Probe.Dirty);
+        Assert.Empty(api.Commands);
+
+        // A newer source revision refuses the stale facts instead of saving over the assistant's change.
+        await workshop.LockAsync(true);
+        fixture.Project.VisualBibleJson = JsonSerializer.Serialize(fixture.Bible with { Revision = 4 }, JsonSerializerOptions.Web);
+        await workshop.LockAsync(false);
+        Assert.Contains("La continuité n’a pas pu être confirmée.", await workshop.TextAsync());
+        Assert.False(await workshop.IsButtonEnabledAsync("Enregistrer la continuité"));
+        Assert.True(await workshop.HasInputAsync("Nightfall", tag: "input"));
+        Assert.Empty(api.Commands);
+    }
+
+    [Fact]
+    public async Task AssistantLock_KeepsADirtyBibleAndScriptDraftAndNeverSavesThemUntilReleased()
+    {
+        var stairs = Guid.NewGuid();
+        using var api = new WorkshopApi
+        {
+            Script = WorkshopApi.MakeScript(3),
+            Bible = new(1, 1, [new(stairs, 1, VisualBibleKind.Location, null, "Station", "Stone stairs", null, null, [])])
+        };
+        await using var workshop = await WorkshopRenderer.OpenAsync(api);
+        await workshop.EditAsync("The beacon lights up.", "My unsaved ending.");
+        await workshop.ToolAsync("Bible visuelle");
+        await workshop.EditAsync("Stone stairs", "Brass stairs");
+        Assert.True(await workshop.IsButtonEnabledAsync("Enregistrer la bible"));
+        var (scripts, bibles) = (api.ScriptReads, api.BibleReads);
+
+        await workshop.LockAsync(true);
+        Assert.False(await workshop.IsButtonEnabledAsync("Enregistrer la bible"));
+        Assert.False(await workshop.IsButtonEnabledAsync("Enregistrer le scénario"));
+        await workshop.ClickAsync("Enregistrer la bible", allowDisabled: true);
+        await workshop.ClickAsync("Enregistrer le scénario", allowDisabled: true);
+        Assert.Empty(api.Commands);
+
+        api.Bible = new(1, 2, [new(stairs, 2, VisualBibleKind.Location, null, "Station", "Marble stairs", null, null, [])]);
+        api.Script = api.Script! with { Revision = 4, Ending = "The assistant's ending." };
+        await workshop.LockAsync(false);
+        Assert.True(await workshop.HasInputAsync("Brass stairs"));
+        Assert.True(await workshop.HasInputAsync("My unsaved ending."));
+        Assert.Equal((scripts, bibles), (api.ScriptReads, api.BibleReads));
+        Assert.Empty(api.Commands);
+    }
+
+    [Fact]
+    public async Task AssistantLock_RefreshesACleanScriptEditorOnRelease()
+    {
+        using var api = new WorkshopApi { Script = WorkshopApi.MakeScript(3) };
+        await using var workshop = await WorkshopRenderer.OpenAsync(api);
+        Assert.True(await workshop.HasInputAsync("The beacon lights up."));
+        var reads = api.ScriptReads;
+
+        await workshop.LockAsync(true);
+        api.Script = api.Script! with { Revision = 4, Ending = "The assistant's ending." };
+        await workshop.LockAsync(false);
+        Assert.Equal(reads + 1, api.ScriptReads);
+        Assert.True(await workshop.HasInputAsync("The assistant's ending."));
+        Assert.Empty(api.Commands);
+    }
+
+    [Fact]
+    public async Task FreeBoard_KeepsEverySlotsDraftAcrossLayoutChanges_AndSerializesOnlyTheApplicableSlots()
+    {
+        using var api = new WorkshopApi { ProjectCharacters = [new("eli", "Eli", [])] };
+        await using var workshop = await WorkshopRenderer.OpenAsync(api, openFirstTool: false);
+        await workshop.ToolAsync("Planche libre");
+        await workshop.SetByIdAsync("free-board-title", "Planche libre");
+        foreach (var number in Enumerable.Range(1, 6))
+            await workshop.SetByIdAsync($"free-board-panel-{number}", $"Case {number}.");
+        await workshop.SetByIdAsync("free-board-panel-5-character-eli", true, "onchange");
+        await workshop.SetByIdAsync("free-board-panel-6-character-eli", true, "onchange");
+        Assert.Equal([true], api.Probe.Dirty);
+
+        await workshop.SetByIdAsync("free-board-template", nameof(BoardTemplate.Storyline), "onchange");
+        Assert.False(await workshop.HasIdAsync("free-board-panel-4"));
+        Assert.Contains("3 case(s) saisie(s) hors de cette mise en page sont conservées mais ne seront pas envoyées.", await workshop.FlatTextAsync());
+        await workshop.SetByIdAsync("free-board-template", nameof(BoardTemplate.Standard), "onchange");
+        foreach (var number in Enumerable.Range(1, 6))
+            Assert.Equal($"Case {number}.", await workshop.ValueByIdAsync($"free-board-panel-{number}"));
+        Assert.True(await workshop.CheckedByIdAsync("free-board-panel-5-character-eli"));
+        Assert.True(await workshop.CheckedByIdAsync("free-board-panel-6-character-eli"));
+        Assert.False(await workshop.CheckedByIdAsync("free-board-panel-1-character-eli"));
+
+        await workshop.SetByIdAsync("free-board-template", nameof(BoardTemplate.Storyline), "onchange");
+        await workshop.ClickAsync("Préparer l'illustration libre");
+        await workshop.ClickAsync("Confirmer et lancer la planche libre");
+        var created = Assert.Single(api.BoardRequests);
+        Assert.Equal(BoardTemplate.Storyline, created.Template);
+        Assert.Equal(["Case 1.", "Case 2.", "Case 3."], created.Panels.Select(panel => panel.Prompt));
+        Assert.All(created.Panels, panel => Assert.Empty(panel.CharacterIds));
+    }
+
+    [Fact]
+    public async Task FreeBoard_ALayoutChangeMarksTheToolUnsavedAndCancelsAPendingConfirmation()
+    {
+        using var api = new WorkshopApi();
+        await using var workshop = await WorkshopRenderer.OpenAsync(api, openFirstTool: false);
+        await workshop.ToolAsync("Planche libre");
+        await workshop.SetByIdAsync("free-board-template", nameof(BoardTemplate.Storyline), "onchange");
+        Assert.Equal([true], api.Probe.Dirty);
+        Assert.True(await workshop.HasButtonAsync("Planche libre · non enregistré"));
+
+        await workshop.SetByIdAsync("free-board-title", "Planche libre");
+        foreach (var number in Enumerable.Range(1, 3))
+            await workshop.SetByIdAsync($"free-board-panel-{number}", $"Case {number}.");
+        await workshop.ClickAsync("Préparer l'illustration libre");
+        Assert.True(await workshop.HasButtonAsync("Confirmer et lancer la planche libre"));
+        Assert.Contains("lance 3 image(s)", await workshop.FlatTextAsync());
+
+        await workshop.SetByIdAsync("free-board-template", nameof(BoardTemplate.Dynamic1), "onchange");
+        Assert.False(await workshop.HasButtonAsync("Confirmer et lancer la planche libre"));
+        Assert.Empty(api.BoardRequests);
+        await workshop.ClickAsync("Préparer l'illustration libre");
+        Assert.Contains("Décrivez la case 4 avant de lancer les images.", await workshop.TextAsync());
+        Assert.Empty(api.BoardRequests);
+    }
+
+    [Fact]
+    public async Task FreeBoardScaffold_NeedsAStory_ThenFillsEditablePromptsWithoutSavingOrGeneratingAnything()
+    {
+        using var api = new WorkshopApi { ProjectCharacters = [new("eli", "Eli", [])] };
+        await using var workshop = await WorkshopRenderer.OpenAsync(api, openFirstTool: false);
+        await workshop.ToolAsync("Planche libre");
+        await workshop.ClickAsync("Proposer mes scènes");
+        Assert.Contains("Décrivez votre idée avant de proposer les scènes.", await workshop.TextAsync());
+        Assert.Empty(api.ScaffoldRequests);
+
+        await workshop.SetByIdAsync("free-board-panel-1-character-eli", true, "onchange");
+        await workshop.SetByIdAsync("free-board-story", "  Un phare, une tempête, une surprise.  ");
+        await workshop.ClickAsync("Proposer mes scènes");
+        var proposal = Assert.Single(api.ScaffoldRequests);
+        Assert.Equal(new CreateProjectScaffoldRequest("Un phare, une tempête, une surprise.", 6), proposal);
+        Assert.Empty(api.Commands);
+        Assert.Empty(api.BoardRequests);
+        Assert.Equal("Scaffold title", await workshop.ValueByIdAsync("free-board-title"));
+        Assert.Equal("Proposed scene 1", await workshop.ValueByIdAsync("free-board-panel-1"));
+        Assert.Equal("Proposed scene 6", await workshop.ValueByIdAsync("free-board-panel-6"));
+        Assert.True(await workshop.CheckedByIdAsync("free-board-panel-1-character-eli"));
+
+        await workshop.SetByIdAsync("free-board-panel-2", "My own second scene.");
+        await workshop.ClickAsync("Préparer l'illustration libre");
+        Assert.Contains("lance 6 image(s)", await workshop.FlatTextAsync());
+        await workshop.ClickAsync("Confirmer et lancer la planche libre");
+        var created = Assert.Single(api.BoardRequests);
+        Assert.Equal(api.ScaffoldId, created.ScaffoldId);
+        Assert.Equal("Scaffold description", created.Description);
+        Assert.Equal("Scaffold title", created.Title);
+        Assert.Equal(6, created.Panels.Count);
+        Assert.Equal("My own second scene.", created.Panels[1].Prompt);
+        Assert.Equal("Proposed scene 3", created.Panels[2].Prompt);
+        Assert.Equal(["eli"], created.Panels[0].CharacterIds);
+        Assert.Equal(["POST /boards"], api.Commands);
+        Assert.Single(api.ScaffoldRequests);
+    }
+
+    [Fact]
+    public async Task FreeBoardScaffold_AskedForTheStorylineLayoutRequestsThreeScenesAndReplacesOnlyThose()
+    {
+        using var api = new WorkshopApi();
+        await using var workshop = await WorkshopRenderer.OpenAsync(api, openFirstTool: false);
+        await workshop.ToolAsync("Planche libre");
+        foreach (var number in Enumerable.Range(1, 6))
+            await workshop.SetByIdAsync($"free-board-panel-{number}", $"Mine {number}.");
+        await workshop.SetByIdAsync("free-board-template", nameof(BoardTemplate.Storyline), "onchange");
+        await workshop.SetByIdAsync("free-board-story", "Une histoire courte.");
+
+        await workshop.ClickAsync("Proposer mes scènes");
+        Assert.Empty(api.ScaffoldRequests);
+        Assert.Contains("Remplacer les consignes déjà saisies des 3 cases", await workshop.FlatTextAsync());
+        await workshop.ClickAsync("Annuler");
+        Assert.Empty(api.ScaffoldRequests);
+        Assert.Equal("Mine 1.", await workshop.ValueByIdAsync("free-board-panel-1"));
+
+        await workshop.ClickAsync("Proposer mes scènes");
+        await workshop.ClickAsync("Remplacer par les propositions");
+        Assert.Equal(new CreateProjectScaffoldRequest("Une histoire courte.", 3), Assert.Single(api.ScaffoldRequests));
+        Assert.Equal("Proposed scene 3", await workshop.ValueByIdAsync("free-board-panel-3"));
+        await workshop.SetByIdAsync("free-board-template", nameof(BoardTemplate.Standard), "onchange");
+        Assert.Equal("Proposed scene 1", await workshop.ValueByIdAsync("free-board-panel-1"));
+        Assert.Equal("Mine 4.", await workshop.ValueByIdAsync("free-board-panel-4"));
+        Assert.Equal("Mine 6.", await workshop.ValueByIdAsync("free-board-panel-6"));
+        Assert.Empty(api.BoardRequests);
+        Assert.Empty(api.Commands);
+    }
+
+    [Fact]
+    public async Task FreeBoardScaffold_AFailureOrAMismatchedProposalKeepsTheDraftAndIsNeverRetriedAutomatically()
+    {
+        using var api = new WorkshopApi { ScaffoldError = HttpStatusCode.BadGateway };
+        await using var workshop = await WorkshopRenderer.OpenAsync(api, openFirstTool: false);
+        await workshop.ToolAsync("Planche libre");
+        await workshop.SetByIdAsync("free-board-title", "Mon titre");
+        await workshop.SetByIdAsync("free-board-panel-1", "Ma première case.");
+        await workshop.SetByIdAsync("free-board-story", "Une histoire.");
+        await workshop.ClickAsync("Proposer mes scènes");
+        await workshop.ClickAsync("Remplacer par les propositions");
+        Assert.Contains("Les scènes n'ont pas pu être proposées", await workshop.TextAsync());
+        Assert.Single(api.ScaffoldRequests);
+        Assert.Equal("Mon titre", await workshop.ValueByIdAsync("free-board-title"));
+        Assert.Equal("Ma première case.", await workshop.ValueByIdAsync("free-board-panel-1"));
+
+        api.ScaffoldError = null;
+        api.ScaffoldResult = request => new("Other title", "Other description", "ctx", ["Only one scene."], null, api.ScaffoldId);
+        await workshop.ClickAsync("Proposer mes scènes");
+        await workshop.ClickAsync("Remplacer par les propositions");
+        Assert.Equal(2, api.ScaffoldRequests.Count);
+        Assert.Contains("ne correspond pas à la mise en page", await workshop.TextAsync());
+        Assert.Equal("Ma première case.", await workshop.ValueByIdAsync("free-board-panel-1"));
+        Assert.Empty(api.BoardRequests);
+        Assert.Empty(api.Commands);
+    }
+
+    [Fact]
+    public async Task FreeBoardScaffold_IsBlockedWhileTheAssistantRuns()
+    {
+        using var api = new WorkshopApi();
+        await using var workshop = await WorkshopRenderer.OpenAsync(api, openFirstTool: false);
+        await workshop.ToolAsync("Planche libre");
+        await workshop.SetByIdAsync("free-board-story", "Une histoire.");
+        await workshop.LockAsync(true);
+        await workshop.ClickAsync("Proposer mes scènes", allowDisabled: true);
+        await workshop.ClickAsync("Préparer l'illustration libre", allowDisabled: true);
+        Assert.Empty(api.ScaffoldRequests);
+        Assert.Empty(api.BoardRequests);
     }
 
     private static BookChapterResponse BookChapter(int number) => new($"chapter-{number}", number, $"Chapter {number}", "Summary",

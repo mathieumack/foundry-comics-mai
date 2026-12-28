@@ -49,6 +49,7 @@
 
     [Parameter, EditorRequired] public Guid ProjectId { get; set; }
     [Parameter] public bool Locked { get; set; }
+    [Parameter] public int RefreshVersion { get; set; }
     [Parameter] public EventCallback PlanChanged { get; set; }
 
     private readonly CancellationTokenSource lifetime = new();
@@ -56,7 +57,9 @@
     private string countText = "8";
     private string? error;
     private bool loading, submitting, confirmReplacement, polling;
-    private bool Planning => submitting || plan is { Status: GenerationStatus.Pending or GenerationStatus.Processing };
+    private int seenRefresh;
+    // A book that never had a plan reads as Pending without a request id: only the API's IsGenerating flag means work is running.
+    private bool Planning => submitting || plan is { IsGenerating: true };
     private bool CountValid => int.TryParse(countText, NumberStyles.None, CultureInfo.InvariantCulture, out var count) &&
         count is >= 1 and <= MaximumChapterCount;
     private string PlanSummary => plan!.Chapters.Count == 0
@@ -64,6 +67,16 @@
         : $"{plan.Chapters.Count} chapitre(s) enregistré(s). Révision {plan.Revision}.";
 
     protected override Task OnInitializedAsync() => LoadAsync();
+
+    protected override Task OnParametersSetAsync()
+    {
+        // A newer assistant result may have replaced chapters: re-read the plan and ask for the replacement confirmation again.
+        var refreshing = RefreshVersion != seenRefresh;
+        seenRefresh = RefreshVersion;
+        if (!refreshing || plan is null || loading || Planning) return Task.CompletedTask;
+        confirmReplacement = false;
+        return LoadAsync();
+    }
 
     private async Task LoadAsync()
     {
@@ -90,6 +103,7 @@
 
     private void UpdateCount(ChangeEventArgs args)
     {
+        if (Locked || Planning) return;
         countText = args.Value?.ToString() ?? "";
         confirmReplacement = false;
     }

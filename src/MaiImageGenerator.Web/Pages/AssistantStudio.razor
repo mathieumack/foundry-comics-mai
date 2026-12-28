@@ -155,6 +155,8 @@
                         </section>
                     }
                     @if (artworkError is not null) { <p role="alert" class="error">@artworkError</p> }
+                    <StudioAuthorTools @key="AuthorToolsKey" Project="@project" Board="@board" BookPlan="@bookPlan" Locked="@(busy || generationLoading)"
+                                       DirtyChanged="ToolsDirtyChanged" Changed="ToolsChangedAsync" BoardSubmitted="ToolBoardSubmittedAsync" />
                 }
                 else
                 {

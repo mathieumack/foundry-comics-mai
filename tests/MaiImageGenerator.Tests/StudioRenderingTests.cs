@@ -984,6 +984,7 @@ public sealed partial class StudioRenderingTests
         public Task CloseDialog(bool confirmed) => renderer.Dispatcher.InvokeAsync(() => services.GetRequiredService<DialogService>().Close(confirmed));
         public Task OnUi(Func<Task> action) => renderer.Dispatcher.InvokeAsync(action);
         public T Child<T>() where T : IComponent => activator.Components.OfType<T>().Last();
+        public IReadOnlyList<T> Children<T>() where T : IComponent => activator.Components.OfType<T>().ToArray();
         public Task CallChild(IComponent child, string method, params object?[] args) => renderer.Dispatcher.InvokeAsync(async () =>
         {
             var result = child.GetType().GetMethod(method, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(child, args);
@@ -1054,6 +1055,10 @@ public sealed partial class StudioRenderingTests
         public bool BookImageFails, RespondWithRoutedProjectId;
         public bool EpubFails, BookRecoveryFails;
         public bool NarrationAudioFails;
+        public TaskCompletionSource? NarrationAudioGate;
+        public List<JsonElement> BookPlanRequests { get; } = [];
+        public Func<JsonElement, BookPlanResponse>? BookPlanResult;
+        public int BookPlanReads;
         public int NarrationAudioRequests;
         public JsonElement NarrationAudioBody;
         public string? NarrationAudioAuthorization, TranscriptionProjectId;
@@ -1104,6 +1109,7 @@ public sealed partial class StudioRenderingTests
                 NarrationAudioRequests++;
                 NarrationAudioBody = await request.Content!.ReadFromJsonAsync<JsonElement>(token);
                 NarrationAudioAuthorization = request.Headers.Authorization?.ToString();
+                if (NarrationAudioGate is { } audioGate) await audioGate.Task.WaitAsync(token);
                 return NarrationAudioFails ? new(HttpStatusCode.ServiceUnavailable) : new(HttpStatusCode.OK)
                 { Content = new ByteArrayContent([1, 2, 3]) { Headers = { ContentType = new("audio/mpeg") } } };
             }
@@ -1169,8 +1175,18 @@ public sealed partial class StudioRenderingTests
             }
             if (path == "/api/references")
                 return UploadFails ? new(HttpStatusCode.BadRequest) : Json(new ReferenceUploadResponse("owner-upload-id", "private-photo.jpg"));
+            if (path.EndsWith("/book/plan/generate", StringComparison.Ordinal) && request.Method == HttpMethod.Post)
+            {
+                var body = await request.Content!.ReadFromJsonAsync<JsonElement>(token);
+                BookPlanRequests.Add(body);
+                BookPlan = BookPlanResult?.Invoke(body) ?? BookPlan;
+                return new(HttpStatusCode.Accepted) { Content = JsonContent.Create(BookPlan) };
+            }
             if (path.EndsWith("/book/plan", StringComparison.Ordinal))
+            {
+                BookPlanReads++;
                 return BookPlan is null ? new(HttpStatusCode.NoContent) : Json(BookPlan);
+            }
             if (path.EndsWith("/comic-script/review", StringComparison.Ordinal))
             {
                 if (request.Method == HttpMethod.Post)

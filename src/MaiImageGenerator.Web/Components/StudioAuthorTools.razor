@@ -19,7 +19,7 @@
         <div id="@PanelId(AuthorTool.BookPlan)" hidden="@(tool != AuthorTool.BookPlan)" role="region" aria-label="Plan du livre">
             @if (opened.Contains(AuthorTool.BookPlan))
             {
-                <BookPlanTool @key="Project.ProjectId" ProjectId="Project.ProjectId" Locked="Locked" PlanChanged="NotifyChangedAsync" />
+                <BookPlanTool @key="Project.ProjectId" ProjectId="Project.ProjectId" Locked="Locked" RefreshVersion="refreshVersion" PlanChanged="NotifyChangedAsync" />
             }
         </div>
         <div id="@PanelId(AuthorTool.Details)" hidden="@(tool != AuthorTool.Details)" role="region" aria-label="Détails et traces IA">
@@ -35,7 +35,7 @@
             @if (opened.Contains(AuthorTool.Script))
             {
                 <ComicScriptEditor @key="Project.ProjectId" ProjectId="Project.ProjectId" Active="@(tool == AuthorTool.Script)"
-                                   PacingScriptRevision="pacingScriptRevision" Locked="Locked" Idea="@Project.SourceIdea"
+                                   PacingScriptRevision="pacingScriptRevision" Locked="Locked" RefreshVersion="refreshVersion" Idea="@Project.SourceIdea"
                                    Template="@(Board?.Template ?? BoardTemplate.Standard)" Characters="characters" SourceBoard="Board"
                                    DirtyChanged="value => SetDirtyAsync(AuthorTool.Script, value)"
                                    ContinueToStoryboard="() => OpenAsync(AuthorTool.Storyboard)" />
@@ -45,6 +45,7 @@
             @if (opened.Contains(AuthorTool.Storyboard))
             {
                 <ComicStoryboardEditor @key="Project.ProjectId" ProjectId="Project.ProjectId" Active="@(tool == AuthorTool.Storyboard)"
+                                       Locked="Locked" RefreshVersion="refreshVersion"
                                        Characters="characters" ScriptDirty="dirty.GetValueOrDefault(AuthorTool.Script)"
                                        VisualBibleDirty="dirty.GetValueOrDefault(AuthorTool.VisualBible)"
                                        DirtyChanged="value => SetDirtyAsync(AuthorTool.Storyboard, value)"
@@ -56,6 +57,7 @@
             @if (opened.Contains(AuthorTool.Continuity))
             {
                 <ComicContinuityEditor @key="Project.ProjectId" ProjectId="Project.ProjectId" Active="@(tool == AuthorTool.Continuity)"
+                                       Locked="Locked" RefreshVersion="refreshVersion"
                                        DirtyChanged="value => SetDirtyAsync(AuthorTool.Continuity, value)"
                                        OpenScript="() => OpenAsync(AuthorTool.Script)" />
             }
@@ -64,6 +66,7 @@
             @if (opened.Contains(AuthorTool.VisualBible))
             {
                 <VisualBibleEditor @key="Project.ProjectId" ProjectId="Project.ProjectId" Characters="characters"
+                                   Locked="Locked" RefreshVersion="refreshVersion"
                                    Active="@(tool == AuthorTool.VisualBible)"
                                    DirtyChanged="value => SetDirtyAsync(AuthorTool.VisualBible, value)" />
             }
@@ -100,7 +103,8 @@
     private AuthorTool? tool;
     private IReadOnlyList<CharacterDraft> characters = [];
     private ProjectResponse? charactersFrom;
-    private int pacingScriptRevision;
+    private int pacingScriptRevision, refreshVersion;
+    private bool wasLocked;
     private string HeadingId => $"author-tools-{Project.ProjectId:N}";
     private bool IsBook => Project.Type == ProjectType.Book;
     private static string PanelId(AuthorTool key) => $"author-tool-{key.ToString().ToLowerInvariant()}";
@@ -116,6 +120,9 @@
 
     protected override void OnParametersSet()
     {
+        // The assistant may have changed the project while the tools were locked: clean editors re-read it once it finishes.
+        if (wasLocked && !Locked) refreshVersion++;
+        wasLocked = Locked;
         if (ReferenceEquals(charactersFrom, Project)) return;
         if (charactersFrom?.ProjectId != Project.ProjectId)
         {
@@ -123,6 +130,7 @@
             opened.Clear();
             tool = null;
             pacingScriptRevision = 0;
+            refreshVersion = 0;
         }
         charactersFrom = Project;
         characters = Project.Characters.Select(character =>
@@ -135,6 +143,7 @@
 
     private async Task ToggleAsync(AuthorTool key)
     {
+        if (Locked) return;
         if (tool == key)
         {
             tool = null;
@@ -145,6 +154,7 @@
 
     private Task OpenAsync(AuthorTool key)
     {
+        if (Locked) return Task.CompletedTask;
         opened.Add(key);
         tool = key;
         return Task.CompletedTask;

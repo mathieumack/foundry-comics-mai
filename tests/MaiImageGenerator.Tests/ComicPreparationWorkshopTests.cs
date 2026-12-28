@@ -659,10 +659,15 @@ public sealed partial class ComicPreparationWorkshopTests
         public readonly Probe Probe = new();
         public readonly List<string> Commands = [];
         public ProjectType Kind = ProjectType.Comic;
-        public BookPlanResponse BookPlan = new(GenerationStatus.Completed, false, null, []);
+        // The shape the API returns for a book that never had a plan: Pending, not generating, no chapters.
+        public BookPlanResponse BookPlan = new(GenerationStatus.Pending, false, null, []);
         public readonly List<GenerateBookPlanRequest> PlanRequests = [];
         public readonly List<CreateBoardRequest> BoardRequests = [];
-        public HttpStatusCode? CreateBoardError, PlanError;
+        public readonly List<CreateProjectScaffoldRequest> ScaffoldRequests = [];
+        public readonly Guid ScaffoldId = Guid.NewGuid();
+        public HttpStatusCode? CreateBoardError, PlanError, ScaffoldError;
+        public Func<CreateProjectScaffoldRequest, ProjectScaffoldResponse>? ScaffoldResult;
+        public int ScriptReads, BibleReads;
         public Func<GenerateBookPlanRequest, BookPlanResponse>? PlanResult;
         public ComicScriptDraft? Script;
         public string? KickoffState;
@@ -711,6 +716,16 @@ public sealed partial class ComicPreparationWorkshopTests
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (request.Method == HttpMethod.Post && path == "/api/generations/scaffold")
+            {
+                var scaffold = Assert.IsType<CreateProjectScaffoldRequest>(
+                    await request.Content!.ReadFromJsonAsync<CreateProjectScaffoldRequest>(token));
+                ScaffoldRequests.Add(scaffold);
+                if (ScaffoldError is { } scaffoldError) return new(scaffoldError) { Content = new StringContent("The scenes could not be proposed.") };
+                return Json(ScaffoldResult?.Invoke(scaffold) ?? new ProjectScaffoldResponse("Scaffold title", "Scaffold description",
+                    "Scaffold context", Enumerable.Range(1, scaffold.PanelCount).Select(number => $"Proposed scene {number}").ToArray(),
+                    null, ScaffoldId));
+            }
             if (request.Method == HttpMethod.Get && path == "/api/speech/capabilities")
                 return Json(new SpeechCapabilities(new(false, 300), new(true, ["fr-FR"])));
             if (request.Method == HttpMethod.Get && path == $"/api/generations/{BoardId:D}")
@@ -775,10 +790,12 @@ public sealed partial class ComicPreparationWorkshopTests
                         ? Json(Assert.IsType<VisualBibleImpact>(Impact))
                         : new(ImpactStatus);
                 case ("GET", "/comic-script"):
+                    if (!isOtherProject) ScriptReads++;
                     return Script is null || isOtherProject ? new(HttpStatusCode.NoContent) : Json(Script);
                 case (_, "/comic-continuity" or "/comic-continuity/decision"):
                     return await ContinuityAsync(request, suffix, token);
                 case ("GET", "/visual-bible"):
+                    BibleReads++;
                     return Json(Bible);
                 case ("PUT", "/visual-bible"):
                     var edit = (await request.Content!.ReadFromJsonAsync<SaveVisualBibleRequest>(token))!;
@@ -922,6 +939,9 @@ public sealed partial class ComicPreparationWorkshopTests
         : Renderer(services, services.GetRequiredService<ILoggerFactory>())
     {
         private int root;
+        private Guid projectId;
+        private Guid? boardId;
+        private bool locked;
         private TaskCompletionSource updated = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public override Dispatcher Dispatcher { get; } = Dispatcher.CreateDefault();
 
@@ -948,9 +968,24 @@ public sealed partial class ComicPreparationWorkshopTests
             return renderer;
         }
 
-        public Task OpenProjectAsync(Guid projectId, Guid? boardId = null) => Dispatcher.InvokeAsync(() => RenderRootComponentAsync(root,
-            ParameterView.FromDictionary(new Dictionary<string, object?>
-            { [nameof(Workshop.ProjectId)] = projectId, [nameof(Workshop.BoardId)] = boardId })));
+        public Task OpenProjectAsync(Guid projectId, Guid? boardId = null) => Dispatcher.InvokeAsync(() =>
+        {
+            this.projectId = projectId;
+            this.boardId = boardId;
+            return RenderRootComponentAsync(root, RootParameters());
+        });
+
+        // Locks or releases the tools exactly as the Studio does while an assistant request runs.
+        public Task LockAsync(bool locked) => Dispatcher.InvokeAsync(() =>
+        {
+            this.locked = locked;
+            return RenderRootComponentAsync(root, RootParameters());
+        });
+
+        private ParameterView RootParameters() => ParameterView.FromDictionary(new Dictionary<string, object?>
+        {
+            [nameof(Workshop.ProjectId)] = projectId, [nameof(Workshop.BoardId)] = boardId, [nameof(Workshop.Locked)] = locked
+        });
 
         // Opens an author tool by its button (which may carry an unsaved-work suffix); an already open tool stays open.
         public Task ToolAsync(string label) => Dispatcher.InvokeAsync(() =>
@@ -988,6 +1023,11 @@ public sealed partial class ComicPreparationWorkshopTests
         public Task<string?> ValueByIdAsync(string id) => Dispatcher.InvokeAsync(() =>
             Assert.Single(Elements(), fields => fields.Any(field => field.AttributeName == "id" && Equals(field.AttributeValue?.ToString(), id)))
                 .FirstOrDefault(field => field.AttributeName == "value").AttributeValue?.ToString());
+        public Task<bool> HasIdAsync(string id) => Dispatcher.InvokeAsync(() =>
+            Elements().Any(fields => fields.Any(field => field.AttributeName == "id" && Equals(field.AttributeValue?.ToString(), id))));
+        public Task<bool> CheckedByIdAsync(string id) => Dispatcher.InvokeAsync(() =>
+            Assert.Single(Elements(), fields => fields.Any(field => field.AttributeName == "id" && Equals(field.AttributeValue?.ToString(), id)))
+                .Any(field => field.AttributeName == "checked" && Equals(field.AttributeValue, true)));
         public Task<bool> IsToolVisibleAsync(string label) => Dispatcher.InvokeAsync(() => Elements().Any(fields =>
             fields.Any(field => field.AttributeName == "role" && Equals(field.AttributeValue?.ToString(), "region")) &&
             fields.Any(field => field.AttributeName == "aria-label" && Equals(field.AttributeValue?.ToString(), label)) &&
@@ -1119,6 +1159,7 @@ public sealed partial class ComicPreparationWorkshopTests
         [Inject] private Probe Seen { get; set; } = default!;
         [Parameter] public Guid ProjectId { get; set; }
         [Parameter] public Guid? BoardId { get; set; }
+        [Parameter] public bool Locked { get; set; }
         private ProjectResponse? project;
         private GenerationResponse? board;
         private (Guid Project, Guid? Board)? loaded;
@@ -1148,6 +1189,7 @@ public sealed partial class ComicPreparationWorkshopTests
             builder.AddAttribute(4, nameof(StudioAuthorTools.Changed), EventCallback.Factory.Create(this, () => Seen.Changes++));
             builder.AddAttribute(5, nameof(StudioAuthorTools.BoardSubmitted),
                 EventCallback.Factory.Create<GenerationResponse>(this, submitted => Seen.Boards.Add(submitted)));
+            builder.AddAttribute(6, nameof(StudioAuthorTools.Locked), Locked);
             builder.CloseComponent();
         }
     }
@@ -1156,6 +1198,7 @@ public sealed partial class ComicPreparationWorkshopTests
     {
         [Parameter] public Guid ProjectId { get; set; }
         [Parameter] public Guid? BoardId { get; set; }
+        [Parameter] public bool Locked { get; set; }
 
         protected override void BuildRenderTree(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder)
         {

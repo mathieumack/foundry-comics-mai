@@ -8,18 +8,39 @@
     <p class="hint">Écrivez vous-même la consigne de chaque case, sans scénario ni storyboard approuvé et sans bible visuelle. Cet outil sert surtout aux histoires
         créées avant le Studio. Les planches et versions déjà enregistrées sont conservées ; une nouvelle planche s'ajoute à la liste.</p>
     @if (error is not null) { <p class="error" role="alert">@error</p> }
-    <fieldset disabled="@(Locked || submitting)">
+    <fieldset disabled="@(Locked || submitting || scaffolding)">
+        <details open="@(!AnyPrompt)">
+            <summary>Partir d'une idée</summary>
+            <label class="field" for="free-board-story">Racontez l'aventure</label>
+            <textarea class="text" id="free-board-story" rows="4" maxlength="@MaximumStoryLength" value="@story"
+                      placeholder="Personnages, lieu, ton, rebondissements…" @oninput="SetStoryAsync"></textarea>
+            <p class="hint">« Proposer mes scènes » envoie cette description au modèle de texte (une requête, sans image) et remplit les consignes des @ActiveCount cases de cette mise en page.
+                Aucun scénario ni storyboard n'est modifié et rien n'est enregistré : relisez et modifiez les propositions avant de lancer les images.</p>
+            @if (confirmingScaffold)
+            {
+                <div role="group" aria-labelledby="free-board-scaffold-replace">
+                    <p id="free-board-scaffold-replace">Remplacer les consignes déjà saisies des @ActiveCount cases par de nouvelles propositions ? Les personnages cochés et les consignes des cases absentes de cette mise en page sont conservés.</p>
+                    <button type="button" class="btn primary" @onclick="ProposeScenesAsync">Remplacer par les propositions</button>
+                    <button type="button" class="btn quiet" @onclick="() => confirmingScaffold = false">Annuler</button>
+                </div>
+            }
+            else
+            {
+                <button type="button" class="btn" @onclick="RequestScaffoldAsync">Proposer mes scènes</button>
+            }
+        </details>
+        @if (scaffolding) { <p role="status">MAI imagine vos scènes…</p> }
         <label class="field" for="free-board-title">Titre de la planche</label>
         <input class="text" id="free-board-title" maxlength="200" value="@title" @oninput="SetTitleAsync" />
         <label class="field" for="free-board-template">Mise en page</label>
-        <select class="text" id="free-board-template" value="@template" @onchange="ChangeTemplate">
+        <select class="text" id="free-board-template" value="@template" @onchange="ChangeTemplateAsync">
             <option value="@BoardTemplate.Standard">Classique · 6 cases</option>
             <option value="@BoardTemplate.Storyline">Strip · 3 cases</option>
             <option value="@BoardTemplate.Dynamic1">Dynamique · 5 cases</option>
             <option value="@BoardTemplate.Dynamic2">Ouverture cinéma · 5 cases</option>
         </select>
         <label class="checkline"><input type="checkbox" checked="@rewrite" @onchange="SetRewriteAsync" />Enrichir les consignes avec MAI (appel au modèle de texte)</label>
-        @for (var index = 0; index < panels.Count; index++)
+        @for (var index = 0; index < ActiveCount; index++)
         {
             var number = index + 1;
             var panel = panels[index];
@@ -45,20 +66,25 @@
                 }
             </fieldset>
         }
+        @if (HiddenWithContent > 0)
+        {
+            <p class="hint" role="status">@HiddenWithContent case(s) saisie(s) hors de cette mise en page sont conservées mais ne seront pas envoyées.</p>
+        }
     </fieldset>
+    <AiTraceMetadata Traces="scaffoldTraces" Label="Story scaffold requests" />
     @if (confirming)
     {
         <div role="group" aria-labelledby="free-board-confirm">
-            <p id="free-board-confirm"><strong>Confirmation payante.</strong> Cette demande lance @panels.Count image(s) en une planche libre « @title.Trim() », avec les limites d'exécution existantes.
+            <p id="free-board-confirm"><strong>Confirmation payante.</strong> Cette demande lance @ActiveCount image(s) en une planche libre « @title.Trim() », avec les limites d'exécution existantes.
                 Une planche libre n'utilise ni storyboard approuvé ni bible visuelle. Les réservations ne sont pas une facture et aucun coût n'est promis.
                 Les images candidates ne sont pas sélectionnées à votre place.</p>
-            <button type="button" class="btn primary" disabled="@(Locked || submitting)" @onclick="SubmitAsync">Confirmer et lancer la planche libre</button>
+            <button type="button" class="btn primary" disabled="@(Locked || submitting || scaffolding)" @onclick="SubmitAsync">Confirmer et lancer la planche libre</button>
             <button type="button" class="btn quiet" disabled="@submitting" @onclick="() => confirming = false">Modifier la planche</button>
         </div>
     }
     else
     {
-        <button type="button" class="btn primary" disabled="@(Locked || submitting)" @onclick="RequestAsync">Préparer l'illustration libre</button>
+        <button type="button" class="btn primary" disabled="@(Locked || submitting || scaffolding)" @onclick="RequestAsync">Préparer l'illustration libre</button>
         <p class="hint">Rien n'est envoyé au fournisseur d'images avant la confirmation suivante.</p>
     }
     @if (submitting) { <p role="status">Envoi de la planche libre…</p> }
@@ -66,6 +92,9 @@
 
 @code {
     private const int MaximumPromptLength = 4000;
+    private const int MaximumStoryLength = 10_000;
+    private static readonly BoardTemplate[] Templates = [BoardTemplate.Standard, BoardTemplate.Storyline, BoardTemplate.Dynamic1, BoardTemplate.Dynamic2];
+    private static readonly int MaximumSlots = Templates.Max(SlotCount);
 
     [Parameter, EditorRequired] public Guid ProjectId { get; set; }
     [Parameter] public IReadOnlyList<CharacterDraft> Characters { get; set; } = [];
@@ -76,30 +105,30 @@
     private sealed class PanelDraft { public string Prompt = ""; public HashSet<string> CharacterIds = []; }
 
     private readonly CancellationTokenSource lifetime = new();
+    // One draft per slot of the largest layout: switching layouts hides slots but never discards what was typed or picked.
     private readonly List<PanelDraft> panels = [];
-    private string title = "";
+    private string title = "", story = "";
     private BoardTemplate template = BoardTemplate.Standard;
-    private bool rewrite, confirming, submitting, dirty;
-    private string? error;
+    private bool rewrite, confirming, submitting, dirty, scaffolding, confirmingScaffold;
+    private string? error, scaffoldDescription;
+    private Guid? scaffoldId;
+    private IReadOnlyList<AiGenerationTrace>? scaffoldTraces;
 
-    protected override void OnInitialized() => Resize();
+    private static int SlotCount(BoardTemplate value) => BoardTemplateDefinitions.Get(value).Slots.Count;
+    private int ActiveCount => SlotCount(template);
+    private IEnumerable<PanelDraft> Active => panels.Take(ActiveCount);
+    private bool AnyPrompt => Active.Any(panel => !string.IsNullOrWhiteSpace(panel.Prompt));
+    private int HiddenWithContent => panels.Skip(ActiveCount).Count(panel => !string.IsNullOrWhiteSpace(panel.Prompt) || panel.CharacterIds.Count > 0);
 
-    private void Resize()
+    protected override void OnInitialized()
     {
-        var count = BoardTemplateDefinitions.Get(template).Slots.Count;
-        while (panels.Count > count) panels.RemoveAt(panels.Count - 1);
-        while (panels.Count < count) panels.Add(new());
+        while (panels.Count < MaximumSlots) panels.Add(new());
     }
 
-    private void ChangeTemplate(ChangeEventArgs args)
-    {
-        if (Enum.TryParse<BoardTemplate>(args.Value?.ToString(), out var chosen) && Enum.IsDefined(chosen))
-        {
-            template = chosen;
-            confirming = false;
-            Resize();
-        }
-    }
+    private Task ChangeTemplateAsync(ChangeEventArgs args) =>
+        Enum.TryParse<BoardTemplate>(args.Value?.ToString(), out var chosen) && Enum.IsDefined(chosen) && chosen != template
+            ? Edit(() => template = chosen)
+            : Task.CompletedTask;
 
     private static void Toggle(PanelDraft panel, string id, bool selected)
     {
@@ -108,24 +137,31 @@
     }
 
     private Task SetTitleAsync(ChangeEventArgs args) => Edit(() => title = args.Value?.ToString() ?? string.Empty);
+    private Task SetStoryAsync(ChangeEventArgs args) => Edit(() => story = args.Value?.ToString() ?? string.Empty);
     private Task SetRewriteAsync(ChangeEventArgs args) => Edit(() => rewrite = args.Value is true);
     private Task SetPromptAsync(PanelDraft panel, ChangeEventArgs args) => Edit(() => panel.Prompt = args.Value?.ToString() ?? string.Empty);
     private Task ToggleAsync(PanelDraft panel, string id, ChangeEventArgs args) => Edit(() => Toggle(panel, id, args.Value is true));
 
+    // Every author edit, including a layout change, invalidates a pending confirmation and marks the tool unsaved.
     private async Task Edit(Action change)
     {
-        if (Locked || submitting) return;
+        if (Locked || submitting || scaffolding) return;
         change();
         confirming = false;
-        if (!dirty)
-        {
-            dirty = true;
-            await DirtyChanged.InvokeAsync(true);
-        }
+        confirmingScaffold = false;
+        await MarkDirtyAsync();
+    }
+
+    private async Task MarkDirtyAsync()
+    {
+        if (dirty) return;
+        dirty = true;
+        await DirtyChanged.InvokeAsync(true);
     }
 
     private Task RequestAsync()
     {
+        if (Locked || submitting || scaffolding) return Task.CompletedTask;
         error = Validate();
         confirming = error is null;
         return Task.CompletedTask;
@@ -134,24 +170,72 @@
     private string? Validate()
     {
         if (string.IsNullOrWhiteSpace(title)) return "Donnez un titre à votre planche.";
-        var empty = panels.FindIndex(panel => string.IsNullOrWhiteSpace(panel.Prompt));
+        var empty = Active.ToList().FindIndex(panel => string.IsNullOrWhiteSpace(panel.Prompt));
         return empty >= 0 ? $"Décrivez la case {empty + 1} avant de lancer les images." : null;
+    }
+
+    private Task RequestScaffoldAsync()
+    {
+        if (Locked || submitting || scaffolding) return Task.CompletedTask;
+        if (string.IsNullOrWhiteSpace(story))
+        {
+            error = "Décrivez votre idée avant de proposer les scènes.";
+            return Task.CompletedTask;
+        }
+        error = null;
+        if (AnyPrompt)
+        {
+            confirmingScaffold = true;
+            return Task.CompletedTask;
+        }
+        return ProposeScenesAsync();
+    }
+
+    private async Task ProposeScenesAsync()
+    {
+        if (Locked || submitting || scaffolding || string.IsNullOrWhiteSpace(story) || AnyPrompt && !confirmingScaffold) return;
+        scaffolding = true;
+        confirmingScaffold = false;
+        confirming = false;
+        error = null;
+        var count = ActiveCount;
+        try
+        {
+            var scaffold = await GenerationClient.CreateScaffoldAsync(new CreateProjectScaffoldRequest(story.Trim(), count), lifetime.Token);
+            if (scaffold.PanelPrompts.Count != count || scaffold.PanelPrompts.Any(string.IsNullOrWhiteSpace))
+                throw new GenerationApiException("La proposition reçue ne correspond pas à la mise en page. Aucune consigne n'a été modifiée.");
+            for (var index = 0; index < count; index++) panels[index].Prompt = scaffold.PanelPrompts[index];
+            if (string.IsNullOrWhiteSpace(title)) title = scaffold.Title;
+            scaffoldDescription = scaffold.Description;
+            scaffoldId = scaffold.ScaffoldId;
+            scaffoldTraces = scaffold.Traces;
+            await MarkDirtyAsync();
+        }
+        catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
+        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or JsonException)
+        {
+            error = "Les scènes n'ont pas pu être proposées ; vos consignes n'ont pas été modifiées et rien n'est relancé automatiquement. " + exception.Message;
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        finally { scaffolding = false; }
     }
 
     private async Task SubmitAsync()
     {
-        if (Locked || submitting || !confirming || Validate() is not null) return;
+        if (Locked || submitting || scaffolding || !confirming || Validate() is not null) return;
         submitting = true;
         error = null;
         try
         {
-            var requests = panels.Select(panel => new PanelRequest(panel.Prompt.Trim(), panel.CharacterIds.Order().ToArray())).ToArray();
+            var requests = Active.Select(panel => new PanelRequest(panel.Prompt.Trim(), panel.CharacterIds.Order().ToArray())).ToArray();
             var created = await GenerationClient.CreateBoardAsync(ProjectId,
-                new CreateBoardRequest(title.Trim(), null, rewrite, template, requests), lifetime.Token);
+                new CreateBoardRequest(title.Trim(), scaffoldDescription?.Trim(), rewrite, template, requests, scaffoldId), lifetime.Token);
             confirming = false;
-            panels.Clear();
-            title = "";
-            Resize();
+            foreach (var panel in panels) { panel.Prompt = ""; panel.CharacterIds.Clear(); }
+            title = story = "";
+            scaffoldId = null;
+            scaffoldDescription = null;
+            scaffoldTraces = null;
             dirty = false;
             await DirtyChanged.InvokeAsync(false);
             await BoardSubmitted.InvokeAsync(created);

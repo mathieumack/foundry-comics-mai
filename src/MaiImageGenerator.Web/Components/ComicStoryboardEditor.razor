@@ -41,14 +41,14 @@
             <p>@($"Ce storyboard est lié au scénario v{draft!.ScriptRevision}.") Le brouillon enregistré est conservé jusqu’à votre prochain enregistrement.</p>
             @if (proposal is null)
             {
-                <button type="button" class="btn" disabled="@(busy || needsReload)" @onclick="() => ProposeAsync(draft.Template)">Proposer une mise à jour</button>
+                <button type="button" class="btn" disabled="@(Frozen || needsReload)" @onclick="() => ProposeAsync(draft.Template)">Proposer une mise à jour</button>
             }
         }
         else if (draft is null && proposal is null)
         {
-            <button type="button" class="btn primary" disabled="@busy" @onclick="() => ProposeAsync(workspace.DefaultTemplate)">Préparer le storyboard</button>
+            <button type="button" class="btn primary" disabled="@Frozen" @onclick="() => ProposeAsync(workspace.DefaultTemplate)">Préparer le storyboard</button>
         }
-        <ComicPacingPanel ProjectId="ProjectId" Workspace="workspace" Active="Active" OtherBusy="busy"
+        <ComicPacingPanel ProjectId="ProjectId" Workspace="workspace" Active="Active" OtherBusy="Frozen"
                           AllowChanges="CanChangePacing" Apply="ApplyPacingAsync" Undo="UndoPacingAsync" />
         @if (proposal is not null)
         {
@@ -72,8 +72,8 @@
                     </ul>
                 }
                 <div class="row-actions">
-                    <button type="button" class="btn primary" @onclick="ApplyMappingAsync">@(proposal.DiscardedPanelIds.Count == 0 ? "Appliquer la correspondance" : "Appliquer et confirmer le retrait des cases listées")</button>
-                    <button type="button" class="btn quiet" @onclick="CancelMappingAsync">Annuler la proposition</button>
+                    <button type="button" class="btn primary" disabled="@Frozen" @onclick="ApplyMappingAsync">@(proposal.DiscardedPanelIds.Count == 0 ? "Appliquer la correspondance" : "Appliquer et confirmer le retrait des cases listées")</button>
+                    <button type="button" class="btn quiet" disabled="@Frozen" @onclick="CancelMappingAsync">Annuler la proposition</button>
                 </div>
             </div>
         }
@@ -84,7 +84,7 @@
             @if (proposal is null)
             {
                 <label class="field" for="storyboard-template">Modèle du storyboard</label>
-                <select id="storyboard-template" class="text" disabled="@(busy || needsReload)"
+                <select id="storyboard-template" class="text" disabled="@(Frozen || needsReload)"
                         @bind:get="draft!.Template" @bind:set="ChangeTemplateAsync">
                     @foreach (var template in workspace.Layouts.Keys.Order())
                     {
@@ -130,7 +130,7 @@
                             <li>@PanelLabel(source.PanelId)
                                 @if (nextSlot > 0)
                                 {
-                                    <button type="button" class="btn quiet" disabled="@(busy || needsReload)"
+                                    <button type="button" class="btn quiet" disabled="@(Frozen || needsReload)"
                                             @onclick="() => RestoreAsync(source, nextSlot)">Placer dans l’emplacement @nextSlot</button>
                                 }
                             </li>
@@ -163,7 +163,7 @@
                     {
                         <p>Cadrage du scénario : @scriptPanel.Framing</p>
                     }
-                    <fieldset disabled="@(busy || needsReload)">
+                    <fieldset disabled="@(Frozen || needsReload)">
                         <div class="row-actions">
                             <button type="button" class="btn quiet" disabled="@(!draft.Placements.Any(other => other.Slot < panel.Slot))" @onclick="() => MoveAsync(panel, -1)">Plus tôt dans la lecture</button>
                             <button type="button" class="btn quiet" disabled="@(!draft.Placements.Any(other => other.Slot > panel.Slot))" @onclick="() => MoveAsync(panel, 1)">Plus tard dans la lecture</button>
@@ -198,10 +198,10 @@
             @if (draft is not null && !IsStale && proposal is null)
             {
                 <button type="button" class="btn primary"
-                        disabled="@(busy || needsReload || !Dirty || HasInvalidArea || draft.Placements.Count == 0)"
+                        disabled="@(Frozen || needsReload || !Dirty || HasInvalidArea || draft.Placements.Count == 0)"
                         @onclick="SaveAsync">Enregistrer le storyboard</button>
             }
-            <button type="button" class="btn quiet" disabled="@busy" @onclick="ReloadAsync">Recharger le storyboard</button>
+            <button type="button" class="btn quiet" disabled="@Frozen" @onclick="ReloadAsync">Recharger le storyboard</button>
             <button type="button" class="btn quiet" @onclick="OpenScript">Ouvrir le scénario</button>
         </div>
         @if (draft is { Revision: > 0 } && !IsStale && !Dirty)
@@ -236,7 +236,7 @@
                         {
                             @if (bible.Entries.Count == 0)
                             {
-                                <p>Aucun repère enregistré. Ajoutez-en dans Histoire → Bible visuelle.</p>
+                                <p>Aucun repère enregistré. Ajoutez-en avec l’outil Bible visuelle des outils de l’auteur.</p>
                             }
                             else
                             {
@@ -281,7 +281,7 @@
                 }
                 else
                 {
-                    <button type="button" class="btn" disabled="@(busy || needsReload || ScriptDirty)"
+                    <button type="button" class="btn" disabled="@(Frozen || needsReload || ScriptDirty)"
                             @onclick="ApproveAsync">@(draft.SubmittedApprovalId is null ? "Approuver cette révision" : "Approuver un nouvel envoi de cette révision")</button>
                 }
             </section>
@@ -296,6 +296,8 @@
 @code {
     [Parameter, EditorRequired] public Guid ProjectId { get; set; }
     [Parameter] public bool Active { get; set; }
+    [Parameter] public bool Locked { get; set; }
+    [Parameter] public int RefreshVersion { get; set; }
     [Parameter] public IReadOnlyList<CharacterDraft> Characters { get; set; } = [];
     [Parameter] public bool ScriptDirty { get; set; }
     [Parameter] public bool VisualBibleDirty { get; set; }
@@ -315,6 +317,9 @@
     private string? busyMessage;
     private string? pacingStatus;
     private bool wasActive, busy, loaded, needsReload, moveFocus;
+    private int seenRefresh;
+    // The assistant owns the project while it works: nothing here may edit or send until it finishes.
+    private bool Frozen => busy || Locked;
     private VisualBible? visualBible;
     private readonly Dictionary<Guid, HashSet<Guid>> visualSelections = [];
     private string? visualError;
@@ -335,7 +340,10 @@
     {
         var activating = Active && !wasActive;
         wasActive = Active;
-        return activating && !Dirty ? LoadAsync() : Task.CompletedTask;
+        // A newer assistant result refreshes a clean editor; a dirty draft is kept and its stale save stays refused by revision.
+        var refreshing = RefreshVersion != seenRefresh;
+        seenRefresh = RefreshVersion;
+        return (activating || refreshing && loaded) && !Dirty ? LoadAsync() : Task.CompletedTask;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -349,6 +357,7 @@
 
     private async Task ReloadAsync()
     {
+        if (Frozen) return;
         if (!Dirty || await JS.InvokeAsync<bool>("confirm", "Abandonner les modifications non enregistrées du storyboard ?"))
             await LoadAsync();
     }
@@ -364,7 +373,7 @@
         ? RequestAsync(async token => await GenerationClient.ApproveComicStoryboardAsync(ProjectId, current, token), "Approbation du storyboard…")
         : Task.CompletedTask;
 
-    private bool CanChangePacing => Active && !busy && !needsReload && !Dirty && !ScriptDirty;
+    private bool CanChangePacing => Active && !Frozen && !needsReload && !Dirty && !ScriptDirty;
 
     private Task ApplyPacingAsync(ApplyComicPacingRequest request) => CanChangePacing
         ? RequestAsync(async token => await GenerationClient.ApplyPacingAsync(ProjectId, request, token), "Application de la variante…",
@@ -390,7 +399,7 @@
         }, "Envoi de la planche guidée…")
         : Task.CompletedTask;
 
-    private bool CanUseApproval => !busy && !needsReload && !Dirty && !IsStale && !ScriptDirty;
+    private bool CanUseApproval => !Frozen && !needsReload && !Dirty && !IsStale && !ScriptDirty;
     private bool CanSubmit => CanUseApproval && MissingVisuals.Length == 0 &&
         !visualLoading && !(HasVisualSelections && VisualBibleDirty);
 
@@ -426,6 +435,7 @@
 
     private void SelectVisualEntry(Guid panelId, Guid entryId, bool included)
     {
+        if (Locked) return;
         if (!visualSelections.TryGetValue(panelId, out var ids))
             visualSelections.Add(panelId, ids = []);
         if (!included) ids.Remove(entryId);
@@ -435,7 +445,7 @@
     private async Task RequestAsync(Func<CancellationToken, Task<ComicStoryboardWorkspace?>> request, string message,
         string? pacingSuccess = null)
     {
-        if (busy) return;
+        if (Frozen) return;
         busy = true;
         busyMessage = message;
         error = null;
@@ -484,6 +494,7 @@
 
     private async Task ChangeTemplateAsync(BoardTemplate template)
     {
+        if (Frozen) return;
         if (workspace?.Layouts.ContainsKey(template) != true)
         {
             error = "Ce modèle de storyboard n’est pas pris en charge.";
@@ -495,6 +506,7 @@
 
     private Task ProposeAsync(BoardTemplate template)
     {
+        if (Frozen) return Task.CompletedTask;
         error = null;
         proposal = ComicStoryboardMapping.Propose(workspace!, draft, template);
         moveFocus = true;
@@ -503,7 +515,8 @@
 
     private Task ApplyMappingAsync()
     {
-        draft = proposal!.Draft;
+        if (Frozen || proposal is null) return Task.CompletedTask;
+        draft = proposal.Draft;
         proposal = null;
         SelectFirstIfMissing();
         moveFocus = true;
@@ -512,6 +525,7 @@
 
     private Task CancelMappingAsync()
     {
+        if (Frozen) return Task.CompletedTask;
         proposal = null;
         moveFocus = true;
         return DirtyChanged.InvokeAsync(Dirty);
@@ -519,12 +533,14 @@
 
     private Task EditAsync(ComicStoryboardPlacement placement)
     {
+        if (Frozen) return Task.CompletedTask;
         draft = draft! with { Placements = draft.Placements.Select(panel => panel.PanelId == placement.PanelId ? placement : panel).ToArray() };
         return DirtyChanged.InvokeAsync(true);
     }
 
     private Task MoveAsync(ComicStoryboardPlacement placement, int delta)
     {
+        if (Frozen) return Task.CompletedTask;
         var placements = draft!.Placements.OrderBy(panel => panel.Slot).ToArray();
         var from = Array.FindIndex(placements, panel => panel.PanelId == placement.PanelId);
         var to = from + delta;
@@ -537,6 +553,7 @@
 
     private Task RestoreAsync(ComicStoryboardSourcePanel panel, int slot)
     {
+        if (Frozen) return Task.CompletedTask;
         draft = ComicStoryboardMapping.Restore(draft!, panel, slot);
         selected = panel.PanelId;
         return DirtyChanged.InvokeAsync(true);

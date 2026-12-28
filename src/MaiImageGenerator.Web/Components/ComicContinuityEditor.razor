@@ -33,7 +33,7 @@
         }
         <label class="field">
             Case du scénario
-            <select class="text" @bind="selectedPanel" disabled="@(busy || editingWarning is not null)">
+            <select class="text" @bind="selectedPanel" disabled="@(Frozen || editingWarning is not null)">
                 @foreach (var panel in source.Panels)
                 {
                     var count = CanShowWarnings ? source.Warnings.Count(warning => Concerns(warning, panel.PanelId)) : 0;
@@ -77,7 +77,7 @@
                             }
                             @if (editingWarning == warning.Key)
                             {
-                                <fieldset>
+                                <fieldset disabled="@Locked">
                                     <legend>Expliquer cette transition</legend>
                                     <label class="field">Type d’exception
                                         <select class="text" @bind="exceptionKind">
@@ -99,12 +99,12 @@
                             else
                             {
                                 <div class="row-actions">
-                                    <button type="button" class="btn quiet" disabled="@(editingWarning is not null)"
+                                    <button type="button" class="btn quiet" disabled="@(editingWarning is not null || Locked)"
                                             aria-label="@($"{(warning.Explanation is null ? "Expliquer" : "Modifier l’exception")} : {location}. {facts}")"
                                             @onclick="() => ExplainAsync(warning)">@(warning.Explanation is null ? "Expliquer cette alerte" : "Modifier l’exception")</button>
                                     @if (warning.Explanation is not null)
                                     {
-                                        <button type="button" class="btn quiet" disabled="@(editingWarning is not null)"
+                                        <button type="button" class="btn quiet" disabled="@(editingWarning is not null || Locked)"
                                                 aria-label="@($"Retirer l’exception : {location}. {facts}")"
                                                 @onclick="() => DecideAsync(warning.Key, null)">Retirer l’exception</button>
                                     }
@@ -118,13 +118,15 @@
     }
     @if (loaded || error is not null)
     {
-        <button type="button" class="btn quiet" @onclick="ReloadAsync" disabled="@busy">Recharger la continuité</button>
+        <button type="button" class="btn quiet" @onclick="ReloadAsync" disabled="@Frozen">Recharger la continuité</button>
     }
 </section>
 
 @code {
     [Parameter, EditorRequired] public Guid ProjectId { get; set; }
     [Parameter] public bool Active { get; set; }
+    [Parameter] public bool Locked { get; set; }
+    [Parameter] public int RefreshVersion { get; set; }
     [Parameter] public EventCallback<bool> DirtyChanged { get; set; }
     [Parameter] public EventCallback OpenScript { get; set; }
 
@@ -137,15 +139,21 @@
     private string exceptionNote = "";
     private string? error;
     private bool wasActive, busy, loaded, dirty, needsReload;
+    private int seenRefresh;
+    // The assistant owns the project while it works: nothing here may edit or send until it finishes.
+    private bool Frozen => busy || Locked;
     private bool HasEdits => dirty || editingWarning is not null;
-    private bool EditingLocked => busy || needsReload || editingWarning is not null;
-    private bool CanShowWarnings => !busy && !needsReload && !dirty && workspace?.RequiresReview == false;
+    private bool EditingLocked => Frozen || needsReload || editingWarning is not null;
+    private bool CanShowWarnings => !Frozen && !needsReload && !dirty && workspace?.RequiresReview == false;
 
     protected override Task OnParametersSetAsync()
     {
         var activating = Active && !wasActive;
         wasActive = Active;
-        return activating ? LoadAsync(preserveEdits: HasEdits) : Task.CompletedTask;
+        // A newer assistant result refreshes the editor; unsaved facts are kept and compared (a changed source requires a reload).
+        var refreshing = RefreshVersion != seenRefresh;
+        seenRefresh = RefreshVersion;
+        return activating || refreshing && loaded ? LoadAsync(preserveEdits: HasEdits) : Task.CompletedTask;
     }
 
     private Task LoadAsync(bool preserveEdits) =>
@@ -153,6 +161,7 @@
 
     private async Task ReloadAsync()
     {
+        if (Frozen) return;
         if (!HasEdits || await JS.InvokeAsync<bool>("confirm", "Abandonner les modifications non enregistrées de la continuité ?"))
             await LoadAsync(preserveEdits: false);
     }
@@ -168,7 +177,7 @@
 
     private async Task RunAsync(Func<CancellationToken, Task<ComicContinuityWorkspace?>> request, bool isLoad = false, bool preserveEdits = false)
     {
-        if (busy) return;
+        if (Frozen) return;
         busy = true;
         error = null;
         var token = lifetime.Token;
@@ -229,12 +238,14 @@
 
     private Task MarkDirtyAsync()
     {
+        if (Locked) return Task.CompletedTask;
         dirty = true;
         return DirtyChanged.InvokeAsync(true);
     }
 
     private Task ExplainAsync(ContinuityWarning warning)
     {
+        if (Locked) return Task.CompletedTask;
         editingWarning = warning.Key;
         exceptionKind = warning.Explanation?.Kind ?? ContinuityExceptionKind.Crossing;
         exceptionNote = warning.Explanation?.Note ?? "";
@@ -243,6 +254,7 @@
 
     private Task CancelExplanationAsync()
     {
+        if (Locked) return Task.CompletedTask;
         editingWarning = null;
         return DirtyChanged.InvokeAsync(dirty);
     }
