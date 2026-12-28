@@ -171,6 +171,7 @@ public partial class AssistantStudio
         focusSection = null;
         exportOpen = narrationOpen = false;
         ResetLettering();
+        toolsDirty = false;
         selections.Clear();
         loading = true;
         available = false;

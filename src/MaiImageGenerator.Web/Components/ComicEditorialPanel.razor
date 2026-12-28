@@ -1,0 +1,299 @@
+@implements IDisposable
+@inject GenerationApiClient GenerationClient
+@using System.Text.Json
+
+<fieldset disabled="@(Locked || busy)">
+    <legend>Actions éditoriales ciblées</legend>
+    <p class="hint">Scénario enregistré v@(Draft.Revision). Seule la demande de proposition appelle le modèle de texte.
+        Vérifier, prévisualiser, appliquer ou annuler ne lance aucune image.</p>
+    <label class="field">Scène à travailler
+        <select class="text" @bind="sceneId" @bind:after="SelectScene">
+            @foreach (var scene in Draft.Scenes)
+            {
+                <option value="@scene.Id">Scène @scene.Order</option>
+            }
+        </select>
+    </label>
+    @if (Scene is { } selected)
+    {
+        <label class="field">Case à travailler
+            <select class="text" @bind="panelId" @bind:after="ClearResult">
+                @foreach (var panel in selected.Panels)
+                {
+                    <option value="@panel.Id">Case @panel.Order</option>
+                }
+            </select>
+        </label>
+        <div class="row-actions">
+            <button type="button" class="btn" @onclick="() => ProposeAsync(ComicEditorialAction.MakeSceneVisual)">Rendre cette scène plus visuelle</button>
+            <button type="button" class="btn" disabled="@(Panel?.Dialogue?.Any(line => line.Text.Trim().Length > 1) != true)"
+                    @onclick="() => ProposeAsync(ComicEditorialAction.ShortenDialogue)">Raccourcir les dialogues de cette case</button>
+            <button type="button" class="btn" @onclick="CheckAsync">Vérifier la continuité de cette scène</button>
+            @if (IsFinalPanel)
+            {
+                <button type="button" class="btn" @onclick="() => ProposeAsync(ComicEditorialAction.StrengthenEnding)">Renforcer la fin</button>
+            }
+        </div>
+    }
+
+    @if (preview is { } result && proposal is { } proposed)
+    {
+        <section aria-label="Aperçu de la proposition éditoriale">
+            <h4>Aperçu des changements · @ScopeLabel(proposed.Scope)</h4>
+            <p><strong>Raison de la proposition :</strong> @result.Rationale</p>
+            @foreach (var change in result.Changes)
+            {
+                <dl>
+                    <dt><strong>@FieldLabel(change)</strong></dt>
+                    <dd><strong>Avant :</strong> <span class="edit-text">@(change.Before ?? "Non renseigné")</span></dd>
+                    <dd><strong>Après :</strong> <span class="edit-text">@change.After</span></dd>
+                </dl>
+            }
+            <p><strong>Approbation du storyboard :</strong> @ApprovalLabel(result.Approval)</p>
+            <p><strong>Images :</strong> les versions sélectionnées, les entrées acceptées et le lettrage restent inchangés.</p>
+            @if (result.Artwork.Count == 0)
+            {
+                <p>Aucune image affectée n’a pu être identifiée pour cette proposition.</p>
+            }
+            else
+            {
+                <ul>
+                    @foreach (var board in result.Artwork)
+                    {
+                        <li @key="board.BoardId">
+                            <strong>@board.BoardTitle :</strong>
+                            @(board.Unknown ? "provenance inconnue pour cette révision" :
+                                $"l’entrée visuelle d’origine changerait pour les cases {string.Join(", ", board.Panels.Select(ArtworkLabel))}.")
+                        </li>
+                    }
+                </ul>
+            }
+            @if (result.ArtworkLimited)
+            {
+                <p>Seules les 25 planches les plus récentes ont été examinées.</p>
+            }
+            <div class="row-actions">
+                <button type="button" class="btn primary" @onclick="ApplyAsync">Appliquer au scénario enregistré</button>
+                <button type="button" class="btn quiet" @onclick="ClearResult">Rejeter la proposition</button>
+            </div>
+        </section>
+    }
+    else if (proposal is not null)
+    {
+        <div class="row-actions">
+            <button type="button" class="btn" @onclick="RefreshPreviewAsync">Actualiser l’aperçu</button>
+            <button type="button" class="btn quiet" @onclick="ClearResult">Rejeter la proposition</button>
+        </div>
+    }
+
+    @if (continuity is { } check)
+    {
+        <section aria-label="Résultat du contrôle de continuité">
+            <h4>Continuité de la scène @Scene?.Order</h4>
+            <p class="hint">Ces alertes se fondent uniquement sur les faits enregistrés. Elles ne bloquent pas le scénario.</p>
+            @if (check.RequiresReview)
+            {
+                <p>Les faits doivent être revus dans l’éditeur de continuité pour cette révision.</p>
+            }
+            else if (check.Warnings.Count == 0)
+            {
+                <p>@(check.States.Count == 0 ? "Aucun fait de continuité enregistré pour cette scène." : "Aucune alerte à partir des faits disponibles.")</p>
+            }
+            else
+            {
+                <ul>
+                    @foreach (var warning in check.Warnings)
+                    {
+                        <li @key="warning.Key">
+                            Cases @PanelOrder(check, warning.Key.FromPanelId) → @PanelOrder(check, warning.Key.ToPanelId) :
+                            @ComicContinuityLabels.Describe(check, warning)
+                            @if (warning.Explanation is { } explanation) { <span> Exception : @explanation.Note</span> }
+                        </li>
+                    }
+                </ul>
+            }
+        </section>
+    }
+
+    @if (confirmUndo)
+    {
+        <p>Restaurer le texte d’avant la dernière action si elle correspond toujours à la révision actuelle ?
+            Une nouvelle révision sera créée, sans réactiver une ancienne approbation.</p>
+        <div class="row-actions">
+            <button type="button" class="btn" @onclick="UndoAsync">Confirmer l’annulation</button>
+            <button type="button" class="btn quiet" @onclick="() => confirmUndo = false">Conserver le texte actuel</button>
+        </div>
+    }
+    else
+    {
+        <button type="button" class="btn quiet" @onclick="() => confirmUndo = true">Annuler la dernière action éditoriale</button>
+    }
+    @if (error is not null)
+    {
+        <p class="error" role="alert">@error</p>
+        <button type="button" class="btn quiet" @onclick="ReloadScript">Recharger le scénario enregistré</button>
+    }
+</fieldset>
+@if (busy || status is not null)
+{
+    <p role="status">@(busy ? "Action éditoriale en cours…" : status)</p>
+}
+
+@code {
+    [Parameter, EditorRequired] public Guid ProjectId { get; set; }
+    [Parameter, EditorRequired] public ComicScriptDraft Draft { get; set; } = null!;
+    [Parameter] public IReadOnlyList<CharacterDraft> Characters { get; set; } = [];
+    [Parameter] public bool Locked { get; set; }
+    [Parameter] public EventCallback<bool> MutationBusyChanged { get; set; }
+    [Parameter] public EventCallback<ComicScriptDraft> Saved { get; set; }
+    [Parameter] public EventCallback ReloadScript { get; set; }
+
+    private readonly CancellationTokenSource lifetime = new();
+    private ComicScriptDraft? source;
+    private Guid sceneId, panelId;
+    private bool busy, confirmUndo;
+    private string? error, status;
+    private ComicEditorialProposal? proposal;
+    private ComicEditorialPreview? preview;
+    private ComicContinuityWorkspace? continuity;
+    private ComicScriptScene? Scene => Draft.Scenes.SingleOrDefault(scene => scene.Id == sceneId);
+    private ComicScriptPanel? Panel => Scene?.Panels.SingleOrDefault(panel => panel.Id == panelId);
+    private bool IsFinalPanel => Scene == Draft.Scenes.LastOrDefault() && Panel is { } panel && panel == Scene!.Panels.LastOrDefault();
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(Draft, source)) return;
+        source = Draft;
+        sceneId = Scene?.Id ?? Draft.Scenes.FirstOrDefault()?.Id ?? Guid.Empty;
+        panelId = Panel?.Id ?? Scene?.Panels.FirstOrDefault()?.Id ?? Guid.Empty;
+        ClearResult();
+    }
+
+    private void SelectScene()
+    {
+        panelId = Scene?.Panels.FirstOrDefault()?.Id ?? Guid.Empty;
+        ClearResult();
+    }
+
+    private void ClearResult()
+    {
+        (proposal, preview, continuity, error, status, confirmUndo) = (null, null, null, null, null, false);
+    }
+
+    private Task ProposeAsync(ComicEditorialAction action) => RunAsync(async token =>
+    {
+        ClearResult();
+        var scope = new ComicEditorialScope(1, Draft.Revision, action, ProjectId, sceneId,
+            action == ComicEditorialAction.MakeSceneVisual ? null : panelId);
+        var proposed = await GenerationClient.ProposeEditorialAsync(ProjectId, scope, token);
+        token.ThrowIfCancellationRequested();
+        if (proposed.Scope != scope)
+            throw new GenerationApiException("La proposition ne correspond pas à la portée demandée.");
+        proposal = proposed;
+        await ReadPreviewAsync(proposed, token);
+    });
+
+    private Task RefreshPreviewAsync() => proposal is { } proposed
+        ? RunAsync(token => ReadPreviewAsync(proposed, token)) : Task.CompletedTask;
+
+    private async Task ReadPreviewAsync(ComicEditorialProposal proposed, CancellationToken token)
+    {
+        var result = await GenerationClient.PreviewEditorialAsync(ProjectId, proposed, token);
+        token.ThrowIfCancellationRequested();
+        if (result.Changes is not { Count: > 0 } || string.IsNullOrWhiteSpace(result.Version))
+            throw new GenerationApiException("L’aperçu n’a pas été confirmé.");
+        preview = result;
+    }
+
+    private Task CheckAsync() => RunAsync(async token =>
+    {
+        ClearResult();
+        var result = await GenerationClient.CheckEditorialContinuityAsync(ProjectId, Draft.Revision, sceneId, token);
+        token.ThrowIfCancellationRequested();
+        if (result.Version.ScriptRevision != Draft.Revision || result.Panels.Any(panel => panel.SceneId != sceneId))
+            throw new GenerationApiException("Le contrôle ne correspond pas à la scène enregistrée.");
+        continuity = result;
+    });
+
+    private Task ApplyAsync() => proposal is { } proposed && preview is { } result
+        ? RunAsync(async token =>
+        {
+            preview = null;
+            var saved = await GenerationClient.ApplyEditorialAsync(ProjectId, proposed, result.Version, token);
+            await AcceptSaveAsync(saved, proposed.Scope.ScriptRevision, "Proposition appliquée. Aucune image n’a été lancée.", token);
+        }, mutation: true) : Task.CompletedTask;
+
+    private Task UndoAsync() => confirmUndo ? RunAsync(async token =>
+    {
+        var revision = Draft.Revision;
+        var saved = await GenerationClient.UndoEditorialAsync(ProjectId, revision, token);
+        await AcceptSaveAsync(saved, revision, "Texte précédent restauré dans une nouvelle révision.", token);
+    }, mutation: true) : Task.CompletedTask;
+
+    private async Task AcceptSaveAsync(ComicScriptDraft saved, int previousRevision, string message, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (Draft.Revision != previousRevision || saved.Revision != previousRevision + 1 || saved.SchemaVersion != 1)
+            throw new GenerationApiException("Le nouvel enregistrement n’a pas été confirmé. Rechargez le scénario.");
+        ClearResult();
+        source = saved;
+        await Saved.InvokeAsync(saved);
+        status = message;
+    }
+
+    private async Task RunAsync(Func<CancellationToken, Task> action, bool mutation = false)
+    {
+        if (Locked || busy) return;
+        busy = true;
+        error = status = null;
+        var token = lifetime.Token;
+        try
+        {
+            if (mutation) await MutationBusyChanged.InvokeAsync(true);
+            await action(token);
+        }
+        catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
+        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or JsonException)
+        { error = exception.Message; }
+        catch (OperationCanceledException)
+        { if (!token.IsCancellationRequested) error = "L’action n’a pas été confirmée. Rechargez avant de réessayer."; }
+        finally
+        {
+            busy = false;
+            if (mutation && !token.IsCancellationRequested) await MutationBusyChanged.InvokeAsync(false);
+        }
+    }
+
+    private string ScopeLabel(ComicEditorialScope scope) =>
+        scope.PanelId is null ? $"scène {Scene?.Order}" : $"scène {Scene?.Order}, case {Panel?.Order}";
+
+    private string FieldLabel(ComicEditorialDiff change) => change.Field switch
+    {
+        "ending" => "Fin du scénario",
+        "dialogue" => $"Case {change.PanelOrder}, réplique {change.LineOrder} ({Characters.FirstOrDefault(item => item.Id == change.SpeakerId)?.Name ?? change.SpeakerId})",
+        "imagePrompt" => $"Case {change.PanelOrder}, consigne visuelle",
+        "visibleAction" => $"Case {change.PanelOrder}, action visible",
+        _ => $"Case {change.PanelOrder}, instant représenté"
+    };
+
+    private static string ApprovalLabel(string state) => state switch
+    {
+        "willInvalidate" => "l’approbation actuelle ne sera plus valable ; une nouvelle approbation sera nécessaire.",
+        "consumed" => "l’approbation actuelle a déjà été utilisée et ne pourra pas être réutilisée.",
+        "alreadyStale" => "une ancienne approbation est déjà obsolète.",
+        _ => "aucune approbation enregistrée pour ce storyboard."
+    };
+
+    private static string ArtworkLabel(ComicEditorialArtworkPanel panel) =>
+        $"{panel.Number} ({(panel.SelectedVersionId is null || panel.SelectedVersionId == Guid.Empty.ToString("D") ?
+            "image d’origine" : "variante sélectionnée")})";
+
+    private static int PanelOrder(ComicContinuityWorkspace check, Guid id) =>
+        check.Panels.Single(panel => panel.PanelId == id).PanelNumber;
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
+}

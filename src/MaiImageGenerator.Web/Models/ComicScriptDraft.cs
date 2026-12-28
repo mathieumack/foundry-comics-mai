@@ -8,7 +8,53 @@ public sealed record ComicScriptDraft
     public string? StoryPromise { get; set; }
     public string? Ending { get; set; }
     public List<ComicScriptScene> Scenes { get; init; } = [];
+
+    public static ComicScriptDraft Start(
+        string? idea, BoardTemplate template, GenerationResponse? board, IReadOnlyList<CharacterDraft> characters)
+    {
+        var source = board?.Panels.OrderBy(panel => panel.Number).ToArray();
+        var format = (board?.Template ?? template) switch
+        {
+            BoardTemplate.Storyline => ComicScriptFormat.Strip,
+            BoardTemplate.Dynamic1 or BoardTemplate.Dynamic2 => ComicScriptFormat.DynamicPage,
+            _ => ComicScriptFormat.Page
+        };
+        var count = source?.Length ?? (int)format;
+        var scene = new ComicScriptScene { Id = Guid.NewGuid(), Order = 1 };
+        var ids = characters.Select(character => character.Id).ToHashSet(StringComparer.Ordinal);
+        for (var index = 0; index < count; index++)
+        {
+            var panel = source?[index];
+            scene.Panels.Add(new()
+            {
+                Id = Guid.NewGuid(),
+                Order = index + 1,
+                ImagePrompt = panel?.Prompt,
+                Characters = panel?.CharacterIds.Distinct(StringComparer.Ordinal).Where(ids.Contains)
+                    .Select(id => new ComicScriptCharacter { CharacterId = id }).ToList() ?? []
+            });
+        }
+        return new()
+        {
+            Brief = new()
+            {
+                Idea = idea,
+                Format = count == (int)format ? format : ComicScriptFormat.Custom,
+                TargetPanelCount = count
+            },
+            Scenes = [scene]
+        };
+    }
 }
+
+public sealed record ComicScriptProposalRequest(
+    int SchemaVersion,
+    int Revision,
+    ComicScriptBrief Brief,
+    IReadOnlyList<string> CharacterIds,
+    ComicScriptProposalSummary? AlternativeTo = null);
+
+public sealed record ComicScriptProposalSummary(string StoryPromise, string Ending);
 
 public sealed class ComicScriptBrief
 {

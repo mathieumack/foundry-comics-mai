@@ -1,0 +1,449 @@
+@using System.Net
+@using System.Text.Json
+@implements IDisposable
+@inject GenerationApiClient GenerationClient
+
+<section class="pacing" aria-label="Variantes de rythme">
+    <h3>Variantes de rythme</h3>
+    <p class="hint">Comparez des pistes à partir des révisions enregistrées. Les modifications non enregistrées restent intactes.</p>
+    @if (error is not null)
+    {
+        <p role="alert" class="error">@error</p>
+    }
+    @if (busy)
+    {
+        <p role="status">Vérification des variantes de rythme…</p>
+    }
+    @if (Workspace.CanUndoPacing)
+    {
+        <p class="hint">Annuler rétablit le storyboard précédent, sans rétablir son approbation.</p>
+        <button type="button" class="btn quiet" disabled="@(!CanWrite)"
+                @onclick="UndoAsync">Annuler la dernière variante de rythme</button>
+    }
+    @if (options is null)
+    {
+        <button type="button" class="btn" disabled="@(busy || OtherBusy || !Active)" @ref="requestButton"
+                @onclick="RequestOptionsAsync">Proposer des variantes de rythme</button>
+    }
+    else
+    {
+        <h4 tabindex="-1" @ref="optionsHeading">Pistes à comparer</h4>
+        <div class="row-actions" role="group" aria-label="Choisir une variante à prévisualiser">
+            @foreach (var option in options.Options.OrderBy(option => option.Kind))
+            {
+                <button type="button" class="btn" disabled="@(busy || OtherBusy || !Active)"
+                        aria-pressed="@(comparison?.Option.Kind == option.Kind ? "true" : "false")"
+                        @onclick="() => PreviewAsync(option.Kind)">@KindLabel(option.Kind) · @option.PanelIds.Count case(s)</button>
+            }
+            <button type="button" class="btn quiet" disabled="@(busy || OtherBusy)" @onclick="Decline">Écarter les variantes</button>
+        </div>
+    }
+    @if (comparison is { } preview && comparisonSource is { } source)
+    {
+        var proposed = preview.Option.PanelIds;
+        var layout = preview.Layout;
+        var selectedIds = remaps.Values.ToHashSet();
+        var mapped = MappedPanels(preview);
+        var discard = UnmappedPanels(mapped, source);
+        var silent = mapped.LastOrDefault(id => SourcePanel(source, id)?.Dialogue is { Count: 0 });
+        var reveal = preview.Option.Kind == ComicPacingKind.Emotion && mapped.Length > 1 ? mapped[^2] : mapped[^1];
+        <h4 tabindex="-1" @ref="previewHeading">Aperçu : @KindLabel(preview.Option.Kind) · @TemplateLabel(preview.Option.Template)</h4>
+        <p class="hint">Aperçu uniquement. Le texte, les images et le lettrage restent inchangés. L’application crée de nouvelles révisions sans approbation.</p>
+        <dl>
+            <dt>Nombre de cases</dt>
+            <dd>@preview.OriginalOrder.Count → @mapped.Length. @CountAdvice(preview.Option.Kind)</dd>
+            <dt>Cadrage</dt>
+            <dd>@ShotAdvice(preview.Option.Kind)</dd>
+            <dt>Temps muet</dt>
+            <dd>
+                @if (silent != Guid.Empty)
+                {
+                    <span>@PanelLabel(source, silent) est déjà volontairement muette. @SilentAdvice(preview.Option.Kind)</span>
+                }
+                else
+                {
+                    <span>Aucune case retenue n’est explicitement muette. @SilentAdvice(preview.Option.Kind) Les dialogues restent inchangés.</span>
+                }
+            </dd>
+            <dt>Révélation suggérée</dt>
+            <dd>@PanelLabel(source, reveal). @RevealAdvice(preview.Option.Kind, mapped.Length)</dd>
+        </dl>
+        <div class="pacing-orders">
+            <div>
+                <h5>Ordre de lecture d’origine</h5>
+                <p class="hint">@(preview.FromStoryboard ? $"Storyboard enregistré v{source.Draft!.Revision}" : $"Scénario enregistré v{source.ScriptRevision}")</p>
+                @if (!preview.FromStoryboard && source.Draft is not null)
+                {
+                    <p class="hint">Le storyboard antérieur reste enregistré ; il n’est pas utilisé comme ordre de référence.</p>
+                }
+                <ol aria-label="Ordre de lecture d’origine">
+                    @foreach (var id in preview.OriginalOrder)
+                    {
+                        <li value="@preview.OriginalSlots[id]">@PanelLabel(source, id)</li>
+                    }
+                </ol>
+            </div>
+            <div>
+                <h5>Ordre de lecture proposé</h5>
+                <p class="hint">@(source.ReadingDirection == ComicReadingDirection.RightToLeft ? "De droite à gauche" : "De gauche à droite"), de haut en bas.</p>
+                <ol class="pacing-grid" role="list" aria-label="Ordre de lecture proposé"
+                    style="@($"grid-template-columns:repeat({layout.Columns}, minmax(0, 1fr));grid-template-rows:repeat({layout.Rows}, minmax(4rem, auto));")">
+                    @for (var index = 0; index < layout.Slots.Count; index++)
+                    {
+                        var slot = layout.Slots[index];
+                        var number = index + 1;
+                        var initial = index < proposed.Count ? proposed[index] : Guid.Empty;
+                        var id = remaps.GetValueOrDefault(number, initial);
+                        <li style="@($"grid-column:{slot.Column + 1}/span {slot.ColumnSpan};grid-row:{slot.Row + 1}/span {slot.RowSpan};")">
+                            @if (id == Guid.Empty)
+                            {
+                                <span>@number · Vide</span>
+                            }
+                            else
+                            {
+                                <span>@number · @PanelLabel(source, id)</span>
+                                @if (id != initial)
+                                {
+                                    <small>Correspondance choisie</small>
+                                }
+                                else
+                                {
+                                    var before = preview.OriginalSlots[id];
+                                    var change = preview.KeepsPosition(id, number) ? "Conservée à sa place"
+                                        : before == number ? "Disposition modifiée, même numéro" : $"Déplacée depuis {before}";
+                                    <small>@change</small>
+                                }
+                            }
+                        </li>
+                    }
+                </ol>
+            </div>
+        </div>
+        <h5>Cases sans correspondance</h5>
+        @if (discard.Length == 0)
+        {
+            <p>Aucune.</p>
+        }
+        else
+        {
+            <p>Choisissez une destination ou confirmez le retrait des cases listées du storyboard et de leurs notes de disposition. Le scénario reste intact.</p>
+            <ul>
+                @foreach (var id in discard)
+                {
+                    var panel = SourcePanel(source, id);
+                    var placement = source.Draft?.Placements.FirstOrDefault(item => item.PanelId == id);
+                    <li>
+                        <details>
+                            <summary>@PanelLabel(source, id)</summary>
+                            @if (panel?.VisualDescription is { Length: > 0 } visual)
+                            {
+                                <p>@visual</p>
+                            }
+                            @if (panel?.Dialogue is { Count: > 0 } dialogue)
+                            {
+                                <ul>
+                                    @foreach (var line in dialogue.OrderBy(line => line.Order))
+                                    {
+                                        <li>@line.Text</li>
+                                    }
+                                </ul>
+                            }
+                            else if (panel is not null)
+                            {
+                                <p>@(panel.Dialogue is null ? "Dialogue non précisé." : "Case volontairement muette.")</p>
+                            }
+                            @if (placement?.FramingNotes is { Length: > 0 } notes)
+                            {
+                                <p>Notes de cadrage enregistrées : @notes</p>
+                            }
+                            @if (placement?.TextSafeArea is not null)
+                            {
+                                <p>Zone de texte provisoire enregistrée.</p>
+                            }
+                        </details>
+                    </li>
+                }
+            </ul>
+        }
+        @if (!AllowChanges && !OtherBusy)
+        {
+            <p class="hint">Enregistrez vos modifications ou rechargez le storyboard avant d’appliquer ou d’annuler une variante.</p>
+        }
+        @if (preview.Unmapped.Any(id => SourcePanel(source, id) is not null))
+        {
+            <div class="row-actions" role="group" aria-label="Correspondances explicites">
+                @for (var index = 0; index < layout.Slots.Count; index++)
+                {
+                    var slot = index + 1;
+                    var replacement = remaps.GetValueOrDefault(slot);
+                    <label>
+                        Case @slot
+                        <select class="text" aria-label="@($"Correspondance pour la case {slot}")"
+                                disabled="@(!CanWrite)" value="@replacement"
+                                @onchange="args => SetRemap(slot, args.Value?.ToString())">
+                            <option value="@Guid.Empty">@(index < proposed.Count ? PanelLabel(source, proposed[index]) : "Vide")</option>
+                            @foreach (var candidate in preview.Unmapped.Where(id => SourcePanel(source, id) is not null &&
+                                (id == replacement || !selectedIds.Contains(id))))
+                            {
+                                <option value="@candidate">@PanelLabel(source, candidate)</option>
+                            }
+                        </select>
+                    </label>
+                }
+            </div>
+        }
+        @if (discard.Length > 0)
+        {
+            <label>
+                <input type="checkbox" aria-label="Confirmer le retrait des cases sans correspondance"
+                       disabled="@(!CanWrite)" @bind="confirmedDiscard" />
+                Je confirme le retrait du storyboard des cases sans correspondance listées.
+            </label>
+        }
+        <div class="row-actions">
+            <button type="button" class="btn primary" disabled="@(!CanWrite || discard.Length > 0 && !confirmedDiscard)"
+                    @onclick="ApplyAsync">Appliquer cette variante de rythme</button>
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public Guid ProjectId { get; set; }
+    [Parameter, EditorRequired] public ComicStoryboardWorkspace Workspace { get; set; } = null!;
+    [Parameter] public bool Active { get; set; }
+    [Parameter] public bool OtherBusy { get; set; }
+    [Parameter] public bool AllowChanges { get; set; }
+    [Parameter] public EventCallback<ApplyComicPacingRequest> Apply { get; set; }
+    [Parameter] public EventCallback<ComicPacingRevision> Undo { get; set; }
+
+    private const string Stale = "Ces variantes ne correspondent plus aux révisions enregistrées. Rechargez le storyboard et redemandez les variantes.";
+    private const string Invalid = "Les variantes reçues ne correspondent pas aux cases ou aux modèles pris en charge.";
+    private readonly CancellationTokenSource lifetime = new();
+    private (Guid ProjectId, ComicStoryboardWorkspace Workspace, bool Active) context;
+    private int contextVersion;
+    private ComicPacingOptions? options;
+    private ComicPacingComparison? comparison;
+    private ComicStoryboardWorkspace? comparisonSource;
+    private string? error;
+    private bool busy;
+    private readonly Dictionary<int, Guid> remaps = [];
+    private bool confirmedDiscard;
+    private bool CanWrite => Active && AllowChanges && !busy && !OtherBusy && Workspace?.PacingVersion is not null;
+    private ElementReference requestButton, optionsHeading, previewHeading;
+
+    protected override void OnParametersSet()
+    {
+        if (context.ProjectId == ProjectId && ReferenceEquals(context.Workspace, Workspace) && context.Active == Active)
+            return;
+
+        context = (ProjectId, Workspace, Active);
+        contextVersion++;
+        Clear();
+        error = null;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (focusTarget is { } target && Active)
+        {
+            focusTarget = null;
+            await (target switch { FocusTarget.Options => optionsHeading, FocusTarget.Preview => previewHeading, _ => requestButton }).FocusAsync();
+        }
+    }
+
+    private enum FocusTarget { Request, Options, Preview }
+    private FocusTarget? focusTarget;
+
+    private Task RequestOptionsAsync() => ReadAsync(
+        (projectId, source, token) => GenerationClient.GetPacingOptionsAsync(projectId, source.ScriptRevision, source.Draft?.Revision ?? 0, token),
+        (projectId, source, result) =>
+        {
+            if (result.ProjectId != projectId)
+                error = Invalid;
+            else if (!result.Matches(projectId, source))
+                error = Stale;
+            else if (!ComicPacingComparison.TryBuild(source, result, out _))
+                error = Invalid;
+            else
+            {
+                options = result;
+                focusTarget = FocusTarget.Options;
+            }
+        });
+
+    private Task PreviewAsync(ComicPacingKind kind) => options is not { } current ? Task.CompletedTask :
+        ReadAsync((projectId, _, token) => GenerationClient.GetComicStoryboardAsync(projectId, token),
+            (projectId, _, live) =>
+            {
+                if (live is null || !current.Matches(projectId, live) || current.PreviewVersion != live.PacingVersion)
+                {
+                    Clear();
+                    error = Stale;
+                }
+                else if (!ComicPacingComparison.TryBuild(live, current, out var validated))
+                {
+                    Clear();
+                    error = Invalid;
+                }
+                else
+                {
+                    comparisonSource = live;
+                    comparison = validated.Single(item => item.Option.Kind == kind);
+                    focusTarget = FocusTarget.Preview;
+                }
+            });
+
+    private async Task ReadAsync<T>(Func<Guid, ComicStoryboardWorkspace, CancellationToken, Task<T>> read,
+        Action<Guid, ComicStoryboardWorkspace, T> show)
+    {
+        if (!Active || busy || OtherBusy) return;
+        busy = true;
+        comparison = null;
+        remaps.Clear();
+        confirmedDiscard = false;
+        error = null;
+        var version = contextVersion;
+        var (projectId, source, _) = context;
+        var token = lifetime.Token;
+        try
+        {
+            var result = await read(projectId, source, token);
+            token.ThrowIfCancellationRequested();
+            if (version == contextVersion)
+                show(projectId, source, result);
+        }
+        catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
+        catch (GenerationApiException exception) when (version == contextVersion && exception.StatusCode == HttpStatusCode.Conflict)
+        {
+            Clear();
+            error = Stale;
+        }
+        catch (Exception exception) when (exception is GenerationApiException or JsonException or HttpRequestException)
+        {
+            if (version == contextVersion)
+                error = exception is JsonException ? Invalid : exception.Message;
+        }
+        catch (OperationCanceledException)
+        {
+            if (!token.IsCancellationRequested && version == contextVersion)
+                error = "La vérification n’a pas abouti. Réessayez.";
+        }
+        finally { busy = false; }
+    }
+
+    private void Decline()
+    {
+        Clear();
+        error = null;
+        focusTarget = FocusTarget.Request;
+    }
+
+    private void Clear()
+    {
+        options = null;
+        comparison = null;
+        comparisonSource = null;
+        remaps.Clear();
+        confirmedDiscard = false;
+        focusTarget = null;
+    }
+
+    private void SetRemap(int slot, string? value)
+    {
+        if (!CanWrite || comparison is not { } preview || comparisonSource is not { } source ||
+            !Guid.TryParse(value, out var panelId))
+            return;
+
+        if (panelId == Guid.Empty)
+            remaps.Remove(slot);
+        else if (preview.Unmapped.Contains(panelId) && SourcePanel(source, panelId) is not null &&
+            !remaps.Any(item => item.Key != slot && item.Value == panelId))
+            remaps[slot] = panelId;
+        confirmedDiscard = false;
+    }
+
+    private Guid[] MappedPanels(ComicPacingComparison preview) => Enumerable.Range(1, preview.Layout.Slots.Count)
+        .Select(slot => remaps.GetValueOrDefault(slot, slot <= preview.Option.PanelIds.Count ? preview.Option.PanelIds[slot - 1] : Guid.Empty))
+        .Where(id => id != Guid.Empty).ToArray();
+
+    private static Guid[] UnmappedPanels(Guid[] mapped, ComicStoryboardWorkspace source)
+    {
+        return source.SourcePanels.Select(panel => panel.PanelId)
+            .Union(source.Draft?.Placements.Select(panel => panel.PanelId) ?? [])
+            .Except(mapped).ToArray();
+    }
+
+    private Task ApplyAsync()
+    {
+        if (!CanWrite || comparison is not { } preview || comparisonSource is not { } source ||
+            source.PacingVersion is not { } version)
+            return Task.CompletedTask;
+
+        var discarded = UnmappedPanels(MappedPanels(preview), source);
+        return discarded.Length > 0 && !confirmedDiscard ? Task.CompletedTask :
+            Apply.InvokeAsync(new(new(source.ScriptRevision, source.Draft?.Revision ?? 0, version), preview.Option,
+                remaps.Select(item => new ComicPacingRemap(item.Value, item.Key)).ToArray(), discarded));
+    }
+
+    private Task UndoAsync() => CanWrite && Workspace.CanUndoPacing && Workspace.PacingVersion is { } version
+        ? Undo.InvokeAsync(new(Workspace.ScriptRevision, Workspace.Draft?.Revision ?? 0, version))
+        : Task.CompletedTask;
+
+    private static ComicStoryboardSourcePanel? SourcePanel(ComicStoryboardWorkspace source, Guid id) =>
+        source.SourcePanels.FirstOrDefault(panel => panel.PanelId == id);
+
+    private static string PanelLabel(ComicStoryboardWorkspace source, Guid id) =>
+        SourcePanel(source, id) is { } panel ? $"Scène {panel.SceneOrder}, case {panel.PanelOrder}" :
+            $"Case de l’ancien storyboard ({id:D})";
+
+    private static string TemplateLabel(BoardTemplate template) => template switch
+    {
+        BoardTemplate.Storyline => "Strip",
+        BoardTemplate.Dynamic1 => "Dynamique 1",
+        BoardTemplate.Dynamic2 => "Dynamique 2",
+        _ => "Classique"
+    };
+
+    private static string KindLabel(ComicPacingKind kind) => kind switch
+    {
+        ComicPacingKind.Fast => "Rapide",
+        ComicPacingKind.Suspense => "Suspense",
+        _ => "Émotion"
+    };
+
+    private static string CountAdvice(ComicPacingKind kind) => kind switch
+    {
+        ComicPacingKind.Fast => "Un strip resserre le passage entre l’ouverture et le dernier temps fort.",
+        ComicPacingKind.Suspense => "Réservez les cases intermédiaires à la montée de la tension.",
+        _ => "Conservez les étapes existantes pour laisser place aux réactions."
+    };
+
+    private static string ShotAdvice(ComicPacingKind kind) => kind switch
+    {
+        ComicPacingKind.Fast => "Situez l’action puis passez à un cadrage serré pour lire le geste sans détour.",
+        ComicPacingKind.Suspense => "Alternez un détail et un plan plus large ; utilisez la case large centrale, si occupée, pour retenir le regard.",
+        _ => "Donnez de la place à une réaction, puis rapprochez le cadre pour lire une expression."
+    };
+
+    private static string SilentAdvice(ComicPacingKind kind) => kind switch
+    {
+        ComicPacingKind.Fast => "Privilégiez un temps visuel bref plutôt qu’une pause prolongée.",
+        ComicPacingKind.Suspense => "Un temps sans réponse juste avant le dernier indice peut prolonger l’attente.",
+        _ => "Un temps calme peut laisser respirer une réaction."
+    };
+
+    private static string RevealAdvice(ComicPacingKind kind, int count) => count == 1
+        ? "La case unique porte le temps fort."
+        : kind switch
+        {
+            ComicPacingKind.Fast => "Gardez le temps fort dans la dernière case pour conclure le mouvement.",
+            ComicPacingKind.Suspense => "Retardez la révélation jusqu’à la dernière case pour conserver la tension.",
+            _ => "Placez la révélation avant la dernière case pour laisser la réaction conclure."
+        };
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
+}

@@ -1,0 +1,51 @@
+.storyboard-grid {
+    display: grid;
+    gap: .45rem;
+    list-style: none;
+    margin: 1rem 0;
+    padding: 0;
+}
+
+.storyboard-grid li {
+    position: relative;
+    min-width: 0;
+    border: 1px solid var(--cp-border-strong);
+    border-radius: .4rem;
+    background: var(--cp-surface-soft);
+}
+
+.storyboard-grid button, .storyboard-slot-label {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: 100%;
+    padding: .35rem;
+    border: 0;
+    border-radius: inherit;
+    color: var(--cp-text);
+    background: transparent;
+    overflow-wrap: anywhere;
+}
+
+.storyboard-grid button[aria-pressed="true"], .storyboard-grid button:focus-visible {
+    outline: 2px solid var(--cp-accent);
+    outline-offset: -2px;
+}
+
+.storyboard-safe-area {
+    position: absolute;
+    box-sizing: border-box;
+    border: 1px dashed var(--cp-accent);
+    background: var(--cp-accent-soft);
+    pointer-events: none;
+}
+
+.storyboard-mapping, .storyboard-area-fields {
+    margin-block: 1rem;
+}
+
+.storyboard-area-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+    gap: .5rem;
+}

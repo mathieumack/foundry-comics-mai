@@ -1,0 +1,25 @@
+.pacing {
+    margin-block: 1rem;
+}
+
+.pacing-orders {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+    gap: 1rem;
+}
+
+.pacing-grid {
+    display: grid;
+    gap: .35rem;
+    padding: 0;
+    list-style: none;
+}
+
+.pacing-grid li {
+    display: flex;
+    flex-direction: column;
+    padding: .35rem;
+    overflow-wrap: anywhere;
+    border: 1px solid currentColor;
+    border-radius: .3rem;
+}

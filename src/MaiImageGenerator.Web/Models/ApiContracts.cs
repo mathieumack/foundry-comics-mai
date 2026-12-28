@@ -24,6 +24,22 @@ public enum ProjectType
     Book
 }
 
+public sealed record GenerateBookPlanRequest(int ChapterCount, bool Kickoff = false);
+public sealed record RetryUnconfirmedBookKickoffRequest(string RequestId, bool Confirmed = false);
+
+public sealed record UpdateBookPlanRequest(IReadOnlyList<BookChapterRequest> Chapters);
+
+public sealed record BookChapterRequest(
+    string Id,
+    int Number,
+    string Title,
+    string Summary,
+    string CharacterEvents,
+    string Continuity,
+    string? Prose,
+    string? ImagePrompt,
+    IReadOnlyList<string>? CharacterIds = null);
+
 public sealed record BookPlanResponse(
     GenerationStatus Status,
     bool IsGenerating,
@@ -64,6 +80,43 @@ public sealed record ProjectCharacterResponse(
     string Name,
     IReadOnlyList<CharacterReferenceResponse> References);
 
+public sealed record ProjectCharacterRequest(string Name);
+
+public sealed record CreateBoardRequest(
+    string Title,
+    string? Description,
+    bool RewritePrompt,
+    BoardTemplate Template,
+    IReadOnlyList<PanelRequest> Panels,
+    Guid? ScaffoldId = null);
+
+public sealed record CreateGenerationRequest(
+    string Title,
+    string? Description,
+    string? Context,
+    bool RewritePrompt,
+    BoardTemplate Template,
+    IReadOnlyList<PanelRequest> Panels,
+    IReadOnlyList<CharacterRequest> Characters,
+    Guid? ScaffoldId = null);
+
+public sealed record CreateProjectScaffoldRequest(string StoryDescription, int PanelCount);
+
+public sealed record ProjectScaffoldResponse(
+    string Title,
+    string Description,
+    string Context,
+    IReadOnlyList<string> PanelPrompts,
+    IReadOnlyList<AiGenerationTrace>? Traces = null,
+    Guid? ScaffoldId = null);
+
+public sealed record PanelRequest(string Prompt, IReadOnlyList<string> CharacterIds);
+
+public sealed record CharacterRequest(
+    string Id,
+    string Name,
+    IReadOnlyList<string> ReferenceIds);
+
 public sealed record ReferenceUploadResponse(string ReferenceId, string FileName);
 
 public sealed record GenerationResponse(
@@ -90,7 +143,8 @@ public sealed record GenerationResponse(
     IReadOnlyList<CreativeExecutionResponse>? Executions = null,
     GenerationRunBudget? Budget = null,
     GenerationRunProvenance? Run = null,
-    int LetteringRevision = 0);
+    int LetteringRevision = 0,
+    Guid? ProjectId = null);
 
 public sealed record GenerationRunProvenance(ComicStoryboardApproval? StoryboardApproval, AcceptedVisualBible? VisualBible = null);
 
@@ -156,6 +210,9 @@ public sealed record PanelVersionResponse(
     PanelGenerationIssue? Issue,
     IReadOnlyList<AiGenerationTrace> Traces,
     DateTimeOffset CreatedAt);
+
+public sealed record CreatePanelAttemptRequest(
+    Guid AttemptId, long ExpectedRevision, bool Retry, string? Prompt = null, Guid? SourceVersionId = null);
 
 public sealed record SelectPanelVersionRequest(Guid CommandId, Guid VersionId, long ExpectedRevision);
 

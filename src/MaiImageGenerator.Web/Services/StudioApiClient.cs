@@ -91,6 +91,15 @@ public sealed class StudioApiClient(HttpClient http)
             ?? throw new GenerationApiException("La proposition de génération n'a pas été confirmée.");
     }
 
+    public async Task<StudioGenerationStatus> SelectVisualEntriesAsync(
+        Guid projectId, Guid proposalId, StudioVisualSelectionRequest request, CancellationToken token)
+    {
+        using var response = await http.PutAsJsonAsync($"{Path(projectId)}/generation-proposals/{proposalId:D}/visual-selection", request, token);
+        await EnsureGenerationSuccessAsync(response);
+        return await response.Content.ReadFromJsonAsync<StudioGenerationStatus>(token)
+            ?? throw new GenerationApiException("Le choix des entrées visuelles n'a pas été confirmé.");
+    }
+
     public async Task<StudioGenerationStatus> GenerationCommandAsync(Guid projectId, Guid proposalId, bool advance, CancellationToken token)
     {
         using var response = await http.PostAsync(
@@ -100,14 +109,24 @@ public sealed class StudioApiClient(HttpClient http)
             ?? throw new GenerationApiException("L'état de génération n'a pas été confirmé.");
     }
 
-    private static Task EnsureGenerationSuccessAsync(HttpResponseMessage response)
+    private static async Task EnsureGenerationSuccessAsync(HttpResponseMessage response)
     {
-        if (!response.IsSuccessStatusCode)
-            throw new GenerationApiException(response.StatusCode == System.Net.HttpStatusCode.Conflict
-                ? "Conflit de génération (HTTP 409) : actualisez pour vérifier. Si les révisions, la distribution ou la bible ont changé, demandez une nouvelle proposition (une planche entière pour les changements visuels). Ne renvoyez pas une opération incertaine."
-                : $"L'opération de génération n'a pas été confirmée (HTTP {(int)response.StatusCode}). Vérifiez le journal ; aucun renvoi automatique.",
+        if (response.IsSuccessStatusCode) return;
+        var body = response.StatusCode == System.Net.HttpStatusCode.Conflict ? await response.Content.ReadAsStringAsync() : "";
+        if (body.Contains("visual_selection_required", StringComparison.Ordinal) ||
+            body.Contains("visual_selection_invalid", StringComparison.Ordinal))
+            throw new GenerationApiException(
+                "Conflit de génération (HTTP 409) : choisissez et enregistrez les entrées visuelles de chaque case concernée avant de confirmer. Rien n'a été consenti ni lancé.",
                 response.StatusCode);
-        return Task.CompletedTask;
+        if (body.Contains("visual_reference_unavailable", StringComparison.Ordinal) ||
+            body.Contains("visual_reference_limit_exceeded", StringComparison.Ordinal))
+            throw new GenerationApiException(
+                "Conflit de génération (HTTP 409) : une référence visuelle choisie n'est plus rattachée ou dépasse la limite de 16 références par case. Corrigez la bible visuelle ou votre choix ; rien n'a été consenti ni lancé.",
+                response.StatusCode);
+        throw new GenerationApiException(response.StatusCode == System.Net.HttpStatusCode.Conflict
+            ? "Conflit de génération (HTTP 409) : actualisez pour vérifier. Si les révisions, la distribution ou la bible ont changé, demandez une nouvelle proposition (une planche entière pour les changements visuels). Ne renvoyez pas une opération incertaine."
+            : $"L'opération de génération n'a pas été confirmée (HTTP {(int)response.StatusCode}). Vérifiez le journal ; aucun renvoi automatique.",
+            response.StatusCode);
     }
 
     private static Task EnsureChangeSuccessAsync(HttpResponseMessage response)

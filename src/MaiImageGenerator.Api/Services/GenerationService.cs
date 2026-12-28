@@ -444,7 +444,8 @@ public sealed partial class GenerationService(
         document.PendingCommandId,
         document.Executions.ToArray(),
         document.Budget,
-        layer?.Revision ?? 0);
+        layer?.Revision ?? 0,
+        Guid.TryParse(document.ProjectId, out var projectId) ? projectId : null);
     }
 
     private static Uri PanelImageUri(GenerationDocument document, GenerationPanel panel) =>

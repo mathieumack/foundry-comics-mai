@@ -26,7 +26,6 @@
 </main>
 
 @code {
-    private const int MaxProjectsToScan = 32;
     private readonly CancellationTokenSource cancellation = new();
     private string? error, resolvedUri;
 
@@ -60,18 +59,30 @@
     private static string StudioPath(Guid projectId, Guid? boardId) =>
         boardId is { } board ? $"/studio/{projectId:D}?board={board:D}" : $"/studio/{projectId:D}";
 
-    // Older board links carry no project ID. Resolve it only from the caller's own library, never from the query string.
+    // The board is read through the owner-scoped API, which returns its project. Only boards saved before they carried
+    // that association fall back to the caller's own library, which is scanned completely (never a fixed prefix).
     private async Task OpenBoardAsync(Guid boardId)
     {
         try
         {
-            var projects = await GenerationClient.ListProjectsAsync(cancellation.Token);
-            foreach (var candidate in projects.Where(item => item.Type == ProjectType.Comic).Take(MaxProjectsToScan))
+            GenerationResponse? board = null;
+            try { board = await GenerationClient.GetAsync(boardId, cancellation.Token); }
+            catch (GenerationApiException exception) when (exception.StatusCode == System.Net.HttpStatusCode.NotFound) { }
+            if (board is { ProjectId: { } owned })
             {
-                var boards = await GenerationClient.ListBoardsAsync(candidate.ProjectId, cancellation.Token);
-                if (boards.All(item => item.GenerationId != boardId)) continue;
-                Navigation.NavigateTo(StudioPath(candidate.ProjectId, boardId), replace: true);
+                Navigation.NavigateTo(StudioPath(owned, boardId), replace: true);
                 return;
+            }
+            if (board is not null)
+            {
+                var projects = await GenerationClient.ListProjectsAsync(cancellation.Token);
+                foreach (var candidate in projects.Where(item => item.Type == ProjectType.Comic))
+                {
+                    var boards = await GenerationClient.ListBoardsAsync(candidate.ProjectId, cancellation.Token);
+                    if (boards.All(item => item.GenerationId != boardId)) continue;
+                    Navigation.NavigateTo(StudioPath(candidate.ProjectId, boardId), replace: true);
+                    return;
+                }
             }
             error = "Aucune histoire de votre bibliothèque ne contient cette planche.";
         }

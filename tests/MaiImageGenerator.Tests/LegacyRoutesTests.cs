@@ -45,19 +45,36 @@ public sealed class LegacyRoutesTests
     }
 
     [Fact]
-    public async Task OlderBoardLink_ResolvesTheOwnersProjectFromTheLibraryOnly()
+    public async Task OlderBoardLink_ResolvesTheOwnersProjectDirectly_WithoutScanningTheLibrary()
+    {
+        var api = new LibraryApi();
+        for (var index = 0; index < 60; index++) api.Projects.Add(Project(Guid.NewGuid(), ProjectType.Comic));
+        api.Projects.Add(Project(ProjectId, ProjectType.Comic));
+        api.Generations[BoardId] = Generation(BoardId, ProjectId);
+        await using var fixture = new Fixture(api, $"/boards/new?generationId={BoardId:D}");
+
+        await fixture.RenderAsync(generationId: BoardId);
+
+        Assert.Equal($"https://legacy.test/studio/{ProjectId:D}?board={BoardId:D}", fixture.Navigation.Uri);
+        Assert.Equal([$"GET /api/generations/{BoardId:D}"], api.Calls);
+    }
+
+    [Fact]
+    public async Task OlderBoardLink_ForABoardSavedBeforeItCarriedAProject_ScansTheWholeOwnLibrary()
     {
         var api = new LibraryApi();
         api.Projects.Add(Project(BookId, ProjectType.Book));
-        api.Projects.Add(Project(Guid.NewGuid(), ProjectType.Comic));
+        for (var index = 0; index < 40; index++) api.Projects.Add(Project(Guid.NewGuid(), ProjectType.Comic));
         api.Projects.Add(Project(ProjectId, ProjectType.Comic));
         api.Boards[ProjectId] = [Board(BoardId)];
+        api.Generations[BoardId] = Generation(BoardId, null);
         await using var fixture = new Fixture(api, $"/boards/new?generationId={BoardId:D}");
 
         await fixture.RenderAsync(generationId: BoardId);
 
         Assert.Equal($"https://legacy.test/studio/{ProjectId:D}?board={BoardId:D}", fixture.Navigation.Uri);
         Assert.All(api.Calls, call => Assert.StartsWith("GET ", call));
+        Assert.Equal(41, api.Calls.Count(call => call.EndsWith("/boards", StringComparison.Ordinal)));
         Assert.DoesNotContain(api.Calls, call => call.Contains(BookId.ToString("D"), StringComparison.Ordinal));
     }
 
@@ -75,18 +92,7 @@ public sealed class LegacyRoutesTests
         Assert.Contains("Aucune histoire de votre bibliothèque ne contient cette planche.", html);
         Assert.Contains("href=\"/projects\"", html);
         Assert.Contains("role=\"alert\"", html);
-    }
-
-    [Fact]
-    public async Task OlderBoardLink_ScansAtMostThirtyTwoComicProjects()
-    {
-        var api = new LibraryApi();
-        for (var index = 0; index < 40; index++) api.Projects.Add(Project(Guid.NewGuid(), ProjectType.Comic));
-        await using var fixture = new Fixture(api, $"/boards/new?generationId={BoardId:D}");
-
-        await fixture.RenderAsync(generationId: BoardId);
-
-        Assert.Equal(32, api.Calls.Count(call => call.EndsWith("/boards", StringComparison.Ordinal)));
+        Assert.Equal([$"GET /api/generations/{BoardId:D}"], api.Calls);
     }
 
     [Fact]
@@ -107,6 +113,10 @@ public sealed class LegacyRoutesTests
 
     private static GenerationSummaryResponse Board(Guid id) =>
         new(id, "Synthetic board", DateTimeOffset.UnixEpoch, GenerationStatus.Completed, null, 1, 1);
+
+    private static GenerationResponse Generation(Guid id, Guid? project) =>
+        new(id, "Synthetic board", null, null, DateTimeOffset.UnixEpoch, false, BoardTemplate.Standard, [],
+            GenerationStatus.Completed, 1, 1, [], null, null, ProjectId: project);
 
     public sealed class ProbeRoutes : LegacyRoutes
     {
@@ -182,6 +192,7 @@ public sealed class LegacyRoutesTests
     {
         public List<ProjectResponse> Projects { get; } = [];
         public Dictionary<Guid, GenerationSummaryResponse[]> Boards { get; } = [];
+        public Dictionary<Guid, GenerationResponse> Generations { get; } = [];
         public List<string> Calls { get; } = [];
         public bool Fails { get; set; }
 
@@ -192,6 +203,9 @@ public sealed class LegacyRoutesTests
             if (Fails) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
             if (path == "/api/projects") return Task.FromResult(Json(Projects));
             var segments = path.Split('/');
+            if (segments is ["", "api", "generations", var generation] && Guid.TryParse(generation, out var generationId))
+                return Task.FromResult(Generations.TryGetValue(generationId, out var found)
+                    ? Json(found) : new HttpResponseMessage(HttpStatusCode.NotFound));
             return segments is ["", "api", "projects", var id, "boards"] && Guid.TryParse(id, out var projectId)
                 ? Task.FromResult(Json(Boards.GetValueOrDefault(projectId) ?? []))
                 : throw new InvalidOperationException($"Unexpected synthetic route {request.Method} {path}");

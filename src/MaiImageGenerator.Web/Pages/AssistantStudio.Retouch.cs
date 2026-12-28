@@ -198,7 +198,7 @@ public partial class AssistantStudio
         if (!disposed && ProjectId == id) announcement = value;
     }
 
-    private bool HasUnsavedWork => busy || letteringDirty || !string.IsNullOrWhiteSpace(message) || uploadId is not null ||
+    private bool HasUnsavedWork => busy || letteringDirty || toolsDirty || !string.IsNullOrWhiteSpace(message) || uploadId is not null ||
         reformulationDrafts.Values.Any(value => !string.IsNullOrWhiteSpace(value)) ||
         ProjectId is null && !string.IsNullOrWhiteSpace(idea);
 
@@ -206,7 +206,7 @@ public partial class AssistantStudio
     {
         if (HasUnsavedWork && await Dialogs.Confirm(
             busy ? "Une opération est en cours. Quitter interrompt son suivi, sans annuler une action déjà enregistrée. Quitter ?"
-                : "Votre message, référence, reformulation de case ou lettrage est encore en brouillon. Quitter le Studio et abandonner ces brouillons ?",
+                : "Votre message, référence, reformulation de case, brouillon d'un outil de l'auteur ou lettrage est encore en brouillon. Quitter le Studio et abandonner ces brouillons ?",
             "Quitter le Studio", new ConfirmOptions { OkButtonText = "Quitter", CancelButtonText = "Rester" }) != true)
             context.PreventNavigation();
     }

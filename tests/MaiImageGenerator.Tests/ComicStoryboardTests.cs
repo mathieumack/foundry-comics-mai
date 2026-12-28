@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
 using MaiImageGenerator.Api.Contracts;
 using MaiImageGenerator.Api.Controllers;
@@ -5,10 +7,17 @@ using MaiImageGenerator.Api.Services;
 using MaiImageGenerator.Shared.Comics;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Data.Entities;
+using MaiImageGenerator.Web.Components;
+using MaiImageGenerator.Web.Services;
+using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Web;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using WebModels = MaiImageGenerator.Web.Models;
 
 namespace MaiImageGenerator.Tests;
 
@@ -225,30 +234,51 @@ public sealed class ComicStoryboardTests
     }
 
     [Fact]
-    public async Task SaveAndReload_OnlyUseStoryboardResource_AndKeepSourceDialogueOutOfTheDraft()
+    public async Task SaveAndReload_OnlyUseStoryboardResource_AndRenderSavedMappingAndSourceDialogue()
     {
         var project = Project(Script());
         var scriptJson = project.ComicScriptJson;
         var checkpoint = new Checkpoint();
         await using var db = Context(project, checkpoint);
         var service = new ComicStoryboardService(db);
+        var projectId = Guid.Parse(project.Id);
+        var requests = new List<HttpMethod>();
+        using var http = new HttpClient(new StoryboardHandler(async (message, token) =>
+        {
+            Assert.Equal($"/api/projects/{projectId:D}/comic-storyboard", message.RequestUri!.AbsolutePath);
+            requests.Add(message.Method);
+            if (message.Method == HttpMethod.Put)
+            {
+                var request = await message.Content!.ReadFromJsonAsync<ComicStoryboardSaveRequest>(token);
+                var saved = await service.SaveAsync(project, request!, token);
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(saved) };
+            }
 
-        var source = ComicStoryboardService.Read(project)!;
+            Assert.Equal(HttpMethod.Get, message.Method);
+            var reloaded = new ProjectDocument { ComicScriptJson = scriptJson, ComicStoryboardJson = checkpoint.Json };
+            return new(HttpStatusCode.OK) { Content = JsonContent.Create(ComicStoryboardService.Read(reloaded)) };
+        })) { BaseAddress = new Uri("https://studio.test") };
+        var client = new GenerationApiClient(http);
+
+        var source = (await client.GetComicStoryboardAsync(projectId, default))!;
         Assert.Null(source.Draft);
         Assert.Equal(0, checkpoint.Writes);
-        var placements = Placements(source);
-        var first = placements[0];
-        var second = placements[1];
-        ComicStoryboardPlacement[] edited =
-        [
-            second with { Slot = 1, FramingNotes = "Leave room above the kite", TextSafeArea = new(8, 12, 45, 28) },
-            first with { Slot = 2 },
-            .. placements.Skip(2)
-        ];
-        var saved = await service.SaveAsync(project, Request(source, BoardTemplate.Dynamic2, edited), default);
+        var draft = WebModels.ComicStoryboardMapping.Propose(source, null, WebModels.BoardTemplate.Dynamic2).Draft;
+        var first = draft.Placements[0];
+        var second = draft.Placements[1];
+        var edited = draft with
+        {
+            Placements =
+            [
+                second with { Slot = 1, FramingNotes = "Leave room above the kite", TextSafeArea = new(8, 12, 45, 28) },
+                first with { Slot = 2 },
+                .. draft.Placements.Skip(2)
+            ]
+        };
+        var saved = await client.SaveComicStoryboardAsync(projectId, source, edited, default);
         Assert.Equal(1, saved.Draft!.Revision);
         Assert.Equal(4, saved.Draft.ScriptRevision);
-        Assert.Equal(edited, saved.Draft.Placements.ToArray());
+        Assert.Equal(edited.Placements, saved.Draft.Placements.ToArray());
         Assert.DoesNotContain("Look at the kite", checkpoint.Json!, StringComparison.Ordinal);
         Assert.Equal("Look at the kite!", saved.SourcePanels[1].Dialogue![0].Text);
         Assert.Null(saved.SourcePanels[0].Dialogue);
@@ -257,11 +287,15 @@ public sealed class ComicStoryboardTests
         Assert.Empty(db.Generations.Local);
         Assert.Equal(1, checkpoint.Writes);
 
-        var reloaded = ComicStoryboardService.Read(
-            new ProjectDocument { ComicScriptJson = scriptJson, ComicStoryboardJson = checkpoint.Json })!;
-        Assert.Equal(edited, reloaded.Draft!.Placements.ToArray());
-        Assert.Equal("Look at the kite!", reloaded.SourcePanels[1].Dialogue![0].Text);
-        Assert.Equal(ComicReadingDirection.RightToLeft, reloaded.ReadingDirection);
+        var html = WebUtility.HtmlDecode(await RenderAsync(client, projectId));
+        Assert.Contains("Scénario v4 · Storyboard v1", html);
+        Assert.Contains("de droite à gauche", html);
+        Assert.Contains("1 · Scène 1, case 2", html);
+        Assert.Contains("grid-column:1/span 2;grid-row:1/span 1;", html);
+        Assert.Contains("left:8%;top:12%;width:45%;height:28%;", html);
+        Assert.Contains("Leave room above the kite", html);
+        Assert.Contains("Look at the kite!", html);
+        Assert.Equal(new[] { HttpMethod.Get, HttpMethod.Put, HttpMethod.Get }, requests);
     }
 
     [Fact]
@@ -276,11 +310,16 @@ public sealed class ComicStoryboardTests
         var panels = Placements(workspace);
         var saved = await service.SaveAsync(project, Request(workspace, BoardTemplate.Standard, panels), default);
         var originalStoryboard = checkpoint.Json;
+        var clientState = JsonSerializer.Deserialize<WebModels.ComicStoryboardWorkspace>(
+            JsonSerializer.Serialize(saved, JsonSerializerOptions.Web), JsonSerializerOptions.Web)!;
 
-        Assert.Equal(panels.Length, saved.Draft!.Placements.Count);
+        var proposal = WebModels.ComicStoryboardMapping.Propose(clientState, clientState.Draft, WebModels.BoardTemplate.Storyline);
+        Assert.Equal(panels.Skip(3).Select(panel => panel.PanelId), proposal.DiscardedPanelIds);
+        Assert.Equal(panels.Take(3).Select(panel => panel.PanelId), proposal.Draft.Placements.Select(panel => panel.PanelId));
+        Assert.Equal(panels.Length, clientState.Draft!.Placements.Count);
         Assert.Contains("do not lose this note", originalStoryboard!);
         var retained = panels.Take(3).ToArray();
-        var removed = panels.Skip(3).Select(panel => panel.PanelId).ToArray();
+        var removed = proposal.DiscardedPanelIds.ToArray();
 
         await Assert.ThrowsAsync<ArgumentException>(() =>
             service.SaveAsync(project, Request(saved, (BoardTemplate)999, retained, removed), default));
@@ -327,16 +366,17 @@ public sealed class ComicStoryboardTests
         await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() =>
             service.SaveAsync(project, Request(saved, BoardTemplate.Dynamic1, saved.Draft!.Placements), default));
         Assert.Equal(json, project.ComicStoryboardJson);
-        var stale = ComicStoryboardService.Read(project)!;
+        var stale = JsonSerializer.Deserialize<WebModels.ComicStoryboardWorkspace>(
+            JsonSerializer.Serialize(ComicStoryboardService.Read(project), JsonSerializerOptions.Web), JsonSerializerOptions.Web)!;
         Assert.Equal(5, stale.ScriptRevision);
         Assert.Equal(4, stale.Draft!.ScriptRevision);
 
-        var replacement = script.Scenes[0].Panels[0].Id;
-        var updated = stale.Draft.Placements
-            .Select(placement => placement.PanelId == missing.Id ? placement with { PanelId = replacement } : placement)
-            .ToArray();
-        Assert.Equal("do not lose this note", updated.Single(panel => panel.PanelId == initial.Placements[^1].PanelId).FramingNotes);
-        var request = new ComicStoryboardSaveRequest(1, 1, 5, BoardTemplate.Dynamic1, updated, [missing.Id]);
+        var remap = WebModels.ComicStoryboardMapping.Propose(stale, stale.Draft, stale.Draft.Template);
+        Assert.Equal([missing.Id], remap.DiscardedPanelIds);
+        Assert.Equal("do not lose this note", remap.Draft.Placements.Single(panel => panel.PanelId == initial.Placements[^1].PanelId).FramingNotes);
+        Assert.Equal(script.Scenes[0].Panels[0].Id, remap.Draft.Placements[^1].PanelId);
+        var updated = JsonSerializer.Deserialize<ComicStoryboardPlacement[]>(JsonSerializer.Serialize(remap.Draft.Placements))!;
+        var request = new ComicStoryboardSaveRequest(1, 1, 5, BoardTemplate.Dynamic1, updated, remap.DiscardedPanelIds);
 
         checkpoint.Reject = true;
         await Assert.ThrowsAsync<DbUpdateConcurrencyException>(() => service.SaveAsync(project, request, default));
@@ -351,10 +391,19 @@ public sealed class ComicStoryboardTests
     }
 
     [Fact]
-    public async Task MissingScriptHasNoWorkspace_AndUnauthenticatedRequestsNeverLookUpAProject()
+    public async Task MissingScriptRendersAnEmptyWorkspace_AndUnauthenticatedRequestsNeverLookUpAProject()
     {
         var projectId = Guid.NewGuid();
         Assert.Null(ComicStoryboardService.Read(new ProjectDocument()));
+        using var http = new HttpClient(new StoryboardHandler((request, _) =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Equal($"/api/projects/{projectId:D}/comic-storyboard", request.RequestUri!.AbsolutePath);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
+        })) { BaseAddress = new Uri("https://studio.test") };
+        var html = WebUtility.HtmlDecode(await RenderAsync(new GenerationApiClient(http), projectId));
+        Assert.Contains("Enregistrez d’abord votre scénario", html);
+        Assert.DoesNotContain("Enregistrer le storyboard", html);
 
         var controller = new ProjectsController(new HttpContextAccessor { HttpContext = new DefaultHttpContext() },
             null!, null!, null!, null!, null!);
@@ -365,33 +414,113 @@ public sealed class ComicStoryboardTests
     }
 
     [Fact]
-    public async Task Approval_UsesRevisionOnlyRequests_AndMarksThePersistedApprovalSubmittedWithoutCreatingWork()
+    public async Task GuidedActions_UseSeparateRevisionOnlyRequests_AndRenderThePersistedApprovalState()
     {
         var script = Script();
         foreach (var panel in script.Scenes.SelectMany(scene => scene.Panels))
             panel.VisibleAction = "A visible action.";
         var project = Project(script);
+        var projectId = Guid.Parse(project.Id);
         var checkpoint = new Checkpoint();
         await using var db = Context(project, checkpoint);
         var service = new ComicStoryboardService(db);
         var initial = ComicStoryboardService.Read(project)!;
         var saved = await service.SaveAsync(project, Request(initial, BoardTemplate.Dynamic2, Placements(initial)), default);
-        Assert.Null(saved.Draft!.Approval);
+        var guid = Guid.NewGuid();
+        using var http = new HttpClient(new StoryboardHandler(async (message, token) =>
+        {
+            var path = message.RequestUri!.AbsolutePath;
+            if (message.Method == HttpMethod.Get)
+            {
+                Assert.Equal($"/api/projects/{projectId:D}/comic-storyboard", path);
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(ComicStoryboardService.Read(project)) };
+            }
+            Assert.Equal(HttpMethod.Post, message.Method);
+            if (path.EndsWith("/approval", StringComparison.Ordinal))
+            {
+                Assert.Equal($"/api/projects/{projectId:D}/comic-storyboard/approval", path);
+                var request = await message.Content!.ReadFromJsonAsync<ApproveComicStoryboardRequest>(token);
+                Assert.Equal(new ApproveComicStoryboardRequest(4, 1, null), request);
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(await service.ApproveAsync(project, request!, token)) };
+            }
+            Assert.Equal($"/api/projects/{projectId:D}/guided-boards", path);
+            var submission = await message.Content!.ReadFromJsonAsync<CreateGuidedBoardRequest>(token);
+            var current = ComicStoryboardService.Read(project)!.Draft!;
+            Assert.Equal(new CreateGuidedBoardRequest(4, 1, current.Approval!.ApprovalId), submission);
+            project.ComicStoryboardJson = JsonSerializer.Serialize(current with { SubmittedApprovalId = submission!.ApprovalId }, JsonSerializerOptions.Web);
+            return new(HttpStatusCode.Created) { Content = JsonContent.Create(new { GenerationId = guid }) };
+        })) { BaseAddress = new Uri("https://studio.test") };
+        var client = new GenerationApiClient(http);
+
+        var unapproved = WebUtility.HtmlDecode(await RenderAsync(client, projectId));
+        Assert.Contains("Approuver cette révision", unapproved);
+        Assert.DoesNotContain("Illustrer le storyboard approuvé", unapproved);
         Assert.Equal(1, checkpoint.Writes);
 
-        var approved = await service.ApproveAsync(project, new ApproveComicStoryboardRequest(4, 1, null), default);
-        Assert.Equal(saved.Draft.Revision, approved.Draft!.Revision);
-        Assert.NotNull(approved.Draft.Approval);
-        Assert.Null(approved.Draft.SubmittedApprovalId);
+        var workspace = (await client.GetComicStoryboardAsync(projectId, default))!;
+        var approved = await client.ApproveComicStoryboardAsync(projectId, workspace.Draft!, default);
+        Assert.Equal(saved.Draft!.Revision, approved.Draft!.Revision);
         Assert.Equal(2, checkpoint.Writes);
         Assert.Empty(db.Generations.Local);
+        var approvedHtml = WebUtility.HtmlDecode(await RenderAsync(client, projectId));
+        Assert.Contains("Illustrer le storyboard approuvé", approvedHtml);
+        Assert.DoesNotMatch("disabled[^>]*>Illustrer le storyboard approuvé", approvedHtml);
+        var dirtyHtml = WebUtility.HtmlDecode(await RenderAsync(client, projectId, scriptDirty: true));
+        Assert.Contains("Enregistrez le scénario modifié", dirtyHtml);
+        Assert.Matches("disabled[^>]*>Illustrer le storyboard approuvé", dirtyHtml);
 
-        var approval = approved.Draft.Approval!;
-        project.ComicStoryboardJson = JsonSerializer.Serialize(
-            approved.Draft with { SubmittedApprovalId = approval.ApprovalId }, JsonSerializerOptions.Web);
-        var consumed = ComicStoryboardService.Read(project)!.Draft!;
-        Assert.Equal(approval.ApprovalId, consumed.SubmittedApprovalId);
-        Assert.Equal(approval.ApprovalId, consumed.Approval!.ApprovalId);
+        var board = await client.CreateGuidedBoardAsync(projectId, new(4, 1, approved.Draft.Approval!.ApprovalId), default);
+        Assert.Equal(guid, board.GenerationId);
+        var consumed = WebUtility.HtmlDecode(await RenderAsync(client, projectId));
+        Assert.Contains("Approuver un nouvel envoi de cette révision", consumed);
+        Assert.DoesNotContain("Illustrer le storyboard approuvé", consumed);
+    }
+
+    [Fact]
+    public async Task GuidedIllustration_ListsOnlyPlacedPanelsWithoutVisualsAndDisablesSubmission()
+    {
+        var script = Script();
+        script.Scenes[0].Panels[0].VisibleAction = "A kite rises.";
+        script.Scenes[0].Panels[1].DepictedInstant = "  ";
+        script.Scenes[0].Panels[2].ImagePrompt = "A child waves.";
+        var project = Project(script);
+        var projectId = Guid.Parse(project.Id);
+        await using var db = Context(project, new Checkpoint());
+        var service = new ComicStoryboardService(db);
+        var initial = ComicStoryboardService.Read(project)!;
+        var placements = Placements(initial).Take(3).ToArray();
+        var saved = await service.SaveAsync(project, Request(initial, BoardTemplate.Dynamic2, placements,
+            initial.SourcePanels.Skip(3).Select(panel => panel.PanelId).ToArray()), default);
+        await service.ApproveAsync(project, new(saved.ScriptRevision, saved.Draft!.Revision, null), default);
+        using var http = new HttpClient(new StoryboardHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                { Content = JsonContent.Create(ComicStoryboardService.Read(project)) })))
+            { BaseAddress = new Uri("https://studio.test") };
+
+        var html = WebUtility.HtmlDecode(await RenderAsync(new GenerationApiClient(http), projectId));
+
+        Assert.Contains("Avant d’illustrer, ajoutez une consigne visuelle", html);
+        Assert.Contains("Emplacement 2 · Scène 1, case 2", html);
+        Assert.DoesNotContain("Emplacement 1 · Scène 1, case 1", html);
+        Assert.DoesNotContain("Emplacement 3 · Scène 1, case 3", html);
+        Assert.DoesNotContain("Emplacement 4 ·", html);
+        Assert.Matches("disabled[^>]*>Illustrer le storyboard approuvé", html);
+    }
+
+    private static async Task<string> RenderAsync(GenerationApiClient client, Guid projectId, bool scriptDirty = false)
+    {
+        using var services = new ServiceCollection().AddLogging().AddSingleton(client)
+            .AddSingleton<Microsoft.JSInterop.IJSRuntime>(new UnusedJS()).BuildServiceProvider();
+        await using var renderer = new HtmlRenderer(services, services.GetRequiredService<ILoggerFactory>());
+        return await renderer.Dispatcher.InvokeAsync(async () =>
+            (await renderer.RenderComponentAsync<ComicStoryboardEditor>(ParameterView.FromDictionary(
+                new Dictionary<string, object?>
+                {
+                    [nameof(ComicStoryboardEditor.ProjectId)] = projectId,
+                    [nameof(ComicStoryboardEditor.Active)] = true,
+                    [nameof(ComicStoryboardEditor.ScriptDirty)] = scriptDirty,
+                    [nameof(ComicStoryboardEditor.Characters)] = new[] { new WebModels.CharacterDraft { Id = "eli", Name = "Eli" } }
+                }))).ToHtmlString());
     }
 
     private static ComicScriptDraft Script(int count = 5)
@@ -491,5 +620,18 @@ public sealed class ComicStoryboardTests
             Writes++;
             return ValueTask.FromResult(InterceptionResult<int>.SuppressWithResult(1));
         }
+    }
+
+    private sealed class StoryboardHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send)
+        : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            send(request, cancellationToken);
+    }
+
+    private sealed class UnusedJS : Microsoft.JSInterop.IJSRuntime
+    {
+        public ValueTask<T> InvokeAsync<T>(string identifier, object?[]? args) => throw new InvalidOperationException(identifier);
+        public ValueTask<T> InvokeAsync<T>(string identifier, CancellationToken token, object?[]? args) => throw new InvalidOperationException(identifier);
     }
 }

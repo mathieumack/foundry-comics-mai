@@ -182,7 +182,7 @@
                     @if (script is null)
                     {
                         <p>@(boards.Count > 0
-                            ? "Cette histoire n'a pas de scénario structuré (ancienne planche libre). Ses planches, versions, narration, lettrage et exports restent disponibles."
+                            ? "Cette histoire n'a pas de scénario structuré (ancienne planche libre). Ses planches, versions, narration, lettrage et exports restent disponibles. Les outils de l'auteur permettent d'écrire un scénario ou d'adapter une planche, ou de créer une nouvelle planche libre."
                             : "Le scénario n'est pas encore prêt. La préparation apparaît dans la conversation.")</p>
                     }
                     else
@@ -289,6 +289,8 @@
                                 Disabled="@(!boards.Any(b => b.Status == GenerationStatus.Completed) || boards.Any(b => b.Status is GenerationStatus.Pending or GenerationStatus.Processing))" />
                         </section>
                     }
+                    <StudioAuthorTools @key="project.ProjectId" Project="@project" Board="@board" BookPlan="@bookPlan" Locked="@(busy || generationLoading)"
+                                       DirtyChanged="ToolsDirtyChanged" Changed="ToolsChangedAsync" BoardSubmitted="ToolBoardSubmittedAsync" />
                 }
             </section>
             <section class="assistant-dock @(mobileExpanded ? "expanded" : "")" aria-label="Assistant">
@@ -419,6 +421,7 @@
                             <StudioGenerationCard @key="status.Proposal.Id" Status="@status"
                                 Busy="@(busy || generationLoading || generationError is not null)" VerifyOnly="@GenerationVerifyOnly(status)"
                                 Confirm="() => ConfirmStudioGenerationAsync(status)"
+                                SaveVisualSelection="request => SaveVisualSelectionAsync(status, request)"
                                 Continue="() => GenerationCommandAsync(status.Proposal.Id, true)" Verify="VerifyGenerationAsync" />
                         }
                         <button class="btn" type="button" disabled="@(busy || generationLoading)" @onclick="VerifyGenerationAsync">Actualiser le journal de génération (lecture seule)</button>

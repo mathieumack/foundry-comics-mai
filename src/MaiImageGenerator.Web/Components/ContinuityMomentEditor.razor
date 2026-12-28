@@ -1,0 +1,130 @@
+<fieldset disabled="@Disabled" class="continuity-moment">
+    <legend>@Label</legend>
+    <label class="field">
+        Lieu
+        <select class="text" @bind="Moment.LocationId" @bind:after="NotifyChanged">
+            <option value="">Non renseigné</option>
+            @foreach (var location in Source.Locations)
+            {
+                <option value="@location.Id">@location.Name</option>
+            }
+        </select>
+    </label>
+    <label class="field">
+        Moment
+        <input class="text" maxlength="160" @bind="Moment.Time" @bind:event="oninput" @bind:after="NotifyChanged" />
+    </label>
+    <label>
+        <input type="checkbox" checked="@(Moment.VisibleCharacters is not null)" @onchange="SetVisibleAsync" />
+        Renseigner les personnages visibles
+    </label>
+    @if (Moment.VisibleCharacters is { } visible)
+    {
+        <label class="field">
+            Ajouter un personnage visible
+            <select class="text" value="" @onchange="AddCharacterAsync">
+                <option value="">Choisir un personnage</option>
+                @foreach (var character in Source.Characters.Where(choice => !visible.Any(item => item.CharacterId == choice.Id)))
+                {
+                    <option value="@character.Id">@character.Name</option>
+                }
+            </select>
+        </label>
+        @if (visible.Count == 0)
+        {
+            <p class="hint">Aucun personnage visible.</p>
+        }
+        @foreach (var character in visible)
+        {
+            var name = Source.Characters.Single(choice => choice.Id == character.CharacterId).Name;
+            <fieldset @key="character.CharacterId">
+                <legend>@name</legend>
+                <label class="field">Position
+                    <select class="text" @bind="character.Position" @bind:after="NotifyChanged">@SideOptions</select>
+                </label>
+                <label class="field">Regard
+                    <select class="text" @bind="character.Gaze" @bind:after="NotifyChanged">@SideOptions</select>
+                </label>
+                <label class="field">Déplacement
+                    <select class="text" @bind="character.Movement" @bind:after="NotifyChanged">@SideOptions</select>
+                </label>
+                <label class="field">Tenue
+                    <input class="text" maxlength="160" @bind="character.Outfit" @bind:event="oninput" @bind:after="NotifyChanged" />
+                </label>
+                <label>
+                    <input type="checkbox" checked="@(character.HeldPropIds is not null)"
+                           @onchange="args => SetHeldAsync(character, args.Value is true)" />
+                    Renseigner les accessoires tenus
+                </label>
+                @if (character.HeldPropIds is { } held)
+                {
+                    <p class="hint">Aucun choix coché signifie qu’aucun accessoire n’est tenu.</p>
+                    <ul>
+                        @foreach (var prop in Source.Props)
+                        {
+                            <li>
+                                <label>
+                                    <input type="checkbox" checked="@held.Contains(prop.Id)"
+                                           @onchange="args => SetPropAsync(held, prop.Id, args.Value is true)" />
+                                    @prop.Name
+                                </label>
+                            </li>
+                        }
+                    </ul>
+                }
+                <button type="button" class="btn quiet" aria-label="@($"Retirer {name} des personnages visibles")"
+                        @onclick="() => RemoveCharacterAsync(visible, character)">Retirer ce personnage</button>
+            </fieldset>
+        }
+    }
+</fieldset>
+
+@code {
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+    [Parameter, EditorRequired] public ContinuityMoment Moment { get; set; } = null!;
+    [Parameter, EditorRequired] public ComicContinuityWorkspace Source { get; set; } = null!;
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public EventCallback Changed { get; set; }
+
+    private static readonly RenderFragment SideOptions = @<text>
+        <option value="">Non renseigné</option>
+        <option value="@ContinuitySide.Left">Gauche</option>
+        <option value="@ContinuitySide.Right">Droite</option>
+    </text>;
+
+    private Task NotifyChanged() => Changed.InvokeAsync();
+
+    private Task SetVisibleAsync(ChangeEventArgs args)
+    {
+        Moment.VisibleCharacters = args.Value is true ? [] : null;
+        return NotifyChanged();
+    }
+
+    private Task AddCharacterAsync(ChangeEventArgs args)
+    {
+        if (Moment.VisibleCharacters is not { } visible || args.Value is not string id ||
+            !Source.Characters.Any(choice => choice.Id == id) || visible.Any(character => character.CharacterId == id))
+            return Task.CompletedTask;
+        visible.Add(new() { CharacterId = id });
+        return NotifyChanged();
+    }
+
+    private Task RemoveCharacterAsync(List<ContinuityCharacter> visible, ContinuityCharacter character)
+    {
+        visible.Remove(character);
+        return NotifyChanged();
+    }
+
+    private Task SetHeldAsync(ContinuityCharacter character, bool known)
+    {
+        character.HeldPropIds = known ? [] : null;
+        return NotifyChanged();
+    }
+
+    private Task SetPropAsync(List<Guid> held, Guid propId, bool included)
+    {
+        if (included && !held.Contains(propId)) held.Add(propId);
+        else if (!included) held.Remove(propId);
+        return NotifyChanged();
+    }
+}

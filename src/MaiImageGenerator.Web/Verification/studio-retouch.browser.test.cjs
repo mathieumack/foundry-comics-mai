@@ -99,6 +99,20 @@ test("local Razor preview: journal keyboard/focus, accessible names, light/dark 
             assert.ok(tree.some(node => node.role?.value === "button" && node.name?.value === "Appliquer"));
             assert.ok(tree.some(node => node.role?.value === "button" && node.name?.value === "Modifier le lettrage de la planche"),
                 "The retained spatial lettering editor stays reachable from the Studio");
+            const authorTools = await evaluate(`(() => {
+                const buttons = [...document.querySelectorAll(".assistant-author-tools button[aria-controls]")];
+                return {
+                    labels: buttons.map(button => button.textContent.trim()),
+                    unresolved: buttons.filter(button => !document.getElementById(button.getAttribute("aria-controls"))).length,
+                    pressed: buttons.filter(button => button.getAttribute("aria-pressed") !== "false").length
+                };
+            })()`);
+            assert.deepEqual(authorTools.labels, ["Scénario", "Brouillon du storyboard", "Continuité", "Bible visuelle", "Planche libre", "Détails et traces IA"],
+                "Every focused author tool stays reachable under the conversation");
+            assert.equal(authorTools.unresolved, 0, "Each tool button controls an existing region");
+            assert.equal(authorTools.pressed, 0, "No tool is open until the author opens it");
+            for (const label of ["Scénario", "Planche libre", "Détails et traces IA"])
+                assert.ok(tree.some(node => node.role?.value === "button" && node.name?.value === label), `${label} has an accessible name`);
             const regenerate = tree.find(node => node.role?.value === "button" && node.name?.value === "Appliquer et régénérer");
             // Since the generation phase the Studio wires this action: it only prepares a separate paid confirmation.
             assert.ok(regenerate, "Apply and regenerate is a distinct action");

@@ -1,0 +1,175 @@
+@using System.Text.Json
+@using Microsoft.AspNetCore.Components.WebAssembly.Authentication
+@implements IDisposable
+@inject GenerationApiClient GenerationClient
+
+<section class="surface" aria-labelledby="free-board-heading">
+    <h2 id="free-board-heading" tabindex="-1">Planche libre</h2>
+    <p class="hint">Écrivez vous-même la consigne de chaque case, sans scénario ni storyboard approuvé et sans bible visuelle. Cet outil sert surtout aux histoires
+        créées avant le Studio. Les planches et versions déjà enregistrées sont conservées ; une nouvelle planche s'ajoute à la liste.</p>
+    @if (error is not null) { <p class="error" role="alert">@error</p> }
+    <fieldset disabled="@(Locked || submitting)">
+        <label class="field" for="free-board-title">Titre de la planche</label>
+        <input class="text" id="free-board-title" maxlength="200" value="@title" @oninput="SetTitleAsync" />
+        <label class="field" for="free-board-template">Mise en page</label>
+        <select class="text" id="free-board-template" value="@template" @onchange="ChangeTemplate">
+            <option value="@BoardTemplate.Standard">Classique · 6 cases</option>
+            <option value="@BoardTemplate.Storyline">Strip · 3 cases</option>
+            <option value="@BoardTemplate.Dynamic1">Dynamique · 5 cases</option>
+            <option value="@BoardTemplate.Dynamic2">Ouverture cinéma · 5 cases</option>
+        </select>
+        <label class="checkline"><input type="checkbox" checked="@rewrite" @onchange="SetRewriteAsync" />Enrichir les consignes avec MAI (appel au modèle de texte)</label>
+        @for (var index = 0; index < panels.Count; index++)
+        {
+            var number = index + 1;
+            var panel = panels[index];
+            <fieldset @key="panel">
+                <legend>Case @number</legend>
+                <label class="field" for="@($"free-board-panel-{number}")">Que se passe-t-il dans la case @number ?</label>
+                <textarea class="text" id="@($"free-board-panel-{number}")" rows="4" maxlength="@MaximumPromptLength"
+                          placeholder="Cadrage, action, décor…" value="@panel.Prompt"
+                          @oninput="args => SetPromptAsync(panel, args)"></textarea>
+                @if (Characters.Count > 0)
+                {
+                    <fieldset>
+                        <legend>Personnages présents dans la case @number</legend>
+                        @foreach (var character in Characters)
+                        {
+                            <label class="checkline">
+                                <input type="checkbox" id="@($"free-board-panel-{number}-character-{character.Id}")"
+                                       checked="@panel.CharacterIds.Contains(character.Id)"
+                                       @onchange="args => ToggleAsync(panel, character.Id, args)" />@character.Name
+                            </label>
+                        }
+                    </fieldset>
+                }
+            </fieldset>
+        }
+    </fieldset>
+    @if (confirming)
+    {
+        <div role="group" aria-labelledby="free-board-confirm">
+            <p id="free-board-confirm"><strong>Confirmation payante.</strong> Cette demande lance @panels.Count image(s) en une planche libre « @title.Trim() », avec les limites d'exécution existantes.
+                Une planche libre n'utilise ni storyboard approuvé ni bible visuelle. Les réservations ne sont pas une facture et aucun coût n'est promis.
+                Les images candidates ne sont pas sélectionnées à votre place.</p>
+            <button type="button" class="btn primary" disabled="@(Locked || submitting)" @onclick="SubmitAsync">Confirmer et lancer la planche libre</button>
+            <button type="button" class="btn quiet" disabled="@submitting" @onclick="() => confirming = false">Modifier la planche</button>
+        </div>
+    }
+    else
+    {
+        <button type="button" class="btn primary" disabled="@(Locked || submitting)" @onclick="RequestAsync">Préparer l'illustration libre</button>
+        <p class="hint">Rien n'est envoyé au fournisseur d'images avant la confirmation suivante.</p>
+    }
+    @if (submitting) { <p role="status">Envoi de la planche libre…</p> }
+</section>
+
+@code {
+    private const int MaximumPromptLength = 4000;
+
+    [Parameter, EditorRequired] public Guid ProjectId { get; set; }
+    [Parameter] public IReadOnlyList<CharacterDraft> Characters { get; set; } = [];
+    [Parameter] public bool Locked { get; set; }
+    [Parameter] public EventCallback<bool> DirtyChanged { get; set; }
+    [Parameter] public EventCallback<GenerationResponse> BoardSubmitted { get; set; }
+
+    private sealed class PanelDraft { public string Prompt = ""; public HashSet<string> CharacterIds = []; }
+
+    private readonly CancellationTokenSource lifetime = new();
+    private readonly List<PanelDraft> panels = [];
+    private string title = "";
+    private BoardTemplate template = BoardTemplate.Standard;
+    private bool rewrite, confirming, submitting, dirty;
+    private string? error;
+
+    protected override void OnInitialized() => Resize();
+
+    private void Resize()
+    {
+        var count = BoardTemplateDefinitions.Get(template).Slots.Count;
+        while (panels.Count > count) panels.RemoveAt(panels.Count - 1);
+        while (panels.Count < count) panels.Add(new());
+    }
+
+    private void ChangeTemplate(ChangeEventArgs args)
+    {
+        if (Enum.TryParse<BoardTemplate>(args.Value?.ToString(), out var chosen) && Enum.IsDefined(chosen))
+        {
+            template = chosen;
+            confirming = false;
+            Resize();
+        }
+    }
+
+    private static void Toggle(PanelDraft panel, string id, bool selected)
+    {
+        if (selected) panel.CharacterIds.Add(id);
+        else panel.CharacterIds.Remove(id);
+    }
+
+    private Task SetTitleAsync(ChangeEventArgs args) => Edit(() => title = args.Value?.ToString() ?? string.Empty);
+    private Task SetRewriteAsync(ChangeEventArgs args) => Edit(() => rewrite = args.Value is true);
+    private Task SetPromptAsync(PanelDraft panel, ChangeEventArgs args) => Edit(() => panel.Prompt = args.Value?.ToString() ?? string.Empty);
+    private Task ToggleAsync(PanelDraft panel, string id, ChangeEventArgs args) => Edit(() => Toggle(panel, id, args.Value is true));
+
+    private async Task Edit(Action change)
+    {
+        if (Locked || submitting) return;
+        change();
+        confirming = false;
+        if (!dirty)
+        {
+            dirty = true;
+            await DirtyChanged.InvokeAsync(true);
+        }
+    }
+
+    private Task RequestAsync()
+    {
+        error = Validate();
+        confirming = error is null;
+        return Task.CompletedTask;
+    }
+
+    private string? Validate()
+    {
+        if (string.IsNullOrWhiteSpace(title)) return "Donnez un titre à votre planche.";
+        var empty = panels.FindIndex(panel => string.IsNullOrWhiteSpace(panel.Prompt));
+        return empty >= 0 ? $"Décrivez la case {empty + 1} avant de lancer les images." : null;
+    }
+
+    private async Task SubmitAsync()
+    {
+        if (Locked || submitting || !confirming || Validate() is not null) return;
+        submitting = true;
+        error = null;
+        try
+        {
+            var requests = panels.Select(panel => new PanelRequest(panel.Prompt.Trim(), panel.CharacterIds.Order().ToArray())).ToArray();
+            var created = await GenerationClient.CreateBoardAsync(ProjectId,
+                new CreateBoardRequest(title.Trim(), null, rewrite, template, requests), lifetime.Token);
+            confirming = false;
+            panels.Clear();
+            title = "";
+            Resize();
+            dirty = false;
+            await DirtyChanged.InvokeAsync(false);
+            await BoardSubmitted.InvokeAsync(created);
+        }
+        catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
+        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or JsonException)
+        {
+            // The board may exist even when the response was lost: never replay it automatically.
+            confirming = false;
+            error = "L'envoi n'est pas confirmé. Vérifiez la liste des planches sauvegardées avant de relancer ; aucun renvoi automatique. " + exception.Message;
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        finally { submitting = false; }
+    }
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
+}

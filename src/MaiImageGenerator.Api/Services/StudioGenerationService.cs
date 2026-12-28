@@ -94,6 +94,10 @@ public sealed class StudioGenerationService(
             throw new StudioConflictException("submission_active");
         if (project.Type == ProjectType.Book)
             EnsureBookEligible(project, proposal.Scope, proposal.ChapterIds ?? []);
+        if (proposal.Scope == "board")
+            // The same deterministic resolution as dispatch, so no consent is stored for a selection that cannot be sent.
+            StudioVisualSelection.Resolve(project, ComicStoryboardService.Read(project)?.Draft ??
+                throw new StudioConflictException("storyboard_required"), proposal.VisualSelection);
         if (proposal.Scope == "panels")
         {
             var board = await gateway.ReadAsync(context, proposal.GenerationId, token) ?? throw new StudioNotFoundException();
@@ -113,6 +117,24 @@ public sealed class StudioGenerationService(
             return await StatusAsync(context, await FindAsync(context, token), proposal, token);
         }
         await DispatchAsync(context, project, proposal, proposal.Commands.FirstOrDefault(), token);
+        return await StatusAsync(context, project, proposal, token);
+    }
+
+    public async Task<StudioGenerationStatus> SelectVisualEntriesAsync(
+        StudioSessionContext context, Guid id, StudioVisualSelectionRequest request, CancellationToken token)
+    {
+        var project = await FindAsync(context, token);
+        var proposal = Find(project, id);
+        if (project.Type != ProjectType.Comic || proposal.Scope != "board")
+            throw new StudioConflictException("visual_selection_not_applicable");
+        // Consent is final: the entries sent with a confirmed proposal are never edited afterwards.
+        if (proposal.ConfirmedAt is not null) throw new StudioConflictException("generation_consent_already_recorded");
+        await EnsureCurrentAsync(project, proposal, token);
+        if (proposal.State != "Proposed") throw new StudioConflictException("generation_proposal_stale");
+        var draft = ComicStoryboardService.Read(project)?.Draft ?? throw new StudioConflictException("storyboard_required");
+        proposal = proposal with { VisualSelection = StudioVisualSelection.Validate(project, draft, request) };
+        Replace(project, proposal);
+        await SaveAsync(project, token);
         return await StatusAsync(context, project, proposal, token);
     }
 
@@ -217,8 +239,12 @@ public sealed class StudioGenerationService(
         if (proposal.ConfirmedAt is null)
         {
             var existing = proposal.Scope == "panels" ? await gateway.ReadAsync(context, proposal.GenerationId, token) : null;
-            return new(proposal, proposal.InputVersion == InputVersion(project) &&
-                (proposal.Scope != "panels" || existing?.Revision == proposal.BoardRevision) ? proposal.State : "Stale", existing);
+            var current = proposal.InputVersion == InputVersion(project) &&
+                (proposal.Scope != "panels" || existing?.Revision == proposal.BoardRevision);
+            var need = current && proposal.Scope == "board" && proposal.State == "Proposed" &&
+                ComicStoryboardService.Read(project)?.Draft is { } draft
+                ? StudioVisualSelection.Describe(project, draft, proposal.VisualSelection) : null;
+            return new(proposal, current ? proposal.State : "Stale", existing, VisualSelection: need);
         }
 
         var board = await gateway.ReadAsync(context, proposal.GenerationId, token);
@@ -468,7 +494,7 @@ public sealed class StudioGenerationService(
             item.State == "Confirmed" && item.ConfirmedAt is null)
             return false;
         if (item.Scope is "book_chapter" or "book_remaining" or "book_prose")
-            return item.GenerationId == Guid.Empty && item.PanelIds.Length == 0 &&
+            return item.GenerationId == Guid.Empty && item.PanelIds.Length == 0 && item.VisualSelection is null &&
                 item.Expected is { Script: null, VisualBible: null, Storyboard: null, BookPlan: >= 0 } &&
                 item.BoardRevision is null && item.Commands.Count == 0 && item.Budget is null &&
                 item.ChapterIds is { Length: > 0 and <= 30 } &&
@@ -482,7 +508,9 @@ public sealed class StudioGenerationService(
             item.PanelIds.Length is < 1 or > 8 || item.Images != item.PanelIds.Length ||
             item.Expected is not { Script: > 0, VisualBible: >= 0, Storyboard: > 0, BookPlan: null })
             return false;
-        if (item.Scope == "board") return item.Commands.Count == 0 && item.BoardRevision is null;
+        if (item.Scope == "board") return item.Commands.Count == 0 && item.BoardRevision is null &&
+            StudioVisualSelection.WellFormed(item.VisualSelection, item.PanelIds);
+        if (item.VisualSelection is not null) return false;
         return item.BoardRevision is >= 0 && item.Commands.Count == item.Images &&
             item.Commands.Select(command => command.Id).Distinct().Count() == item.Commands.Count &&
             item.Commands.Select(command => command.PanelNumber).Distinct().Count() == item.Commands.Count &&

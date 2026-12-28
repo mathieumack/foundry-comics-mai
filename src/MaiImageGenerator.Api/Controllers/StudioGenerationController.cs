@@ -21,6 +21,12 @@ public sealed class StudioGenerationController(
     public Task<IActionResult> Propose(Guid projectId, StudioGenerationRequest request, CancellationToken token) =>
         ExecuteAsync(projectId, async context => Ok(await generations.ProposeAsync(context, request, Guid.NewGuid(), token)));
 
+    [HttpPut("generation-proposals/{changeId:guid}/visual-selection")]
+    [RequestSizeLimit(8 * 1024)]
+    public Task<IActionResult> SelectVisualEntries(
+        Guid projectId, Guid changeId, StudioVisualSelectionRequest request, CancellationToken token) =>
+        ExecuteAsync(projectId, async context => Ok(await generations.SelectVisualEntriesAsync(context, changeId, request, token)));
+
     [HttpPost("changes/{changeId:guid}/confirm-generation")]
     [RequestSizeLimit(1024)]
     public Task<IActionResult> Confirm(Guid projectId, Guid changeId, CancellationToken token) =>

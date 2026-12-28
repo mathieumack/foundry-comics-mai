@@ -69,7 +69,8 @@ public sealed record GenerationResponse(
     string? PendingCommandId = null,
     IReadOnlyList<CreativeExecution>? Executions = null,
     GenerationRunBudget? Budget = null,
-    int LetteringRevision = 0);
+    int LetteringRevision = 0,
+    Guid? ProjectId = null);
 
 public sealed record GenerationRunResponse(
     string RunId,

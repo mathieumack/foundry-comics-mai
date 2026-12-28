@@ -1,0 +1,171 @@
+@using MaiImageGenerator.Web.Models
+
+<section class="assistant-author-tools" aria-labelledby="@HeadingId">
+    <h2 id="@HeadingId">Outils de l'auteur</h2>
+    <p class="hint">La conversation reste l'entrée principale. Ces outils ciblés couvrent ce qu'elle ne remplace pas encore :
+        @(IsBook ? "le plan du livre (nombre de chapitres, sans personnages) et les traces des requêtes."
+            : "le scénario complet (cadre, scènes, cases, dialogues), le storyboard et sa remise en page, les décisions de continuité, la bible visuelle, la planche libre et les traces des requêtes.")
+        Chaque modification enregistre ses propres révisions ; rien de payant ne démarre sans un bouton explicite.</p>
+    <div class="row-actions" role="group" aria-label="Choisir un outil">
+        @foreach (var (key, label) in Available)
+        {
+            <button type="button" class="btn quiet" aria-pressed="@(tool == key ? "true" : "false")" aria-controls="@PanelId(key)"
+                    disabled="@Locked" @onclick="() => ToggleAsync(key)">@label@(dirty.GetValueOrDefault(key) ? " · non enregistré" : "")</button>
+        }
+    </div>
+    @if (Locked) { <p role="status">Une opération de l'assistant est en cours : les outils sont verrouillés jusqu'à sa fin.</p> }
+    @if (IsBook)
+    {
+        <div id="@PanelId(AuthorTool.BookPlan)" hidden="@(tool != AuthorTool.BookPlan)" role="region" aria-label="Plan du livre">
+            @if (opened.Contains(AuthorTool.BookPlan))
+            {
+                <BookPlanTool @key="Project.ProjectId" ProjectId="Project.ProjectId" Locked="Locked" PlanChanged="NotifyChangedAsync" />
+            }
+        </div>
+        <div id="@PanelId(AuthorTool.Details)" hidden="@(tool != AuthorTool.Details)" role="region" aria-label="Détails et traces IA">
+            @if (opened.Contains(AuthorTool.Details))
+            {
+                <StudioBookTraces @key="Project.ProjectId" Project="Project" Plan="BookPlan" />
+            }
+        </div>
+    }
+    else
+    {
+        <div id="@PanelId(AuthorTool.Script)" hidden="@(tool != AuthorTool.Script)" role="region" aria-label="Scénario">
+            @if (opened.Contains(AuthorTool.Script))
+            {
+                <ComicScriptEditor @key="Project.ProjectId" ProjectId="Project.ProjectId" Active="@(tool == AuthorTool.Script)"
+                                   PacingScriptRevision="pacingScriptRevision" Locked="Locked" Idea="@Project.SourceIdea"
+                                   Template="@(Board?.Template ?? BoardTemplate.Standard)" Characters="characters" SourceBoard="Board"
+                                   DirtyChanged="value => SetDirtyAsync(AuthorTool.Script, value)"
+                                   ContinueToStoryboard="() => OpenAsync(AuthorTool.Storyboard)" />
+            }
+        </div>
+        <div id="@PanelId(AuthorTool.Storyboard)" hidden="@(tool != AuthorTool.Storyboard)" role="region" aria-label="Brouillon du storyboard">
+            @if (opened.Contains(AuthorTool.Storyboard))
+            {
+                <ComicStoryboardEditor @key="Project.ProjectId" ProjectId="Project.ProjectId" Active="@(tool == AuthorTool.Storyboard)"
+                                       Characters="characters" ScriptDirty="dirty.GetValueOrDefault(AuthorTool.Script)"
+                                       VisualBibleDirty="dirty.GetValueOrDefault(AuthorTool.VisualBible)"
+                                       DirtyChanged="value => SetDirtyAsync(AuthorTool.Storyboard, value)"
+                                       PacingSaved="PacingSavedAsync" BoardSubmitted="BoardSubmitted"
+                                       OpenScript="() => OpenAsync(AuthorTool.Script)" />
+            }
+        </div>
+        <div id="@PanelId(AuthorTool.Continuity)" hidden="@(tool != AuthorTool.Continuity)" role="region" aria-label="Continuité">
+            @if (opened.Contains(AuthorTool.Continuity))
+            {
+                <ComicContinuityEditor @key="Project.ProjectId" ProjectId="Project.ProjectId" Active="@(tool == AuthorTool.Continuity)"
+                                       DirtyChanged="value => SetDirtyAsync(AuthorTool.Continuity, value)"
+                                       OpenScript="() => OpenAsync(AuthorTool.Script)" />
+            }
+        </div>
+        <div id="@PanelId(AuthorTool.VisualBible)" hidden="@(tool != AuthorTool.VisualBible)" role="region" aria-label="Bible visuelle">
+            @if (opened.Contains(AuthorTool.VisualBible))
+            {
+                <VisualBibleEditor @key="Project.ProjectId" ProjectId="Project.ProjectId" Characters="characters"
+                                   Active="@(tool == AuthorTool.VisualBible)"
+                                   DirtyChanged="value => SetDirtyAsync(AuthorTool.VisualBible, value)" />
+            }
+        </div>
+        <div id="@PanelId(AuthorTool.FreeBoard)" hidden="@(tool != AuthorTool.FreeBoard)" role="region" aria-label="Planche libre">
+            @if (opened.Contains(AuthorTool.FreeBoard))
+            {
+                <StudioFreeBoardTool @key="Project.ProjectId" ProjectId="Project.ProjectId" Characters="characters" Locked="Locked"
+                                     DirtyChanged="value => SetDirtyAsync(AuthorTool.FreeBoard, value)" BoardSubmitted="BoardSubmitted" />
+            }
+        </div>
+        <div id="@PanelId(AuthorTool.Details)" hidden="@(tool != AuthorTool.Details)" role="region" aria-label="Détails et traces IA">
+            @if (opened.Contains(AuthorTool.Details))
+            {
+                <StudioBoardTraces @key="(Project.ProjectId, Board?.GenerationId)" Project="Project" Board="Board" />
+            }
+        </div>
+    }
+</section>
+
+@code {
+    private enum AuthorTool { Script, Storyboard, Continuity, VisualBible, FreeBoard, BookPlan, Details }
+
+    [Parameter, EditorRequired] public ProjectResponse Project { get; set; } = default!;
+    [Parameter] public GenerationResponse? Board { get; set; }
+    [Parameter] public BookPlanResponse? BookPlan { get; set; }
+    [Parameter] public bool Locked { get; set; }
+    [Parameter] public EventCallback<bool> DirtyChanged { get; set; }
+    [Parameter] public EventCallback Changed { get; set; }
+    [Parameter] public EventCallback<GenerationResponse> BoardSubmitted { get; set; }
+
+    private readonly Dictionary<AuthorTool, bool> dirty = [];
+    private readonly HashSet<AuthorTool> opened = [];
+    private AuthorTool? tool;
+    private IReadOnlyList<CharacterDraft> characters = [];
+    private ProjectResponse? charactersFrom;
+    private int pacingScriptRevision;
+    private string HeadingId => $"author-tools-{Project.ProjectId:N}";
+    private bool IsBook => Project.Type == ProjectType.Book;
+    private static string PanelId(AuthorTool key) => $"author-tool-{key.ToString().ToLowerInvariant()}";
+
+    private IReadOnlyList<(AuthorTool Key, string Label)> Available => IsBook
+        ? [(AuthorTool.BookPlan, "Plan du livre"), (AuthorTool.Details, "Détails et traces IA")]
+        :
+        [
+            (AuthorTool.Script, "Scénario"), (AuthorTool.Storyboard, "Brouillon du storyboard"),
+            (AuthorTool.Continuity, "Continuité"), (AuthorTool.VisualBible, "Bible visuelle"),
+            (AuthorTool.FreeBoard, "Planche libre"), (AuthorTool.Details, "Détails et traces IA")
+        ];
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(charactersFrom, Project)) return;
+        if (charactersFrom?.ProjectId != Project.ProjectId)
+        {
+            dirty.Clear();
+            opened.Clear();
+            tool = null;
+            pacingScriptRevision = 0;
+        }
+        charactersFrom = Project;
+        characters = Project.Characters.Select(character =>
+        {
+            var draft = new CharacterDraft { Id = character.CharacterId, Name = character.Name };
+            draft.References.AddRange(character.References.Select(reference => new UploadedReference(reference.ReferenceId, reference.FileName)));
+            return draft;
+        }).ToArray();
+    }
+
+    private async Task ToggleAsync(AuthorTool key)
+    {
+        if (tool == key)
+        {
+            tool = null;
+            await NotifyChangedAsync();
+        }
+        else await OpenAsync(key);
+    }
+
+    private Task OpenAsync(AuthorTool key)
+    {
+        opened.Add(key);
+        tool = key;
+        return Task.CompletedTask;
+    }
+
+    private async Task SetDirtyAsync(AuthorTool key, bool value)
+    {
+        var was = dirty.GetValueOrDefault(key);
+        var anyBefore = dirty.Values.Any(item => item);
+        dirty[key] = value;
+        var any = dirty.Values.Any(item => item);
+        if (any != anyBefore) await DirtyChanged.InvokeAsync(any);
+        // A saved editor changed durable data; the Studio re-reads it so its canvas and overview are not stale.
+        if (was && !value) await NotifyChangedAsync();
+    }
+
+    private async Task PacingSavedAsync(int revision)
+    {
+        pacingScriptRevision = revision;
+        await NotifyChangedAsync();
+    }
+
+    private Task NotifyChangedAsync() => Changed.InvokeAsync();
+}
