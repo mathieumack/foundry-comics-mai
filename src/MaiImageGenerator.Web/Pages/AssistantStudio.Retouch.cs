@@ -199,13 +199,14 @@ public partial class AssistantStudio
     }
 
     private bool HasUnsavedWork => busy || !string.IsNullOrWhiteSpace(message) || uploadId is not null ||
+        reformulationDrafts.Values.Any(value => !string.IsNullOrWhiteSpace(value)) ||
         ProjectId is null && !string.IsNullOrWhiteSpace(idea);
 
     private async Task BeforeNavigationAsync(LocationChangingContext context)
     {
         if (HasUnsavedWork && await Dialogs.Confirm(
             busy ? "Une opération est en cours. Quitter interrompt son suivi, sans annuler une action déjà enregistrée. Quitter ?"
-                : "Votre message ou référence n'a pas encore été envoyé. Quitter le Studio ?",
+                : "Votre message, référence ou reformulation de case est encore en brouillon. Quitter le Studio et abandonner ces brouillons ?",
             "Quitter le Studio", new ConfirmOptions { OkButtonText = "Quitter", CancelButtonText = "Rester" }) != true)
             context.PreventNavigation();
     }

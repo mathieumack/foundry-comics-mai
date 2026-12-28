@@ -47,10 +47,12 @@
                 else
                 {
                     <h1>@project.Title</h1>
-                    <p>Choix initiaux : page de six cases · @(project.Context ?? "Ligne claire") · titre tiré de votre idée. Aucune image n'est générée par l'assistant.</p>
+                    <p>Choix initiaux : page de six cases · @(project.Context ?? "Ligne claire") · titre tiré de votre idée. L'assistant propose ; vous seul confirmez les images payantes.</p>
                     <p>Retouchez les textes, dialogues, descriptions des personnages, la distribution et la mise en page par la conversation.
                         Consultez les différences et l'état dans le journal : les retouches légères peuvent déjà être appliquées avec Annuler ; les propositions importantes demandent votre clic.
-                        Pour générer ou sélectionner des images, ouvrez l'Atelier classique.</p>
+                        Confirmez séparément les propositions payantes, puis conservez ou restaurez explicitement vos versions d'images.</p>
+                    <button class="btn" type="button" disabled="@(busy || generationLoading || generationError is not null || storyboard?.Draft is null)"
+                            @onclick="ProposeBoardAsync">Proposer une nouvelle planche payante</button>
                     @if (CanResumeIdea)
                     {
                         <p>Idée sauvegardée : @project.SourceIdea</p>
@@ -99,10 +101,33 @@
                             @foreach (var saved in boards) { <option value="@saved.GenerationId">@saved.Title</option> }
                         </select>
                         <p>@board?.CompletedPanelCount / @board?.PanelCount illustrations disponibles · @board?.FailedPanelCount échec(s)</p>
+                        @if (board?.Budget is { } currentBudget)
+                        {
+                            <p>Budget courant : @currentBudget.ReservedModelCalls / @currentBudget.MaxModelCalls appels réservés · @currentBudget.ReservedAttempts / @currentBudget.MaxAttempts tentatives réservées.
+                                Limite : @currentBudget.Deadline.ToString("u"). @currentBudget.StopReason Les réservations ne sont pas une facture. Une reprise ne remet pas ces limites à zéro.</p>
+                        }
+                        else { <p>Budget courant inconnu. Aucune disponibilité de reprise n'est garantie.</p> }
                         @if (board?.Panels.Any(panel => panel.ImageUri is not null) == true && board.Run?.StoryboardApproval is null)
                         { <p>Provenance des illustrations inconnue : impossible de les relier aux cases du scénario ; aucune absence d'impact n'est garantie.</p> }
                         <button class="btn" type="button" @onclick="() => OpenNarrationAsync()">Écouter</button>
                         <button class="btn" type="button" @onclick="OpenExportsAsync">Exporter</button>
+                        @if (board is not null)
+                        {
+                            var displayedBoardId = board.GenerationId;
+                            <details>
+                                <summary>Versions, sélection et nouvelles tentatives par case</summary>
+                                @foreach (var savedPanel in board.Panels)
+                                {
+                                    <StudioPanelVersions @key="(board.GenerationId, savedPanel.Number)" Panel="@savedPanel"
+                                        Busy="@(busy || generationLoading)" CanEdit="@(board.CanEditPanels && board.Status is not (GenerationStatus.Pending or GenerationStatus.Processing or GenerationStatus.Canceled))"
+                                        SelectionUncertain="@SelectionUncertain(savedPanel.Number)" PreviousSelection="@PreviousSelection(savedPanel.Number)"
+                                        Prompt="@ReformulationDraft(displayedBoardId, savedPanel.Number)"
+                                        PromptChanged="value => SetReformulationDraft(displayedBoardId, savedPanel.Number, value)"
+                                        Select="versionId => SelectVersionAsync(savedPanel.Number, versionId)"
+                                        Propose="ProposePanelAsync" Verify="VerifySelectionAsync" Available="ImageAvailableAsync" />
+                                }
+                            </details>
+                        }
                     }
                     @if (artworkError is not null) { <p role="alert" class="error">@artworkError</p> }
                     @if (narrationOpen && narrationSource is not null)
@@ -165,7 +190,12 @@
                                 else if (item.Type == "read.result") { <article><strong>Assistant</strong><StudioReadResult Data="@item.Data" /></article> }
                                 else if (item.Type == "change.result") { <article><p>Une retouche a été enregistrée. Son état actuel et ses différences sont dans l'<a href="#studio-history">historique des retouches</a>.</p></article> }
                                 else if (item.Type == "review.result") { <article><p>Lecture de la revue enregistrée uniquement. Les conseils disponibles et les actions explicites sont affichés sous l'historique.</p></article> }
-                                else if (item.Type == "job.updated") { <article><strong>Préparation</strong><p>@JobLabel(item.Data)</p><small>Scénario, personnages et storyboard · aucune illustration</small></article> }
+                                else if (item.Type == "job.updated" && item.Data.TryGetProperty("stage", out _)) { <article><strong>Préparation</strong><p>@JobLabel(item.Data)</p><small>Scénario, personnages et storyboard · aucune illustration</small></article> }
+                                else if (item.Type == "job.updated" && item.Data.TryGetProperty("generationProposalId", out _) ||
+                                    item.Type == "generation.proposed" && !turn.Events.Any(entry => entry.Type == "job.updated" && entry.Data.TryGetProperty("generationProposalId", out _)))
+                                { <article><strong>Illustrations</strong><p>@GenerationJobLabel(item.Data)</p><p>Consultez l'<a href="#studio-generation-history">historique des générations</a> pour vérifier et confirmer. Une proposition seule ne lance rien.</p></article> }
+                                else if (item.Type == "generation.reserved" && !turn.Events.Any(entry => entry.Type is "generation.proposed" or "job.updated"))
+                                { <article><strong>Illustrations</strong><p>Réservation sauvegardée, mais aucun résultat de proposition associé n'est confirmé. Actualisez pour vérifier ; aucune image ne démarre sur une simple lecture.</p></article> }
                                 else if (item.Type == "turn.error") { <article><strong>Assistant</strong><p>Le tour n'a pas abouti : @Text(item.Data, "code")</p></article> }
                                 else if (item.Type == "preparation.proposed")
                                 {
@@ -178,7 +208,7 @@
                                 else if (item.Type == "ui.action") { <article><button type="button" class="btn" @onclick="() => OpenActionAsync(item.Data)">@(Text(item.Data, "name") == "export" ? "Ouvrir l'export" : "Ouvrir la narration")</button></article> }
                             }
                             @if ((turn.InitialPreparationConsent || turn.PreparationConsent || turn.PreparationStageId is not null ||
-                                turn.Events.Any(e => e.Type == "preparation.reserved")) && !turn.Events.Any(e => e.Type == "job.updated"))
+                                turn.Events.Any(e => e.Type == "preparation.reserved")) && !turn.Events.Any(e => e.Type == "job.updated" && e.Data.TryGetProperty("stage", out _)))
                             {
                                 <article><strong>Préparation</strong><p>Consentement sauvegardé, mais aucun état de préparation associé n'est confirmé. Actualisez pour vérifier ; aucune nouvelle préparation ne sera lancée automatiquement.</p></article>
                             }
@@ -187,7 +217,7 @@
                 </div>
                 @if (project is not null)
                 {
-                    <button class="btn" type="button" disabled="@busy" @onclick="RefreshAsync">Actualiser la conversation et la préparation</button>
+                    <button class="btn" type="button" disabled="@busy" @onclick="RefreshAsync">Actualiser la conversation et les états sauvegardés</button>
                     @if (pendingTurn is not null && !busy)
                     {
                         <button class="btn" type="button" @onclick="RetryAsync">Vérifier ce tour sans nouvel appel</button>
@@ -196,9 +226,24 @@
                         @foreach (var selected in selections) { <button type="button" class="btn" @onclick="() => ToggleSelection(selected)">Retirer @SelectionLabel(selected)</button> }
                     </div>
                     <details class="assistant-history" open>
+                        <summary id="studio-generation-history">Historique des générations · @generationProposals.Count</summary>
+                        <p>Propositions et consentements persistants, y compris les tentatives demandées directement ici. Lire ou actualiser ne génère rien et ne sélectionne aucune image.</p>
+                        @if (generationLoading) { <p>Chargement des générations…</p> }
+                        @if (generationError is not null) { <p class="error" role="alert">@generationError</p> }
+                        @if (generationProposals.Count == 0 && !generationLoading && generationError is null) { <p>Aucune proposition de génération enregistrée.</p> }
+                        @foreach (var status in generationProposals)
+                        {
+                            <StudioGenerationCard @key="status.Proposal.Id" Status="@status"
+                                Busy="@(busy || generationLoading || generationError is not null)" VerifyOnly="@GenerationVerifyOnly(status)"
+                                Confirm="() => GenerationCommandAsync(status.Proposal.Id, false)"
+                                Continue="() => GenerationCommandAsync(status.Proposal.Id, true)" Verify="VerifyGenerationAsync" />
+                        }
+                        <button class="btn" type="button" disabled="@(busy || generationLoading)" @onclick="VerifyGenerationAsync">Actualiser le journal de génération (lecture seule)</button>
+                    </details>
+                    <details class="assistant-history" open>
                         <summary id="studio-history">Historique des retouches · @changes.Count / 64</summary>
                         <p>Journal persistant, du plus récent au plus ancien. Une proposition n'est pas appliquée ; une retouche appliquée n'est pas une approbation éditoriale.
-                            Aucune image n'est générée ou sélectionnée. Les limites du journal ne représentent pas une facturation.</p>
+                            Appliquer seul ne génère ni ne sélectionne d'image. Appliquer et régénérer prépare une confirmation payante séparée. Les limites du journal ne représentent pas une facturation.</p>
                         @if (journalLoading) { <p>Chargement du journal…</p> }
                         @if (journalError is not null) { <p class="error" role="alert">@journalError</p> }
                         @if (changes.Count == 0 && !journalLoading && journalError is null)
@@ -206,7 +251,7 @@
                         @foreach (var change in changes)
                         {
                             <StudioChangeCard @key="change.Id" Change="@change" Busy="@(busy || journalLoading || journalError is not null)"
-                                Command="action => ChangeAsync(change.Id, action)" />
+                                Command="action => ChangeAsync(change.Id, action)" ApplyAndRegenerate="() => ApplyAndRegenerateAsync(change.Id)" />
                         }
                     </details>
                     @if (showReview && script is not null)

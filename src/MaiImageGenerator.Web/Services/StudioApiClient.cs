@@ -66,6 +66,43 @@ public sealed class StudioApiClient(HttpClient http)
         await EnsureChangeSuccessAsync(response);
     }
 
+    public async Task<IReadOnlyList<StudioGenerationStatus>> GenerationsAsync(Guid projectId, CancellationToken token)
+    {
+        using var response = await http.GetAsync(Path(projectId) + "/generation-proposals", token);
+        await EnsureGenerationSuccessAsync(response);
+        var records = await response.Content.ReadFromJsonAsync<StudioGenerationStatus[]>(token);
+        return records is not null && records.All(item => item.Proposal is { } proposal &&
+            proposal.ProjectId == projectId && proposal.PanelIds is not null && proposal.Commands is not null)
+            ? records : throw new GenerationApiException("Le journal de génération reçu est invalide.");
+    }
+
+    public async Task<StudioGenerationProposal> ProposeGenerationAsync(Guid projectId, StudioGenerationRequest request, CancellationToken token)
+    {
+        using var response = await http.PostAsJsonAsync(Path(projectId) + "/generation-proposals", request, token);
+        await EnsureGenerationSuccessAsync(response);
+        return await response.Content.ReadFromJsonAsync<StudioGenerationProposal>(token)
+            ?? throw new GenerationApiException("La proposition de génération n'a pas été confirmée.");
+    }
+
+    public async Task<StudioGenerationStatus> GenerationCommandAsync(Guid projectId, Guid proposalId, bool advance, CancellationToken token)
+    {
+        using var response = await http.PostAsync(
+            $"{Path(projectId)}/changes/{proposalId:D}/{(advance ? "advance-generation" : "confirm-generation")}", null, token);
+        await EnsureGenerationSuccessAsync(response);
+        return await response.Content.ReadFromJsonAsync<StudioGenerationStatus>(token)
+            ?? throw new GenerationApiException("L'état de génération n'a pas été confirmé.");
+    }
+
+    private static Task EnsureGenerationSuccessAsync(HttpResponseMessage response)
+    {
+        if (!response.IsSuccessStatusCode)
+            throw new GenerationApiException(response.StatusCode == System.Net.HttpStatusCode.Conflict
+                ? "Conflit de génération (HTTP 409) : actualisez pour vérifier. Si les révisions, la distribution ou la bible ont changé, demandez une nouvelle proposition (une planche entière pour les changements visuels). Ne renvoyez pas une opération incertaine."
+                : $"L'opération de génération n'a pas été confirmée (HTTP {(int)response.StatusCode}). Vérifiez le journal ; aucun renvoi automatique.",
+                response.StatusCode);
+        return Task.CompletedTask;
+    }
+
     private static Task EnsureChangeSuccessAsync(HttpResponseMessage response)
     {
         if (!response.IsSuccessStatusCode)

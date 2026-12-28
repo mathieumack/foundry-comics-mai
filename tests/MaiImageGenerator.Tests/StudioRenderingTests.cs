@@ -237,8 +237,9 @@ public sealed partial class StudioRenderingTests
         Assert.Contains("Recorded reply", html);
         Assert.Contains("Préparation en cours", html);
         Assert.Equal(terminal, fixture.Field("pendingTurn") is null);
-        Assert.Equal($"GET /api/projects/{ProjectId:D}/assistant/turns/{original.ClientTurnId:D}",
-            Assert.Single(api.Calls.Skip(calls)));
+        Assert.Collection(api.Calls.Skip(calls),
+            call => Assert.Equal($"GET /api/projects/{ProjectId:D}/assistant/turns/{original.ClientTurnId:D}", call),
+            call => Assert.Equal($"GET /api/projects/{ProjectId:D}/assistant/generation-proposals", call));
         Assert.Equal(jsCalls, fixture.Js.Calls.Count);
         Assert.Single(fixture.Js.Requests);
         Assert.Null(fixture.Field("progressTask"));
@@ -516,6 +517,8 @@ public sealed partial class StudioRenderingTests
             Calls.Add($"{request.Method} {path}");
             if (path == "/api/assistant/capabilities")
                 return CapabilitiesFail ? new(HttpStatusCode.ServiceUnavailable) : Json(new StudioCapabilities(true, false));
+            if (request.Method == HttpMethod.Get && path.EndsWith("/assistant/generation-proposals", StringComparison.Ordinal))
+                return Json(Array.Empty<StudioGenerationStatus>());
             if (path.EndsWith("/assistant/changes", StringComparison.Ordinal))
                 return JournalFails ? new(HttpStatusCode.ServiceUnavailable) : Json(Changes.Select(change => new
                 {

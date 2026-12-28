@@ -172,6 +172,8 @@ builder.Services.AddScoped<IChangeAdapter, ScriptEditorialChangeAdapter>();
 builder.Services.AddScoped<IChangeAdapter, StoryboardLayoutChangeAdapter>();
 builder.Services.AddScoped<StudioChangeEngine>();
 builder.Services.AddScoped<StudioRetouchService>();
+builder.Services.AddScoped<IStudioGenerationGateway, StudioGenerationGateway>();
+builder.Services.AddScoped<StudioGenerationService>();
 builder.Services.AddScoped<ComicPacingService>();
 builder.Services.AddScoped<ComicStoryboardService>();
 builder.Services.AddScoped<ComicContinuityService>();

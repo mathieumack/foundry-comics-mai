@@ -1,0 +1,38 @@
+@implements IDisposable
+@inject GenerationApiClient Generation
+
+@if (data is not null) { <img class="studio-version-image" src="@data" alt="@Alt" /> }
+else if (error is not null)
+{
+    <p class="error">@error</p>
+    <button type="button" class="btn" @onclick="RetryAsync" aria-label="@($"Recharger l'aperçu : {Alt}")">Recharger cet aperçu</button>
+}
+else if (ImageUri is not null) { <p>Chargement de cette image…</p> }
+
+@code {
+    [Parameter] public Uri? ImageUri { get; set; }
+    [Parameter] public string Alt { get; set; } = "";
+    [Parameter] public EventCallback<string> Available { get; set; }
+    private readonly CancellationTokenSource cancellation = new();
+    private Uri? requested;
+    private string? data, error;
+    protected override async Task OnParametersSetAsync()
+    {
+        if (ImageUri is null || requested == ImageUri) return;
+        var uri = requested = ImageUri;
+        data = error = null;
+        try
+        {
+            var downloaded = await Generation.DownloadDataUrlAsync(uri, cancellation.Token);
+            if (cancellation.IsCancellationRequested || requested != uri) return;
+            data = downloaded;
+            await Available.InvokeAsync(uri.ToString());
+        }
+        catch (Microsoft.AspNetCore.Components.WebAssembly.Authentication.AccessTokenNotAvailableException exception) { exception.Redirect(); }
+        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException)
+        { if (!cancellation.IsCancellationRequested && requested == uri) error = "Cette image n'a pas pu être chargée. Les autres versions restent accessibles."; }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+    }
+    private Task RetryAsync() { requested = null; return OnParametersSetAsync(); }
+    public void Dispose() { cancellation.Cancel(); cancellation.Dispose(); }
+}

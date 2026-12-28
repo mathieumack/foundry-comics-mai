@@ -23,7 +23,7 @@ foreach (var item in cases)
     if (expected.Name is { } name) expectedNames.Add(name);
 }
 if (!new[] { "propose_panel_edit", "propose_dialogue_edit", "propose_editorial_change", "propose_character_look",
-    "propose_character_change", "attach_reference", "propose_layout_change", "check_continuity", "review_script" }
+    "propose_character_change", "attach_reference", "propose_layout_change", "check_continuity", "review_script", "request_generation" }
     .All(expectedNames.Contains))
     throw new InvalidDataException("Every retouch intent needs a replay case.");
 if (args.Length == 1)
@@ -84,7 +84,7 @@ foreach (var item in cases)
         // Text replacements are creative, but target identities, operations and indexes must match exactly.
         if (matching && actual.Kind == "intent")
             matching = expected.Arguments.EnumerateObject().Where(property =>
-                property.Name is not ("guidance" or "rationale" or "edits")).All(property =>
+                property.Name is not ("guidance" or "rationale" or "edits" or "reason")).All(property =>
                     actual.Arguments.TryGetProperty(property.Name, out var value) && value.GetRawText() == property.Value.GetRawText());
         await writer.WriteLineAsync(JsonSerializer.Serialize(new
         {

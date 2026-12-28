@@ -34,7 +34,12 @@ public sealed partial class GenerationService(
         string ownerId,
         ProjectDocument project,
         CreateGuidedBoardRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        CreateGuidedBoardAsync(ownerId, project, request, Guid.NewGuid(), cancellationToken);
+
+    internal Task<GenerationResponse> CreateGuidedBoardAsync(
+        string ownerId, ProjectDocument project, CreateGuidedBoardRequest request,
+        Guid reservedGenerationId, CancellationToken cancellationToken)
     {
         if (project.OwnerId != ownerId || BoardSubmissionLease.IsActive(project, DateTimeOffset.UtcNow))
             throw new DbUpdateConcurrencyException();
@@ -42,7 +47,7 @@ public sealed partial class GenerationService(
         var bible = VisualBibleService.Resolve(ownerId, project, request.VisualBible, draft.Approval!, panels);
         var continuity = ComicContinuityService.ResolveSubmission(project, draft.Approval!);
         return CreateBoardAsync(ownerId, project, new CreateBoardRequest(
-            project.Title, null, false, draft.Template, panels), draft, bible, continuity, cancellationToken);
+            project.Title, null, false, draft.Template, panels), draft, bible, continuity, cancellationToken, reservedGenerationId);
     }
 
     private async Task<GenerationResponse> CreateBoardAsync(
@@ -52,7 +57,8 @@ public sealed partial class GenerationService(
         ComicStoryboardDraft? approvedDraft,
         ResolvedVisualBible? bible,
         GenerationInputContinuity? continuity,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Guid? reservedGenerationId = null)
     {
         var validationErrors = GenerationRequestValidator.Validate(
             request,
@@ -78,7 +84,7 @@ public sealed partial class GenerationService(
         var now = DateTimeOffset.UtcNow;
         var document = new GenerationDocument
         {
-            Id = Guid.NewGuid().ToString("D"),
+            Id = (reservedGenerationId ?? Guid.NewGuid()).ToString("D"),
             OwnerId = ownerId,
             ProjectId = project.Id,
             SchemaVersion = 4,

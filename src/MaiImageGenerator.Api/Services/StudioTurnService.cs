@@ -18,13 +18,15 @@ public sealed class StudioActiveTurns
 public sealed class StudioTurnService(
     IStudioConversationStore store, IStudioTurnModel model, ComicPreparationService preparation,
     StudioActiveTurns active, IOptions<StudioOptions> options, TimeProvider clock,
-    ILogger<StudioTurnService> logger, StudioRetouchService retouch)
+    ILogger<StudioTurnService> logger, StudioRetouchService retouch, StudioGenerationService generation)
 {
     public async Task<StudioConversation> ReadAsync(StudioSessionContext context, CancellationToken token)
     {
         var project = await FindAsync(context, token);
         var saved = StudioConversationStore.Read(project);
         var changes = StudioChangeJournalStore.Read(project).Entries;
+        var generationStatuses = project.StudioGenerationJournalJson is null
+            ? [] : await generation.ReadAsync(context, token);
         var latest = saved.Turns.Any(turn => StageId(turn) is not null)
             ? (await preparation.ReadAsync(context, token))?.Kickoff : null;
         // Expired reservations are displayed as interrupted, never resumed by a read or a retry.
@@ -32,6 +34,22 @@ public sealed class StudioTurnService(
         {
             Turns = saved.Turns.Select(turn =>
             {
+                var reservedGeneration = turn.Events.SingleOrDefault(item => item.Type == "generation.reserved");
+                if (reservedGeneration is not null &&
+                    generationStatuses.SingleOrDefault(item => item.Proposal.Id ==
+                        reservedGeneration.Data.GetProperty("proposalId").GetGuid()) is { } generationStatus)
+                {
+                    if (!turn.Events.Any(item => item.Type == "generation.proposed"))
+                        turn = turn with { Events = turn.Events.Append(Event(turn.Events.Count + 1, "generation.proposed",
+                            new { proposalId = generationStatus.Proposal.Id })).ToArray() };
+                    turn = turn with { Events = turn.Events.Any(item => item.Type == "job.updated" &&
+                        item.Data.TryGetProperty("generationProposalId", out _))
+                        ? turn.Events.Select(item => item.Type == "job.updated" &&
+                            item.Data.TryGetProperty("generationProposalId", out _)
+                            ? Event(item.Sequence, item.Type, StudioGenerationService.JobCard(generationStatus)) : item).ToArray()
+                        : turn.Events.Append(Event(turn.Events.Count + 1, "job.updated",
+                            StudioGenerationService.JobCard(generationStatus))).ToArray() };
+                }
                 if (!turn.Events.Any(item => item.Type == "change.result") &&
                     turn.Events.SingleOrDefault(item => item.Type == "change.reserved") is { } reserved &&
                     changes.Any(entry => entry.Record.Id == reserved.Data.GetProperty("changeId").GetGuid()))
@@ -140,9 +158,20 @@ public sealed class StudioTurnService(
                 {
                     text = envelope.Kind == "clarification"
                         ? "Quel élément et quelle modification souhaitez-vous ?"
-                        : "Cette demande n'est pas prise en charge ici. Je travaille à partir des textes sauvegardés, pas des pixels des images ou des photos. Vous pouvez ajuster la description ; pour réessayer une image, utilisez l'Atelier classique. Aucune modification n'a été appliquée.",
+                        : "Cette demande n'est pas prise en charge ici. Je travaille à partir des textes sauvegardés, pas des pixels des images ou des photos. Vous pouvez ajuster la description ; pour réessayer une image, utilisez les contrôles de génération du Studio avec confirmation, ou l'Atelier classique. Aucune modification n'a été appliquée.",
                     kind = envelope.Kind
                 }, linked.Token);
+            else if (envelope.Name == "request_generation")
+            {
+                var proposalId = Guid.NewGuid();
+                await AppendAsync("generation.reserved", new { proposalId }, linked.Token);
+                var arguments = envelope.Arguments;
+                await generation.ProposeAsync(context,
+                    new(arguments.GetProperty("scope").GetString()!,
+                        arguments.GetProperty("panelIds").EnumerateArray().Select(id => id.GetGuid()).ToArray(),
+                        arguments.GetProperty("reason").GetString()!), proposalId, linked.Token);
+                await AppendAsync("generation.proposed", new { proposalId }, linked.Token);
+            }
             else if (StudioRetouchService.IsChange(envelope.Name))
             {
                 var changeId = Guid.NewGuid();
