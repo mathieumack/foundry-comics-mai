@@ -2,7 +2,7 @@
 
 Language: **English** | [Français](assistant-studio-spike.fr.md)
 
-**Decision: no-go for the unchanged native tool-calling integration.** The owner has directed the epic to proceed with a structured-intent fallback: the existing plain `ChatClient` returns typed intent JSON, and deterministic code validates and routes it to the change engine. This fallback is **adopted as the implementation direction, not proven sound by this spike**. The model reads and proposes; it never applies, generates, selects, approves or deletes. The [studio design](assistant-studio.md) remains proposed, not implemented.
+**Decision: no-go for the unchanged native tool-calling integration.** The owner has directed the epic to proceed with a structured-intent fallback: the existing plain `ChatClient` returns typed intent JSON, and deterministic code validates and routes it to the change engine. This fallback is **adopted as the implementation direction, not proven sound by this spike**. The model reads and proposes; it never applies, generates, selects, approves or deletes. The [studio design](assistant-studio.md) was proposed at phase 0; its later partial comic implementation and owner-authorized default activation do not change this historical native-integration decision.
 
 ## Method and scope
 

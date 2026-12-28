@@ -80,7 +80,7 @@ param speechNarrationEnabled bool = false
 param speechNarrationModel string = 'MAI-Voice-2.1-Flash'
 
 @description('Experimental comic Studio feature flag.')
-param assistantStudioEnabled bool = false
+param assistantStudioEnabled bool = true
 
 @description('Microsoft Foundry image deployment name')
 param foundryImageDeploymentName string

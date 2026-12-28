@@ -25,26 +25,76 @@ public sealed class StudioRenderingTests
     private static readonly Guid BoardId = Guid.Parse("33333333-3333-3333-3333-333333333333");
     private static readonly Guid SceneId = Guid.Parse("44444444-4444-4444-4444-444444444444");
     private static readonly Guid SecondPanelId = Guid.Parse("55555555-5555-5555-5555-555555555555");
+    private static readonly Guid BookId = Guid.Parse("77777777-7777-7777-7777-777777777777");
 
     [Fact]
     public async Task DisabledStudio_DoesNotReadProjectOrOpenStream()
     {
         await using var fixture = new Fixture(new FakeApi { Enabled = false });
         var root = await fixture.Render(ProjectId);
-        Assert.Contains("Studio indisponible", await fixture.Html(root));
+        var html = await fixture.Html(root);
+        Assert.Contains("Studio indisponible", html);
+        Assert.Matches($"href=\"/projects/{ProjectId:D}\"[^>]*>Atelier classique", html);
+        Assert.Contains("href=\"/new/book\"", html);
         Assert.Single(fixture.Api.Calls);
         Assert.Empty(fixture.Js.Requests);
     }
 
-    [Fact]
-    public async Task CapabilityFailure_DoesNotHideLegacyLibrary()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DisabledOrFailedCapability_KeepsClassicLibraryAndCreation(bool failed)
     {
-        await using var fixture = new Fixture(new FakeApi { CapabilitiesFail = true });
+        await using var fixture = new Fixture(new FakeApi { Enabled = false, CapabilitiesFail = failed });
         var root = await fixture.RenderProjects();
         var html = await fixture.Html(root);
         Assert.Contains("Synthetic story", html);
-        Assert.DoesNotContain("Ouvrir avec l'assistant", html);
+        Assert.Contains($"class=\"project-card-link\" href=\"/projects/{ProjectId:D}\"", html);
+        Assert.Contains("href=\"/new\"", html);
+        Assert.Contains("href=\"/new/book\"", html);
+        Assert.DoesNotContain("href=\"/studio", html);
         Assert.DoesNotContain("role=\"alert\"", html);
+        Assert.Equal(failed, html.Contains("Le Studio est indisponible", StringComparison.Ordinal));
+        Assert.All(fixture.Api.Calls, c => Assert.StartsWith("GET ", c));
+    }
+
+    [Theory]
+    [InlineData("/", false)]
+    [InlineData("/projects", false)]
+    [InlineData("/", true)]
+    [InlineData("/projects", true)]
+    public async Task EnabledCapability_PrefersStudioForComics_AndPreservesBookAndClassicEntries(string route, bool empty)
+    {
+        await using var fixture = new Fixture(new FakeApi { EmptyLibrary = empty, IncludeBook = true });
+        var root = await fixture.RenderProjects(route);
+        var html = await fixture.Html(root);
+        Assert.Contains("href=\"/studio\"", html);
+        Assert.Contains("href=\"/new/book\"", html);
+        if (!empty)
+        {
+            Assert.Contains($"class=\"project-card-link\" href=\"/studio/{ProjectId:D}\"", html);
+            Assert.Contains($"href=\"/projects/{ProjectId:D}\">Atelier classique", html);
+            Assert.Contains($"class=\"project-card-link\" href=\"/projects/{BookId:D}/book\"", html);
+            Assert.DoesNotContain($"href=\"/studio/{BookId:D}\"", html);
+        }
+        Assert.All(fixture.Api.Calls, c => Assert.StartsWith("GET ", c));
+        Assert.Empty(fixture.Js.Requests);
+    }
+
+    [Fact]
+    public async Task CapabilityFailureAfterProjectSwitch_ShowsUnavailableWithClassicFallback()
+    {
+        var api = new FakeApi();
+        await using var fixture = new Fixture(api);
+        var root = await fixture.Render(ProjectId);
+        api.CapabilitiesFail = true;
+        var next = Guid.Parse("66666666-6666-6666-6666-666666666666");
+        await fixture.ChangeProject(next);
+        var html = await fixture.Html(root);
+        Assert.Contains("Studio indisponible", html);
+        Assert.Matches($"href=\"/projects/{next:D}\"[^>]*>Atelier classique", html);
+        Assert.DoesNotContain("Synthetic moment", html);
+        Assert.Empty(fixture.Js.Requests);
     }
 
     [Fact]
@@ -395,8 +445,12 @@ public sealed class StudioRenderingTests
         public Task<HtmlRootComponent> Render(Guid? id) => renderer.Dispatcher.InvokeAsync(() =>
             renderer.RenderComponentAsync<AssistantStudio>(ParameterView.FromDictionary(new Dictionary<string, object?>
             { [nameof(AssistantStudio.ProjectId)] = id })));
-        public Task<HtmlRootComponent> RenderProjects() =>
-            renderer.Dispatcher.InvokeAsync(() => renderer.RenderComponentAsync<Projects>());
+        public Task<HtmlRootComponent> RenderProjects(string route = "/projects") =>
+            renderer.Dispatcher.InvokeAsync(() =>
+            {
+                Navigation.NavigateTo(route);
+                return renderer.RenderComponentAsync<Projects>();
+            });
         public Task ChangeProject(Guid id) => renderer.Dispatcher.InvokeAsync(() =>
             ((IComponent)Component!).SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?>
             { [nameof(AssistantStudio.ProjectId)] = id })));
@@ -429,7 +483,7 @@ public sealed class StudioRenderingTests
     }
     private sealed class FakeApi : HttpMessageHandler
     {
-        public bool Enabled = true, CapabilitiesFail, HasBoard, ImageFails, Pristine;
+        public bool Enabled = true, CapabilitiesFail, HasBoard, ImageFails, Pristine, EmptyLibrary, IncludeBook;
         public List<string> Calls { get; } = [];
         public CreateProjectRequest? Created;
         public StudioConversation Conversation = new(1, []);
@@ -457,7 +511,9 @@ public sealed class StudioRenderingTests
                 DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, Pristine ? [] : [new("ada", "Ada", [])]);
             if (path == "/api/projects" && request.Method == HttpMethod.Post)
             { Created = await request.Content!.ReadFromJsonAsync<CreateProjectRequest>(token); return Json(project); }
-            if (path == "/api/projects") return Json(new[] { project });
+            if (path == "/api/projects") return Json(EmptyLibrary ? Array.Empty<ProjectResponse>() : IncludeBook
+                ? [project, project with { ProjectId = BookId, Title = "Synthetic book", Type = ProjectType.Book }]
+                : new[] { project });
             if (path.StartsWith("/api/projects/", StringComparison.Ordinal) &&
                 path.Count(c => c == '/') == 3) return Json(project);
             if (path.EndsWith("/comic-script", StringComparison.Ordinal))

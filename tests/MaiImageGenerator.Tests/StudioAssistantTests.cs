@@ -357,10 +357,14 @@ public sealed class StudioAssistantTests
     }
 
     [Theory]
+    [InlineData(null)]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task HttpBoundaryFlagIsolationSseAndRateLimit(bool enabled)
+    public async Task HttpBoundaryFlagIsolationSseAndRateLimit(bool? enabledOverride)
     {
+        var options = new StudioOptions { RequestsPerMinutePerUser = 1 };
+        if (enabledOverride is { } configured) options.Enabled = configured;
+        var enabled = enabledOverride ?? true;
         var store = new MemoryStore();
         var model = new FakeModel("""{"kind":"intent","name":"get_overview","arguments":{}}""");
         var builder = WebApplication.CreateBuilder();
@@ -369,7 +373,7 @@ public sealed class StudioAssistantTests
         builder.Services.AddControllers().AddApplicationPart(typeof(StudioAssistantController).Assembly);
         builder.Services.Configure<ApiBehaviorOptions>(StudioAssistantController.ConfigureModelBinding);
         builder.Services.AddHttpContextAccessor();
-        builder.Services.AddSingleton(Options.Create(new StudioOptions { Enabled = enabled, RequestsPerMinutePerUser = 1 }));
+        builder.Services.AddSingleton(Options.Create(options));
         builder.Services.AddScoped(_ => Service(store, model));
         builder.Services.AddRateLimiter(StudioRateLimits.Configure);
         await using var app = builder.Build();
@@ -381,7 +385,13 @@ public sealed class StudioAssistantTests
         {
             using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
             var path = $"/api/projects/{store.Id}/assistant";
+            using var anonymousCapabilities = await http.GetAsync("/api/assistant/capabilities");
+            Assert.Equal(HttpStatusCode.Unauthorized, anonymousCapabilities.StatusCode);
             http.DefaultRequestHeaders.Add("X-MS-CLIENT-PRINCIPAL-ID", "spoof-test");
+            using var capabilities = await http.GetAsync("/api/assistant/capabilities");
+            capabilities.EnsureSuccessStatusCode();
+            using var capabilityJson = JsonDocument.Parse(await capabilities.Content.ReadAsStringAsync());
+            Assert.Equal(enabled, capabilityJson.RootElement.GetProperty("enabled").GetBoolean());
             using var forged = await http.PostAsJsonAsync(path + "/turns", new
             {
                 clientTurnId = Guid.NewGuid(),

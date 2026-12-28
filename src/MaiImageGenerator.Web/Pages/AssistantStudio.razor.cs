@@ -92,6 +92,7 @@ public partial class AssistantStudio
         exportOpen = narrationOpen = false;
         selections.Clear();
         loading = true;
+        enabled = false;
         error = null;
         try
         {

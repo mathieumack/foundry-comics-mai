@@ -2,7 +2,7 @@
 
 Langue : [English](assistant-studio-spike.md) | **Français**
 
-**Décision : no-go pour l'intégration native d'appel d'outils inchangée.** Le propriétaire demande de poursuivre l'epic avec un repli à intention structurée : le `ChatClient` simple existant renvoie une intention JSON typée, validée et routée par du code déterministe vers le moteur de changements. Ce repli est **l'orientation retenue, pas une solution dont la sûreté a été démontrée par ce spike**. Le modèle lit et propose ; il n'applique, ne génère, ne choisit, n'approuve ni ne supprime. La [conception du studio](assistant-studio.fr.md) reste proposée, non implémentée.
+**Décision : no-go pour l'intégration native d'appel d'outils inchangée.** Le propriétaire demande de poursuivre l'epic avec un repli à intention structurée : le `ChatClient` simple existant renvoie une intention JSON typée, validée et routée par du code déterministe vers le moteur de changements. Ce repli est **l'orientation retenue, pas une solution dont la sûreté a été démontrée par ce spike**. Le modèle lit et propose ; il n'applique, ne génère, ne choisit, n'approuve ni ne supprime. La [conception du studio](assistant-studio.fr.md) était proposée en phase 0 ; son implémentation BD partielle ultérieure et son activation par défaut autorisée par le propriétaire ne changent pas cette décision historique sur l'intégration native.
 
 ## Méthode et périmètre
 

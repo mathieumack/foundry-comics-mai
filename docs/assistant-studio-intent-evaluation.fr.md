@@ -10,8 +10,15 @@ incertain, non rejoué, et l'extension `env-owner` a renvoyé `get_overview` au 
 de `unsupported`. Deux réservations incertaines restent consommées avec un usage
 inconnu. Le propriétaire a ensuite autorisé le développement et les tests locaux
 de l'interface derrière le drapeau désactivé par défaut, sans autre appel modèle
-ni workflow métier réel. Cela ne modifie pas la décision du modèle et n'autorise
+ni workflow métier réel. Cette autorisation ne modifiait pas la décision du modèle et n'autorisait
 pas l'activation en production.
+
+**Décision de déploiement, 28 décembre 2026 :** le propriétaire a ensuite autorisé
+l'activation par défaut du Studio BD implémenté, en conservant les parcours
+classiques et livre. Cela remplace la restriction d'activation précédente,
+**pas** ce résultat NO-GO. Aucune nouvelle évaluation modèle ni aucun smoke test
+payant n'a été autorisé ou exécuté ; les mesures et réservations incertaines
+ci-dessous sont inchangées.
 
 Date : **27 décembre 2026**. Il s'agit d'un contrôle synthétique de routage sans
 exécution métier, pas d'une approbation des workflows backend ni d'une preuve de
@@ -267,9 +274,11 @@ leases de génération, reprise, annulation fournisseur, débit ou limites
 distribuées. Le modèle ne peut ni sélectionner une image, ni s'approuver, ni
 autoriser l'exécution.
 
-**Contrôle final du modèle : NO-GO.** Le propriétaire a autorisé la poursuite du
-développement et des tests locaux de l'interface derrière le drapeau désactivé
-par défaut, tandis que ce résultat continue de bloquer l'activation en production.
+**Contrôle final du modèle : NO-GO.** Lors de l'évaluation, le propriétaire a
+autorisé la poursuite du développement et des tests locaux derrière le drapeau
+désactivé par défaut, pas l'activation en production. La décision ultérieure du
+28 décembre autorise l'activation par défaut malgré ce résultat inchangé ; ce
+n'est pas une preuve de réussite du contrôle.
 L'autorisation complémentaire bornée est terminée. Toute nouvelle évaluation
 modèle nécessite une nouvelle autorisation ; les réservations restantes ne
 permettent pas de rejouer les appels incertains ni de traiter une preuve

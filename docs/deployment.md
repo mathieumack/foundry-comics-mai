@@ -4,11 +4,27 @@ Language: **English** | [Français](deployment.fr.md)
 
 This workflow provisions a billable educational environment solely for discovering Azure services and MAI models. It is not a production deployment recommendation. Read [requirements](requirements.md) and the [responsible AI FAQ](responsible-ai.md) first.
 
+## Studio rollout and product gates
+
+The experimental comic assistant flag `ASSISTANT_STUDIO_ENABLED` defaults to **true** in API options, `infra/main.bicepparam`, `infra/main.parameters.json`, `infra/main.bicep` and its active Container App module. It becomes the same API environment variable; no model, identity, role or resource is added. The Web obtains capability state from authenticated `/api/assistant/capabilities`, not a separately compiled flag. On **28 December 2026**, the owner authorized default activation of implemented capabilities. The historical [model gate remains NO-GO](assistant-studio-intent-evaluation.md): rollout is the owner's changed decision, not a passing reevaluation or a production-readiness claim.
+
+Primary comic creation and library cards now prefer Studio. Classic editing remains reachable for photos, retouching and image generation; books keep their wizard/editor until Studio parity exists. Flag off restores classic-only navigation and denies Studio API operations. A failed capability lookup displays unavailability and keeps classic navigation; direct Studio routes also retain fallback links. This is partial early delivery of [#147](https://github.com/mathieumack/foundry-comics-mai/issues/147), not editor retirement or completion of [#140](https://github.com/mathieumack/foundry-comics-mai/issues/140).
+
+For an explicit opt-out, set `ASSISTANT_STUDIO_ENABLED=false` in the selected azd environment before reviewed provisioning. GitHub Actions passes repository variable `ASSISTANT_STUDIO_ENABLED` with a `true` fallback when unset/empty; a literal `false` is preserved. An existing azd/process value of `false`, direct Bicep parameter override, or an API revision still configured with `false` can prevent activation. **Application-only `azd deploy` does not apply the Bicep setting**: normal reviewed provisioning must update the serving API revision. Do not copy deployment-specific configuration into source control.
+
+For API-only hosting, `AssistantStudio:Enabled` defaults to true; `AssistantStudio__Enabled=false` or JSON configuration can disable it when the flat `ASSISTANT_STUDIO_ENABLED` is absent. The flat setting takes precedence and rejects values other than true/false at startup. No live environment was changed or inspected by this activation change, and no new real-model campaign or paid smoke test was run.
+
+| Product gate | Normal deployment default | Availability and action boundaries |
+| --- | --- | --- |
+| Studio | `ASSISTANT_STUDIO_ENABLED=true` | Existing prompt deployment; authenticated capability; comic-only, seven registered operations. Preparation still requires consent. |
+| Dictation | `SPEECH_DICTATION_ENABLED=true` (unchanged) | Nine-region guard, configured model/API version, authenticated capabilities and supported browser. |
+| Narration | `SPEECH_NARRATION_ENABLED=true` (unchanged) | Fourteen-region guard, configured voice/model and authenticated capabilities; no autoplay. |
+
+No additional global product feature gate was identified for the existing deterministic change engine, classic editing, preparation, generation or exports. Their validation, explicit author commands, quotas and access checks remain unchanged. This does not enable debug endpoints, raw-content tracing, public networking or additional model/resource deployments.
+
+Optional API settings `AssistantStudio__RequestsPerMinutePerUser` (20; 1–60), `MaxOutputTokens` (2,048; 256–2,048), `MaxInputTokens` (13,000; 2,048–13,000), `DeadlineSeconds` (60; 5–60) and `HistoryTurns` (8; 0–8) can tune initial limits. The actual router uses one request and one operation, no SDK retries. Limits are per instance, not a distributed quota; the input check is conservatively byte-bounded. Invalid settings fail startup.
+
 ## Book kickoff rolling upgrade
-
-The experimental comic assistant flag `ASSISTANT_STUDIO_ENABLED` defaults to **false** in both azd parameter mappings and Bicep. It becomes the same API environment variable; no model, identity, role or resource is added. The Web obtains capability state from the authenticated `/api/assistant/capabilities` endpoint rather than a separately compiled flag. The owner authorized implementing/testing the shell with local synthetic overrides only; the [model gate remains NO-GO](assistant-studio-intent-evaluation.md) and production activation is blocked. Flag off hides Studio entry links and denies the Studio API; existing editors remain available even if capability lookup fails. No deployment or live idea-to-prepared-comic smoke test is part of this change.
-
-Optional API settings `AssistantStudio__RequestsPerMinutePerUser` (20; 1–60), `MaxOutputTokens` (2,048; 256–2,048), `MaxInputTokens` (13,000; 2,048–13,000), `DeadlineSeconds` (60; 5–60) and `HistoryTurns` (8; 0–8) can tune initial limits. The actual router uses one request and one operation, no SDK retries. Limits are per instance, not a distributed quota; the input check is conservatively byte-bounded. Invalid settings fail startup. Provisioning would be needed to apply a Bicep flag change, but it is not authorized here.
 
 Deploy the updated `bookplanjob`/Jobs consumer before enabling the updated API's book kickoff producer. The schema-1 message flag and document fields are additive: an older job ignores `Kickoff` and creates a plain plan, which the Web displays without a cast. Existing ordinary plans, chapters and photos require no migration. This ordering does not add infrastructure, a queue or a deployment workflow; see [book kickoff architecture](architecture.md#book-kickoff).
 
@@ -238,6 +254,7 @@ Check repository Actions variables after configuration:
 | `AZURE_CLIENT_ID` | The deployment identity's client/application ID. |
 | `EXISTING_ENTRA_CLIENT_ID` | Optional repository secret containing the authentication application client ID. When set, skip both Graph modules and manage redirects outside CD. |
 | `EXISTING_ENTRA_API_AUDIENCE` | Optional existing API identifier URI; defaults to `api://comics-<environment-name>`. Only used with an existing client ID. |
+| `ASSISTANT_STUDIO_ENABLED` | Optional Studio rollout override; unset/empty uses `true`, literal `false` opts out. |
 
 For example, copy the existing resource group without writing deployment identifiers into tracked files:
 

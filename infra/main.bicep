@@ -72,8 +72,8 @@ param speechNarrationRequested bool = true
 @description('Speech narration model selected by the configured voice suffix; not a model deployment.')
 param speechNarrationModel string = 'MAI-Voice-2.1-Flash'
 
-@description('Enable the experimental comic Studio. Disabled by default; legacy editors remain available.')
-param assistantStudioEnabled bool = false
+@description('Enable the experimental comic Studio by default. Set false to use classic editors only; book and classic editors remain available.')
+param assistantStudioEnabled bool = true
 
 // Generate unique suffix based on resource group
 var suffix = substring(uniqueString(resourceGroup().id, environmentName), 0, 3)
