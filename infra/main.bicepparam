@@ -12,6 +12,7 @@ param speechDictationModel = readEnvironmentVariable('SPEECH_DICTATION_MODEL', '
 param speechDictationApiVersion = readEnvironmentVariable('SPEECH_DICTATION_API_VERSION', '2025-10-15')
 param speechNarrationRequested = toLower(readEnvironmentVariable('SPEECH_NARRATION_ENABLED', 'true')) == 'true'
 param speechNarrationModel = readEnvironmentVariable('SPEECH_NARRATION_MODEL', 'MAI-Voice-2.1-Flash')
+param assistantStudioEnabled = toLower(readEnvironmentVariable('ASSISTANT_STUDIO_ENABLED', 'false')) == 'true'
 
 param apiContainerImage = readEnvironmentVariable(
 	'SERVICE_API_IMAGE_NAME',

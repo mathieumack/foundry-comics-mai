@@ -28,6 +28,9 @@ builder.Services.AddHttpClient("Bff", client =>
 	.ConfigureHandler([apiBaseUrl], [apiScope]));
 builder.Services.AddScoped(sp => new GenerationApiClient(
 	sp.GetRequiredService<IHttpClientFactory>().CreateClient("Bff")));
+builder.Services.AddScoped(sp => new StudioApiClient(
+    sp.GetRequiredService<IHttpClientFactory>().CreateClient("Bff")));
+builder.Services.AddScoped<StudioInitialTurn>();
 builder.Services.AddRadzenComponents();
 builder.Services.AddScoped<StoryDraftState>();
 builder.Services.AddScoped(sp => new SpeechApiClient(

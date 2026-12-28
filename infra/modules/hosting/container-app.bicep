@@ -79,6 +79,9 @@ param speechNarrationEnabled bool = false
 @description('Speech narration model used as the configured voice suffix.')
 param speechNarrationModel string = 'MAI-Voice-2.1-Flash'
 
+@description('Experimental comic Studio feature flag.')
+param assistantStudioEnabled bool = false
+
 @description('Microsoft Foundry image deployment name')
 param foundryImageDeploymentName string
 
@@ -214,6 +217,10 @@ resource containerApp 'Microsoft.App/containerApps@2025-07-01' = {
               {
                 name: 'Speech__Narration__Model'
                 value: speechNarrationModel
+              }
+              {
+                name: 'ASSISTANT_STUDIO_ENABLED'
+                value: assistantStudioEnabled ? 'true' : 'false'
               }
               {
                 name: 'Foundry__PromptModel'

@@ -2,9 +2,11 @@
 
 Language: **English** | [Français](assistant-studio.fr.md)
 
-**Proposed, not yet implemented.** The owner approved the target experience and decisions D1–D9 in [epic #140](https://github.com/mathieumack/foundry-comics-mai/issues/140). [Phase 0 (#141)](https://github.com/mathieumack/foundry-comics-mai/issues/141) publishes this reference; it does not implement an assistant, change engine, endpoint, feature flag or deployment. The owner directed later phases to use the structured-intent fallback after the [native tool-calling no-go](assistant-studio-spike.md).
+**Partially implemented epic; comic shell implemented behind a default-off flag.** The owner approved the target experience and decisions D1–D9 in [epic #140](https://github.com/mathieumack/foundry-comics-mai/issues/140). Phase 0 published this reference and the [native tool-calling no-go](assistant-studio-spike.md); phase 1 implemented the deterministic change engine. Phase 2 adds the [assistant backend and comic shell](architecture.md#studio-assistant-backend). The owner approved UI development and local synthetic testing while the separate [model evaluation remains NO-GO](assistant-studio-intent-evaluation.md), blocking production activation. The simulation below is not the product.
 
 Open the standalone [English simulation](assistant-studio-prototype.html) or [French simulation](assistant-studio-prototype.fr.html). These are scripted examples, not model behavior or a production client.
+
+**Phase-2 model gate: NO-GO.** The supplemental evaluation is complete; one injection case remains unobserved and the authority-refusal extension failed. Software authorization is enforced separately by principal/route-derived server context, not model compliance. The owner authorized disabled-flag UI development only, not new model calls or activation. See the [measured results](assistant-studio-intent-evaluation.md) and [implemented comic interaction](functional-guide.md#navigate-the-workshop).
 
 ## 1. Concept and motivation
 
@@ -85,7 +87,7 @@ The intended provider path remains the API's `Foundry:PromptModel`, `OpenAIClien
 
 ## 7. Proposed intent catalog
 
-The names below are the **intent registry names**: the same 20 names and exact argument schemas as [`tools.json`](../evaluations/assistant-tool-calling/v1/tools.json), now the contract for the typed intent the model returns. Later phases implement a deterministic intent router, **not native tools**. Where this page says the model has "tools" or a "tool" boundary, it means these registry operations. The [instruction draft](../evaluations/assistant-tool-calling/v1/instructions.txt) is the evaluated native-variant prompt, not a final intent prompt, and the intent output itself is not yet evaluated; see the [spike](assistant-studio-spike.md).
+The names below are the **epic intent catalog**: the same 20 names and exact argument schemas as [`tools.json`](../evaluations/assistant-tool-calling/v1/tools.json). Phase 2 implements a reduced seven-operation deterministic router, **not native tools**; the remaining operations belong to later phases. Where this page says the model has "tools" or a "tool" boundary, it means registry operations. The [instruction draft](../evaluations/assistant-tool-calling/v1/instructions.txt) remains the historical native-variant prompt, not the production envelope prompt. Structured-intent results are now reported in the separate [evaluation](assistant-studio-intent-evaluation.md); the reduced production variant remains NO-GO.
 
 | Intent | Adapter / responsibility | Level and phase |
 | --- | --- | --- |

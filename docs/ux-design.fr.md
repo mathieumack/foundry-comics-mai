@@ -6,7 +6,9 @@ Langue : [English](ux-design.md) | **Français**
 
 ### Orientation prévue : atelier conversationnel
 
-La [conception approuvée par le propriétaire](assistant-studio.fr.md) et la [simulation autonome](assistant-studio-prototype.fr.html) explorent une toile en lecture seule avec un assistant pour BD et livres. C'est **proposé, non implémenté**, sans remplacer le frontend actuel décrit ci-dessous. La [décision de phase 0](assistant-studio-spike.fr.md) indique un no-go natif et le repli à intention structurée demandé par le propriétaire ; les éditeurs existants restent un secours derrière un drapeau pendant la transition.
+La [conception approuvée par le propriétaire](assistant-studio.fr.md) et la [simulation autonome](assistant-studio-prototype.fr.html) explorent une toile en lecture seule avec un assistant pour BD et livres. La phase 2 implémente le Studio BD derrière un drapeau désactivé par défaut ; livres, retouches et demandes d’illustration restent des phases ultérieures. Le propriétaire a séparé le développement de l’activation : l’[évaluation du modèle reste NO-GO](assistant-studio-intent-evaluation.fr.md), bloquant l’activation en production mais pas les tests locaux synthétiques de l’interface. Les éditeurs existants restent accessibles.
+
+L’implémentation utilise environ 62/38 colonnes sur ordinateur, un panneau inférieur réduit/déplié sur écran étroit, des boutons de contexte natifs, des mentions `@` par nom exact, des réponses rapides, la dictée et la narration/l’export dans le Studio. Les images sauvegardées apparaissent sans attendre les cases en cours ; sélectionner n’applique aucun changement. Une seule région d’état polie hors conversation regroupe les annonces de l’assistant, de la dictée et de la narration ; l’unique journal de conversation ne diffuse pas de texte modèle partiel. Les contrôles ont une hauteur minimale de 44 px, des variables de thème, un focus visible et des règles de mouvement réduit. Les tests de rendu/cycle de vie sont déterministes et ne certifient pas l’usage avec lecteur d’écran ou auteurs réels.
 
 ### Palette approuvée
 

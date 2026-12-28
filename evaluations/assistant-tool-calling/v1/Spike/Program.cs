@@ -16,6 +16,12 @@ using OpenAI.Chat;
 using ChatMessage = Microsoft.Extensions.AI.ChatMessage;
 
 var mode = args.FirstOrDefault() ?? "shape";
+// Early dispatch has no dependency on new/deployed application classes.
+if (mode.StartsWith("envelope-", StringComparison.Ordinal))
+{
+    await EnvelopeReplay.Run(args);
+    return;
+}
 if (mode == "shape")
 {
     foreach (var type in new[] { typeof(AIAgent), typeof(ChatClientAgentRunOptions), typeof(ChatClient), typeof(AIFunctionFactory), typeof(OpenAIChatClientExtensions) })

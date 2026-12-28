@@ -73,10 +73,38 @@ builder.Services.AddHttpClient(MaiSpeechSynthesizer.HttpClientName, client => cl
 builder.Services.AddScoped<ISpeechSynthesizer, MaiSpeechSynthesizer>();
 builder.Services.AddScoped<INarrationPlanSource, NarrationPlanSource>();
 builder.Services.AddRateLimiter(SpeechRateLimits.Configure);
+builder.Services.AddOptions<StudioOptions>()
+    .Bind(builder.Configuration.GetSection("AssistantStudio"))
+    .PostConfigure(options =>
+    {
+        if (builder.Configuration["ASSISTANT_STUDIO_ENABLED"] is { } flag)
+        {
+            if (!bool.TryParse(flag, out var enabled))
+                throw new InvalidOperationException("ASSISTANT_STUDIO_ENABLED must be true or false.");
+            options.Enabled = enabled;
+        }
+    })
+    .Validate(options => options.RequestsPerMinutePerUser is >= 1 and <= 60 &&
+        options.MaxOutputTokens is >= 256 and <= 2048 && options.MaxInputTokens is >= 2048 and <= 13000 &&
+        options.DeadlineSeconds is >= 5 and <= 60 && options.HistoryTurns is >= 0 and <= 8,
+        "Assistant Studio configuration is invalid.")
+    .ValidateOnStart();
+builder.Services.AddRateLimiter(StudioRateLimits.Configure);
+builder.Services.AddSingleton<StudioActiveTurns>();
+builder.Services.AddScoped<IStudioConversationStore, StudioConversationStore>();
+builder.Services.AddScoped<StudioTurnService>();
+builder.Services.AddScoped<IStudioTurnModel>(services =>
+{
+    var foundry = services.GetRequiredService<IOptions<FoundryOptions>>().Value;
+    return new StudioTurnModel(CreateFoundryClient(services, new ClientRetryPolicy(0)).GetChatClient(foundry.PromptModel),
+        services.GetRequiredService<IOptions<StudioOptions>>());
+});
 builder.Services.Configure<Microsoft.AspNetCore.Mvc.ApiBehaviorOptions>(
     MaiImageGenerator.Api.Controllers.SpeechController.ConfigureModelBinding);
 builder.Services.Configure<Microsoft.AspNetCore.Mvc.ApiBehaviorOptions>(
     MaiImageGenerator.Api.Controllers.NarrationControllerBase.ConfigureModelBinding);
+builder.Services.Configure<Microsoft.AspNetCore.Mvc.ApiBehaviorOptions>(
+    MaiImageGenerator.Api.Controllers.StudioAssistantController.ConfigureModelBinding);
 
 builder.Services.AddGenerationBudgetOptions(builder.Configuration);
 builder.Services.AddOpenTelemetry().WithTracing(tracing => tracing.AddSource(OperationTelemetry.SourceName));

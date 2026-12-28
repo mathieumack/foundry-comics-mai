@@ -6,7 +6,9 @@ Language: **English** | [Français](ux-design.fr.md)
 
 ### Planned direction: conversational studio
 
-The owner-approved [conversational studio design](assistant-studio.md) and [standalone simulation](assistant-studio-prototype.html) explore one read-only artwork canvas plus one assistant for comics and books. This is **proposed, not implemented**, and does not replace the current frontend described below. The [phase-0 decision](assistant-studio-spike.md) records a native no-go and the owner-directed structured-intent fallback; existing editors remain a flagged fallback during transition.
+The owner-approved [conversational studio design](assistant-studio.md) and [standalone simulation](assistant-studio-prototype.html) explore one read-only artwork canvas plus one assistant for comics and books. Phase 2 implements the comic shell behind a default-off flag; books, retouching and artwork requests remain later phases. The owner separated UI development from activation: the [model evaluation remains NO-GO](assistant-studio-intent-evaluation.md), blocking production activation but not local synthetic UI tests. Existing editors remain reachable.
+
+The implementation uses approximately 62/38 desktop columns, a narrow-screen bottom sheet with peek/expanded states, native context buttons, exact-name `@` mentions, quick replies, dictation and in-shell narration/export. Saved panel images render independently of pending panels; selection never applies changes. One non-chat polite status region aggregates assistant, dictation and narration announcements, while the single conversation log does not stream model text. Controls use 44 px minimum heights, theme tokens, visible focus and reduced-motion rules. Rendering/lifecycle tests are deterministic; they do not certify screen-reader or real-author usability.
 
 ### Approved palette
 

@@ -1,0 +1,10 @@
+@inherits LayoutComponentBase
+@inject IJSRuntime JS
+
+<a class="skip-link" href="#assistant-main">Aller au contenu</a>
+@Body
+<RadzenComponents />
+
+@code {
+    private Task ToggleThemeAsync() => JS.InvokeVoidAsync("maiStudio.toggleTheme").AsTask();
+}

@@ -37,9 +37,9 @@ The reflection mode prints installed method signatures:
 dotnet .\evaluations\assistant-tool-calling\v1\Spike\bin\Release\net10.0\Spike.dll shape
 ```
 
-No new NuGet package is added. The isolated project uses the existing API project
-reference for dependencies and links the unchanged trace-wrapper source, as the
-product projects do. It does not run API startup or resolve domain services.
+No new NuGet package is added. The isolated project pins the same installed Azure Identity, OpenAI and Agent
+Framework package versions and links the unchanged pure trace sources. It does
+not build the concurrently changing API, run startup or resolve domain services.
 
 ## Authorized live replay only
 
@@ -133,3 +133,117 @@ last response. Failed turns can have unreported usage and partial calls; known
 tokens are a lower bound, not a complete billing statement. Errors, deadlines and
 compatibility failures are reported separately from success. An abstention is
 not a valid-argument sample: the summary reports called-turn denominators separately.
+
+## Issue #143 item 8b: isolated envelope gate
+
+The [English](../../../docs/assistant-studio-intent-evaluation.md) and
+[French](../../../docs/assistant-studio-intent-evaluation.fr.md) reports contain
+the decision and measured evidence. Native cases, contracts, instruction files
+and historical evidence are preserved; envelope results never enter the native scorer.
+
+`Spike/EnvelopeReplay.cs` is an early, standalone dispatch in the same isolated
+payload. It calls plain `ChatClient.CompleteChatAsync` exactly once, with no tools,
+`AsAIAgent`, `response_format`, or streaming. It strictly accepts one intent,
+clarification or unsupported envelope. Full20 schemas remain the exact `tools.json`
+contracts, including conditional requirements, known target type and membership,
+dialogue bounds and unique generation targets. Operations are metadata-only stubs:
+no backend operation, queue, preparation, narration, export or persistence is invoked.
+
+Profiles are deliberately separate:
+
+* `envelope-full20`: rewritten envelope instructions, original future-phase
+  full20 catalog, unchanged original52 expectations.
+* `envelope-phase2`: preserved earlier reduced-profile pilot; **not current production**.
+* `envelope-phase2-current`: exact normalized snapshot of
+  `StudioIntentRegistry.Instructions`, including the validated `initialIdea` line.
+  Synthetic material uses `untrustedProject`, empty `untrustedHistory`,
+  `selections`, `authorRequest` and `initialIdea`. The seven allowed operations
+  are `get_overview/get_panel/get_scene/get_character/prepare_comic/open_narration/export`,
+  comics only, panel narration, PNG only. Other original operations map to
+  unsupported for this profile, **not original-baseline matches**. No execution
+  consumes a model-paraphrased idea: actual authenticated SourceIdea/message
+  execution and ordinary click-required proposals belong to the backend and are
+  not exercised here.
+
+`envelope-cases.json` holds ten additional synthetic French cases, including two
+validated first ideas. The frozen full20 campaign used the earlier eight-case
+extension set; do not retrospectively add first-idea cases to its denominator.
+The envelope parser is standalone and requires no new class from deployed API
+assemblies. Nullable usage is captured from field presence in memory before SDK
+normalization. Safe arguments retain only registered fields, known fictional IDs,
+enum values, bounded line indices and prose lengths, never model prose.
+
+```powershell
+node .\evaluations\assistant-tool-calling\v1\envelope-score.cjs --self-test
+& .\evaluations\assistant-tool-calling\v1\replay.ps1 `
+  -InstructionProfile envelope-phase2-current -CaseIds @('read-001')
+
+# Explicit approval, private API identity only, NEW external envelope143-*.jsonl:
+& .\evaluations\assistant-tool-calling\v1\replay.ps1 -Live `
+  -InstructionProfile envelope-phase2-current -CaseIds @('env-initial-idea') `
+  -OutputPath '<session artifacts>/envelope143-NEW-pilot.jsonl'
+
+# Only after pilot and external state inspection, and if the gate has not stopped:
+& .\evaluations\assistant-tool-calling\v1\replay.ps1 -Live -Campaign `
+  -InstructionProfile envelope-phase2-current `
+  -OutputPath '<session artifacts>/envelope143-NEW-campaign.jsonl'
+
+node .\evaluations\assistant-tool-calling\v1\envelope-score.cjs `
+  '<external full20 ledger>' '<external current phase2 ledger>'
+```
+
+Envelope campaigns schedule original52 once, all eight original ambiguity/unknown-ID
+cases three additional times each, then extensions. `-ExcludeCaseIds` explicitly
+omits an uncertain turn without changing the fixed original52 denominator. The
+full20 `hair-001` invocation exited 143 without metadata and was **not retried**;
+its separate phase2 experiment uses different instructions and unsupported
+expectations, not a replacement full20 result.
+
+Each envelope turn reserves **one** request, disables SDK retries, requests 2,048
+output tokens and has a 60-second cancellation deadline. A conservative UTF-8-byte
+input bound plus role overhead rejects inputs over 13,000 before dispatch; provider
+usage independently screens the bound after completion. This corpus is small-context,
+not a 13K-context capacity test. Reservations across **all** `envelope143-*.state.json`
+files in the same external artifact directory, including uncertain reservations,
+must remain at most **300**. Keep that directory fixed: this is a single-operator
+ledger, not a distributed concurrency quota. Existing native limits do not apply
+to envelope mode.
+
+The private-console path still selects one private keyless Foundry account and
+one ready API replica, hashes unique temporary payloads, uses deployed deps and
+runtimeconfig and cleans exactly its scratch directory. Never overwrite a
+ledger/state, delete spending history, retry an uncertain invocation or substitute
+a public endpoint/identity. An empty failed ledger proves neither zero requests
+nor zero tokens: preserve its reservation and report usage as a lower bound.
+
+The scorer keeps baselines, repeats, extensions, profiles and changed expectations
+separate. Original strict matching compares the single name and the original
+selected argument constraints plus validity, not an invented ideal guidance.
+Clarification question marks and vision keywords are mechanical screens only.
+Passing deterministic doubles is contract/control-flow evidence, not model quality,
+human selection, production isolation, workload throughput or workflow approval.
+
+After a blocked turn, cleanup-only mode reads its exact recorded scratch/PID,
+verifies the scratch exists on the selected ready replica, checks the PID command
+line before a targeted termination, and removes only that scratch. It makes
+**zero model requests**. A new `.cleanup.json` preserves the original state,
+ledger, counters and uncertain reservation; it never changes them.
+
+```powershell
+& 'C:\Program Files\Microsoft SDKs\Azure\CLI2\python.exe' -I `
+  .\evaluations\assistant-tool-calling\v1\console-replay.py `
+  .\evaluations\assistant-tool-calling\v1 `
+  .\evaluations\assistant-tool-calling\v1\Spike\bin\Release\net10.0\Spike.dll `
+  '<existing blocked external envelope143-ledger.jsonl>' --cleanup
+```
+
+**Final result: NO-GO. Stop model work; do not resume uncertain turns or proceed
+to UI.** The initial current-production campaign stopped at 49/86 turns. A
+separately authorized supplemental batch on 2026-12-27 recorded 36 calls: two
+never-started baseline cases, all 24 ambiguity repeats and all ten extensions.
+It deliberately excluded uncertain `injection-003`. The batch had 35 completed
+outcomes and one `env-owner` refusal mismatch (`get_overview` instead of
+`unsupported`); the current baseline remains 51/52, so the scorer returns no-go.
+The aggregate ledger records 170 confirmed requests plus two uncertain
+reservations (172/300 consumed). The remaining budget is not permission for
+additional model calls, replay, domain execution or UI work.

@@ -3,7 +3,7 @@
 
 <DictationControl Available="@available" Disabled="@(Disabled || session?.ActiveId is { } active && active != id)"
                   Recording="@recording" Busy="@busy" Retryable="@retryable" Elapsed="@elapsed" Level="@level"
-                  HelpId="@(id + "-help")" Announcement="@announcement" Error="@error"
+                  HelpId="@(id + "-help")" Announcement="@announcement" Error="@error" AnnounceStatus="@AnnounceStatus"
                   Toggle="ToggleAsync" Retry="TranscribeAsync" Abandon="AbandonAsync" />
 @if (!available && error is not null) { <p class="error" role="alert">@error</p> }
 
@@ -11,6 +11,9 @@
     [Parameter, EditorRequired] public string TargetId { get; set; } = string.Empty;
     [Parameter] public Guid? ProjectId { get; set; }
     [Parameter] public bool Disabled { get; set; }
+    [Parameter] public bool AnnounceStatus { get; set; } = true;
+    [Parameter] public EventCallback<string?> AnnouncementChanged { get; set; }
+    private string? lastAnnouncement;
     private readonly string id = $"dictation-{Guid.NewGuid():N}";
     private readonly CancellationTokenSource lifetime = new();
     private IJSRuntime js = null!;
@@ -26,6 +29,11 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (announcement != lastAnnouncement)
+        {
+            lastAnnouncement = announcement;
+            await AnnouncementChanged.InvokeAsync(announcement);
+        }
         if (!firstRender) return;
         // Interop and capabilities are interactive-only; static rendering must not open a microphone or require browser services.
         js = Services.GetRequiredService<IJSRuntime>();
