@@ -20,7 +20,7 @@ public sealed class StudioChangeEngine
     }
 
     public async Task<ChangeRecord> ProposeAsync(
-        string ownerId, Guid projectId, ChangeRequest request, CancellationToken token)
+        string ownerId, Guid projectId, ChangeRequest request, CancellationToken token, Guid? reservedId = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         var definition = ChangeKindRegistry.All.SingleOrDefault(kind => kind.RequestType == request.GetType())
@@ -29,12 +29,20 @@ public sealed class StudioChangeEngine
         var project = await FindAsync(ownerId, projectId, token);
         EnsureKind(project, definition.Kind);
         var journal = StudioChangeJournalStore.Read(project);
+        if (reservedId is { } id && journal.Entries.SingleOrDefault(entry => entry.Record.Id == id) is { } retained)
+        {
+            if (System.Text.Json.JsonSerializer.Serialize(retained.Request, System.Text.Json.JsonSerializerOptions.Web) !=
+                System.Text.Json.JsonSerializer.Serialize(request, System.Text.Json.JsonSerializerOptions.Web))
+                throw new StudioChangeConflictException("This reserved change identity already has a different request.");
+            return retained.Record;
+        }
         if (journal.Entries.Count == StudioChangeJournalStore.MaxEntries)
             throw new StudioChangeConflictException("The change journal is full (64 changes). Retained history is never silently evicted.");
         if (!Matches(project, request.Expected))
             throw new StudioChangeConflictException("The requested revisions are stale. Reload before proposing a change.");
         var adapter = adapters[definition.Kind];
         var record = await adapter.BuildAsync(project, request, token);
+        if (reservedId is { } changeId) record = record with { Id = changeId };
         var entry = new StudioJournalEntry(record, request, adapter.Dependencies(project, record),
             adapter.Version(project, record), null, null);
         StudioChangeJournalStore.Stage(project, journal with { Entries = journal.Entries.Append(entry).ToArray() });
@@ -215,7 +223,9 @@ public sealed class StudioChangeEngine
             throw new ArgumentException("Expected revisions must be nonnegative; BookPlan has no numeric revision in this phase.");
         if (request is ScriptPanelUpdate or ScriptDialogueUpdate && expected.Script is null ||
             request is VisualGuidanceUpdate && expected.VisualBible is null ||
-            request is CharacterUpdate { PanelId: not null } && expected.Script is null)
+            request is CharacterUpdate { PanelId: not null } && expected.Script is null ||
+            request is ScriptEditorialUpdate or StoryboardLayoutUpdate && expected.Script is null ||
+            request is StoryboardLayoutUpdate && expected.Storyboard is null)
             throw new ArgumentException("A script or visual bible expected revision is required for this change kind.");
     }
 

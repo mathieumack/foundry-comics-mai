@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Reflection;
 using System.Text.Json;
 using MaiImageGenerator.Web.Models;
+using MaiImageGenerator.Web.Components;
 using MaiImageGenerator.Web.Pages;
 using MaiImageGenerator.Web.Services;
 using Microsoft.AspNetCore.Components;
@@ -18,7 +19,7 @@ using Xunit;
 
 namespace MaiImageGenerator.Tests;
 
-public sealed class StudioRenderingTests
+public sealed partial class StudioRenderingTests
 {
     private static readonly Guid ProjectId = Guid.Parse("11111111-1111-1111-1111-111111111111");
     private static readonly Guid PanelId = Guid.Parse("22222222-2222-2222-2222-222222222222");
@@ -370,7 +371,11 @@ public sealed class StudioRenderingTests
     [Fact]
     public async Task ShellStates_HaveOneLogAndStatus_AndCanProduceSyntheticBrowserPreviews()
     {
-        await using var fixture = new Fixture(new FakeApi { HasBoard = true });
+        var reviewConversation = ReviewConversation(SavedReview());
+        var clarification = Turn("Quelle case ?", "") with { Events = [new(1, "message.delta",
+            JsonSerializer.SerializeToElement(new { kind = "clarification", text = "Quel élément et quelle modification souhaitez-vous ?" }))] };
+        await using var fixture = new Fixture(new FakeApi { HasBoard = true, Changes = [Change()],
+            Conversation = reviewConversation with { Turns = reviewConversation.Turns.Append(clarification).ToArray() } });
         var root = await fixture.Render(ProjectId);
         await fixture.WaitForArtwork();
         await fixture.Set("mobileExpanded", true);
@@ -388,7 +393,7 @@ public sealed class StudioRenderingTests
             var asset = Path.GetFullPath(Path.Combine(web, "wwwroot", "css", match.Groups[1].Value));
             return $"url(\"data:image/png;base64,{Convert.ToBase64String(File.ReadAllBytes(asset))}\")";
         });
-        css += await File.ReadAllTextAsync(Path.Combine(web, "Pages", "AssistantStudio.razor.css"));
+        css += (await File.ReadAllTextAsync(Path.Combine(web, "Pages", "AssistantStudio.razor.css"))).Replace("::deep", "");
         string Preview(string theme) =>
             $"""<!doctype html><html lang="fr" data-theme="{theme}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Synthetic Studio rendering - {theme}</title><style>{css}</style></head><body>{html}</body></html>""";
         foreach (var theme in new[] { "light", "dark" })
@@ -461,6 +466,14 @@ public sealed class StudioRenderingTests
             return WebUtility.HtmlDecode(root.ToHtmlString());
         });
         public object? Field(string name) => typeof(AssistantStudio).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(Component);
+        public object? Property(string name) => typeof(AssistantStudio).GetProperty(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(Component);
+        public Task CallReview(string method, params object?[] args) => renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var review = activator.Components.OfType<ComicScriptReviewPanel>().Last();
+            var result = typeof(ComicScriptReviewPanel).GetMethod(method, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(review, args);
+            if (result is Task task) await task;
+            typeof(ComponentBase).GetMethod("StateHasChanged", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(review, null);
+        });
         public async Task WaitForArtwork() { if (Field("artworkTask") is Task task) await task.WaitAsync(TimeSpan.FromSeconds(5)); }
         public Task Set(string name, object value) => renderer.Dispatcher.InvokeAsync(() =>
             typeof(AssistantStudio).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(Component, value));
@@ -487,12 +500,68 @@ public sealed class StudioRenderingTests
         public List<string> Calls { get; } = [];
         public CreateProjectRequest? Created;
         public StudioConversation Conversation = new(1, []);
+        public List<StudioChange> Changes = [];
+        public bool JournalFails, UploadFails;
+        public HttpStatusCode? CommandFailure;
+        public TaskCompletionSource? CommandGate;
+        public List<string> CommandBodies = [];
+        public ComicScriptReview? Review;
+        public JsonElement ReviewRequest;
+        public int ScriptRevision = 1;
+        public int? BoardScriptRevision = 1;
+        public bool HasPanelImage = true;
+        public DateTimeOffset BoardCreatedAt = DateTimeOffset.Parse("2026-12-28T07:00:00Z");
+        public string Moment = "Synthetic moment";
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             var path = request.RequestUri!.AbsolutePath;
             Calls.Add($"{request.Method} {path}");
             if (path == "/api/assistant/capabilities")
                 return CapabilitiesFail ? new(HttpStatusCode.ServiceUnavailable) : Json(new StudioCapabilities(Enabled, true, false));
+            if (path.EndsWith("/assistant/changes", StringComparison.Ordinal))
+                return JournalFails ? new(HttpStatusCode.ServiceUnavailable) : Json(Changes.Select(change => new
+                {
+                    change.Id, change.ProjectId, change.Kind, change.Risk, change.Target, change.Diff,
+                    change.Impact, change.State, change.CreatedAt,
+                    change.Expected, inversePayload = "PRIVATE_INVERSE_NEVER_RENDER"
+                }));
+            if (path.Contains("/assistant/changes/", StringComparison.Ordinal) && request.Method == HttpMethod.Post)
+            {
+                CommandBodies.Add(request.Content is null ? "<no body>" : await request.Content.ReadAsStringAsync(token));
+                if (CommandGate is { } gate) await gate.Task.WaitAsync(token);
+                var changeId = Guid.Parse(path.Split('/')[^2]);
+                var index = Changes.FindIndex(change => change.Id == changeId);
+                if (CommandFailure is { } failure)
+                {
+                    if (failure == HttpStatusCode.Conflict && path.EndsWith("/apply", StringComparison.Ordinal))
+                        Changes[index] = Changes[index] with { State = StudioChangeState.Stale };
+                    return new(failure);
+                }
+                Changes[index] = Changes[index] with { State = path.Split('/').Last() switch
+                {
+                    "apply" => StudioChangeState.Applied, "undo" => StudioChangeState.Undone, _ => StudioChangeState.Rejected
+                } };
+                if (path.EndsWith("/apply", StringComparison.Ordinal)) { Moment = "After retouch"; ScriptRevision++; }
+                return Json(Changes[index]);
+            }
+            if (path == "/api/references")
+                return UploadFails ? new(HttpStatusCode.BadRequest) : Json(new ReferenceUploadResponse("owner-upload-id", "private-photo.jpg"));
+            if (path.EndsWith("/comic-script/review", StringComparison.Ordinal))
+            {
+                if (request.Method == HttpMethod.Post)
+                {
+                    ReviewRequest = await request.Content!.ReadFromJsonAsync<JsonElement>(token);
+                    return Json(Review!);
+                }
+                return Review is null ? new(HttpStatusCode.NoContent) : Json(Review);
+            }
+            if (path.Contains("/findings/", StringComparison.Ordinal) && request.Method == HttpMethod.Put)
+            {
+                var body = await request.Content!.ReadFromJsonAsync<JsonElement>(token);
+                Review = Review! with { Revision = Review.Revision + 1, Findings = Review.Findings.Select(finding =>
+                    finding with { Decision = new(body.GetProperty("disposition").GetString()!, DateTimeOffset.UtcNow) }).ToArray() };
+                return Json(Review);
+            }
             if (path.EndsWith("/conversation", StringComparison.Ordinal))
             {
                 if (request.Method == HttpMethod.Delete) Conversation = new(1, []);
@@ -517,21 +586,22 @@ public sealed class StudioRenderingTests
             if (path.StartsWith("/api/projects/", StringComparison.Ordinal) &&
                 path.Count(c => c == '/') == 3) return Json(project);
             if (path.EndsWith("/comic-script", StringComparison.Ordinal))
-                return Pristine ? new(HttpStatusCode.NoContent) : Json(new ComicScriptDraft { Scenes = [new() { Id = SceneId, Order = 1, Panels =
-                    [new() { Id = PanelId, Order = 1, DepictedInstant = "Synthetic moment" },
+                return Pristine ? new(HttpStatusCode.NoContent) : Json(new ComicScriptDraft { Revision = ScriptRevision, Scenes = [new() { Id = SceneId, Order = 1, Panels =
+                    [new() { Id = PanelId, Order = 1, DepictedInstant = Moment },
                      new() { Id = SecondPanelId, Order = 2 }] }] });
             if (path.EndsWith("/comic-storyboard", StringComparison.Ordinal)) return new(HttpStatusCode.NoContent);
             if (path.EndsWith("/boards", StringComparison.Ordinal))
-                return Json(HasBoard ? new[] { new GenerationSummaryResponse(BoardId, "Saved board", DateTimeOffset.UtcNow,
+                return Json(HasBoard ? new[] { new GenerationSummaryResponse(BoardId, "Saved board", BoardCreatedAt,
                     GenerationStatus.Completed, null, 2, 1) } : []);
             if (path == $"/api/generations/{BoardId:D}")
-                return Json(new GenerationResponse(BoardId, "Saved board", null, null, DateTimeOffset.UtcNow, false,
+                return Json(new GenerationResponse(BoardId, "Saved board", null, null, BoardCreatedAt, false,
                     BoardTemplate.Standard, [], GenerationStatus.Completed, 2, 1,
-                    [new(1, "Synthetic", [], PanelGenerationStatus.Completed, null, new("/api/artifact/panel", UriKind.Relative), null),
+                    [new(1, "Synthetic", [], HasPanelImage ? PanelGenerationStatus.Completed : PanelGenerationStatus.Pending,
+                        null, HasPanelImage ? new("/api/artifact/panel", UriKind.Relative) : null, null),
                      new(2, "Pending", [], PanelGenerationStatus.Pending, null, null, null)],
                     new("/api/artifact/board", UriKind.Relative), null,
-                    Run: new(new(Guid.NewGuid(), 1, 1, BoardTemplate.Standard, ComicReadingDirection.LeftToRight, 2, 1,
-                        [new(SceneId, PanelId, 1, 0, 0, 1, 1), new(SceneId, SecondPanelId, 2, 0, 1, 1, 1)]))));
+                    Run: new(BoardScriptRevision is { } sourceRevision ? new(Guid.NewGuid(), sourceRevision, 1, BoardTemplate.Standard, ComicReadingDirection.LeftToRight, 2, 1,
+                        [new(SceneId, PanelId, 1, 0, 0, 1, 1), new(SceneId, SecondPanelId, 2, 0, 1, 1, 1)]) : null)));
             if (path.StartsWith("/api/artifact/", StringComparison.Ordinal))
                 return ImageFails && path.EndsWith("/panel", StringComparison.Ordinal) ? new(HttpStatusCode.ServiceUnavailable) :
                     new(HttpStatusCode.OK) { Content = new ByteArrayContent(Convert.FromBase64String(
@@ -544,6 +614,7 @@ public sealed class StudioRenderingTests
     private sealed class FakeJs : IJSRuntime, IJSObjectReference
     {
         public bool FailNext;
+        public Action<StudioTurnRequest>? OnSend;
         public List<StudioTurnRequest> Requests { get; } = [];
         public List<string> Calls { get; } = [];
         public ValueTask<T> InvokeAsync<T>(string name, object?[]? args) => InvokeAsync<T>(name, default, args);
@@ -555,6 +626,7 @@ public sealed class StudioRenderingTests
             {
                 Requests.Add((StudioTurnRequest)args![3]!);
                 if (FailNext) { FailNext = false; throw new JSException("synthetic interruption"); }
+                OnSend?.Invoke((StudioTurnRequest)args![3]!);
                 return ValueTask.FromResult(JsonSerializer.Deserialize<T>("""{"status":200}""", JsonSerializerOptions.Web)!);
             }
             return ValueTask.FromResult(default(T)!);

@@ -18,11 +18,13 @@ public sealed class StudioActiveTurns
 public sealed class StudioTurnService(
     IStudioConversationStore store, IStudioTurnModel model, ComicPreparationService preparation,
     StudioActiveTurns active, IOptions<StudioOptions> options, TimeProvider clock,
-    ILogger<StudioTurnService> logger)
+    ILogger<StudioTurnService> logger, StudioRetouchService retouch)
 {
     public async Task<StudioConversation> ReadAsync(StudioSessionContext context, CancellationToken token)
     {
-        var saved = StudioConversationStore.Read(await FindAsync(context, token));
+        var project = await FindAsync(context, token);
+        var saved = StudioConversationStore.Read(project);
+        var changes = StudioChangeJournalStore.Read(project).Entries;
         var latest = saved.Turns.Any(turn => StageId(turn) is not null)
             ? (await preparation.ReadAsync(context, token))?.Kickoff : null;
         // Expired reservations are displayed as interrupted, never resumed by a read or a retry.
@@ -30,6 +32,11 @@ public sealed class StudioTurnService(
         {
             Turns = saved.Turns.Select(turn =>
             {
+                if (!turn.Events.Any(item => item.Type == "change.result") &&
+                    turn.Events.SingleOrDefault(item => item.Type == "change.reserved") is { } reserved &&
+                    changes.Any(entry => entry.Record.Id == reserved.Data.GetProperty("changeId").GetGuid()))
+                    turn = turn with { Events = turn.Events.Append(Event(turn.Events.Count + 1, "change.result",
+                        new { changeId = reserved.Data.GetProperty("changeId").GetGuid() })).ToArray() };
                 if (latest is not null && StageId(turn) == latest.Id)
                     turn = turn with { Events = turn.Events.Any(item => item.Type == "job.updated")
                         ? turn.Events.Select(item => item.Type == "job.updated"
@@ -89,6 +96,7 @@ public sealed class StudioTurnService(
                 throw new StudioConflictException("turn_active");
             if (request.Selections?.Any(id => !StudioProjectContext.HasTarget(context, project, id)) == true)
                 throw new StudioNotFoundException();
+            await retouch.ValidateUploadAsync(context, request.UploadId, token);
             var now = clock.GetUtcNow();
             var initialConsent = request.InitialPreparationConsent && conversation.Turns.Count == 0 &&
                 project.SourceIdea == request.Message && ComicPreparationCheckpoint.IsPristine(project);
@@ -96,7 +104,7 @@ public sealed class StudioTurnService(
                 throw new StudioConflictException("preparation_consent_invalid");
             current = new(request.ClientTurnId, request.Message, request.Selections ?? [], initialConsent,
                 now, now.AddSeconds(options.Value.DeadlineSeconds),
-                [Event(1, "turn.started", new { request.ClientTurnId })]);
+                [Event(1, "turn.started", new { request.ClientTurnId })], UploadId: request.UploadId);
             conversation = conversation with { Turns = conversation.Turns.Append(current).ToArray() };
             // Reserve the client id in Cosmos BEFORE any model or paid preparation call.
             if (!await store.TrySaveAsync(context, project, conversation, token))
@@ -109,13 +117,13 @@ public sealed class StudioTurnService(
                 .Select(turn => new
                 {
                     author = turn.Message,
-                    replies = turn.Events.Where(item => item.Type == "message.delta").Select(item => item.Data)
+                    replies = turn.Events.Where(item => item.Type is "message.delta" or "turn.error").Select(item => item.Data)
                 }).ToArray();
             string Material() => JsonSerializer.Serialize(new
             {
                 untrustedProject = StudioProjectContext.Overview(context, project),
                 untrustedHistory = history, selections = current.Selections, authorRequest = request.Message,
-                initialIdea = initialConsent
+                initialIdea = initialConsent, uploadedReference = current.UploadId
             }, JsonSerializerOptions.Web);
             var material = Material();
             while (history.Length > 0 && System.Text.Encoding.UTF8.GetByteCount(material + StudioIntentRegistry.Instructions) >
@@ -128,7 +136,22 @@ public sealed class StudioTurnService(
             var envelope = StudioIntentParser.Parse(result.Envelope);
             project = await FindAsync(context, linked.Token);
             if (envelope.Kind != "intent")
-                await AppendAsync("message.delta", new { text = envelope.Text, kind = envelope.Kind }, linked.Token);
+                await AppendAsync("message.delta", new
+                {
+                    text = envelope.Kind == "clarification"
+                        ? "Quel élément et quelle modification souhaitez-vous ?"
+                        : "Cette demande n'est pas prise en charge ici. Je travaille à partir des textes sauvegardés, pas des pixels des images ou des photos. Vous pouvez ajuster la description ; pour réessayer une image, utilisez l'Atelier classique. Aucune modification n'a été appliquée.",
+                    kind = envelope.Kind
+                }, linked.Token);
+            else if (StudioRetouchService.IsChange(envelope.Name))
+            {
+                var changeId = Guid.NewGuid();
+                await AppendAsync("change.reserved", new { changeId }, linked.Token);
+                var change = await retouch.ProposeAsync(context, project, envelope, changeId, current.UploadId, linked.Token);
+                await AppendAsync("change.result", new { changeId = change.Id }, linked.Token);
+            }
+            else if (envelope.Name == "review_script")
+                await AppendAsync("review.result", retouch.Review(context, project), linked.Token);
             else if (envelope.Name == "prepare_comic")
             {
                 var idea = envelope.Arguments.GetProperty("idea").GetString()!;
@@ -166,7 +189,8 @@ public sealed class StudioTurnService(
         }
         catch (Exception error) when (reserved && current is { Terminal: false } && error is StudioProtocolException or ClientResultException or
             OperationCanceledException or StudioConflictException or StudioNotFoundException or ComicPreparationConflictException or
-            JsonException or InvalidDataException)
+            JsonException or InvalidDataException or StudioChangeConflictException or StudioChangeNotFoundException or
+            ArgumentException or ComicEditorialConflictException or ComicScriptReviewConflictException or Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException)
         {
             var code = error switch
             {
@@ -175,12 +199,19 @@ public sealed class StudioTurnService(
                 StudioProtocolException => "assistant_invalid_envelope",
                 StudioConflictException conflict => conflict.Message,
                 StudioNotFoundException => "target_not_found",
+                StudioChangeNotFoundException => "target_not_found",
+                ArgumentException => "invalid_change",
+                StudioChangeConflictException or ComicEditorialConflictException or ComicScriptReviewConflictException or
+                    Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException => "change_conflict",
                 JsonException or InvalidDataException => "project_data_invalid",
                 _ => "preparation_conflict"
             };
             logger.LogWarning("Studio turn ended with {Code}.", code);
             using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5), clock);
-            await AppendAsync("turn.error", new { code }, cleanup.Token, terminal: true, send: !token.IsCancellationRequested);
+            await AppendAsync("turn.error", new
+            {
+                code, detail = error is ArgumentException ? error.Message : null
+            }, cleanup.Token, terminal: true, send: !token.IsCancellationRequested);
         }
         finally { active.Exit(context); }
 
@@ -290,6 +321,7 @@ public sealed class StudioTurnService(
         if (request.ClientTurnId == Guid.Empty || request.Message is not { Length: > 0 and <= 2000 } ||
             string.IsNullOrWhiteSpace(request.Message) || request.Selections?.Length > 8 ||
             request.Selections?.Any(id => string.IsNullOrWhiteSpace(id) || id.Length > 80) == true ||
+            request.UploadId is { Length: > 80 or 0 } ||
             request.Selections?.Distinct().Count() != request.Selections?.Length)
             throw new ArgumentException("invalid_turn");
     }
@@ -297,6 +329,7 @@ public sealed class StudioTurnService(
     private static void EnsureSame(StudioTurn turn, StudioTurnRequest request)
     {
         if (turn.Message != request.Message || turn.InitialPreparationConsent != request.InitialPreparationConsent ||
+            turn.UploadId != request.UploadId ||
             !turn.Selections.SequenceEqual(request.Selections ?? []))
             throw new StudioConflictException("client_turn_id_reused");
     }

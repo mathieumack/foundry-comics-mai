@@ -101,12 +101,18 @@ public sealed class ProjectService(MaiImageGeneratorDbContext dbContext, Scaffol
         ProjectDocument project,
         ProjectCharacterRequest request,
         CancellationToken cancellationToken)
+        => await AddCharacterAsync(project, request, Guid.NewGuid().ToString("N"), cancellationToken);
+
+    internal async Task<ProjectCharacterResponse> AddCharacterAsync(
+        ProjectDocument project, ProjectCharacterRequest request, string characterId, CancellationToken cancellationToken)
     {
         BookImageGenerationLease.EnsureInactive(project);
         Validate(request);
+        if (!Guid.TryParseExact(characterId, "N", out _) || project.Characters.Any(item => item.Id == characterId))
+            throw new ArgumentException("A new server-generated character identity is required.");
         var character = new ProjectCharacter
         {
-            Id = Guid.NewGuid().ToString("N"),
+            Id = characterId,
             Name = request.Name.Trim()
         };
         project.Characters.Add(character);

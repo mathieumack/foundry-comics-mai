@@ -5,6 +5,7 @@
 @implements IAsyncDisposable
 
 <PageTitle>Studio assistant · MAI Studio</PageTitle>
+<NavigationLock ConfirmExternalNavigation="@HasUnsavedWork" OnBeforeInternalNavigation="BeforeNavigationAsync" />
 <div class="assistant-shell">
     <header class="assistant-header">
         <div><strong>MAI Studio</strong><span> · Votre histoire, par la conversation</span></div>
@@ -47,7 +48,9 @@
                 {
                     <h1>@project.Title</h1>
                     <p>Choix initiaux : page de six cases · @(project.Context ?? "Ligne claire") · titre tiré de votre idée. Aucune image n'est générée par l'assistant.</p>
-                    <p>Pour ajouter des photos, retoucher votre histoire ou générer les images, ouvrez l'Atelier classique.</p>
+                    <p>Retouchez les textes, dialogues, descriptions des personnages, la distribution et la mise en page par la conversation.
+                        Consultez les différences et l'état dans le journal : les retouches légères peuvent déjà être appliquées avec Annuler ; les propositions importantes demandent votre clic.
+                        Pour générer ou sélectionner des images, ouvrez l'Atelier classique.</p>
                     @if (CanResumeIdea)
                     {
                         <p>Idée sauvegardée : @project.SourceIdea</p>
@@ -65,13 +68,21 @@
                     @if (script is null) { <p>Le scénario n'est pas encore prêt. La préparation apparaît dans la conversation.</p> }
                     else
                     {
+                        <div class="assistant-chips" aria-label="Scènes à ajouter au contexte">
+                            @foreach (var scene in script.Scenes.OrderBy(scene => scene.Order))
+                            {
+                                <button id="@ComicScriptReviewPanel.Anchor(scene.Id)" type="button" class="btn" aria-pressed='@Selected(scene.Id.ToString("D"))' @onclick='() => ToggleSelection(scene.Id.ToString("D"))'>Scène @scene.Order</button>
+                            }
+                        </div>
                         <h2>Storyboard · lecture seule</h2>
                         <div class="assistant-panels" style="@($"grid-template-columns:repeat({CanvasLayout.Columns},minmax(0,1fr))")">
                                 @foreach (var (panel, slot) in CanvasPanels)
                                 {
                                     var artwork = ArtworkFor(panel.Id);
-                                    <button type="button" class="assistant-panel" style="@PanelStyle(slot)" aria-pressed='@Selected(panel.Id.ToString("D"))' @onclick='() => ToggleSelection(panel.Id.ToString("D"))'>
+                                    <button id="@ComicScriptReviewPanel.Anchor(panel.Id)" type="button" class="assistant-panel" style="@PanelStyle(slot)" aria-pressed='@Selected(panel.Id.ToString("D"))' @onclick='() => ToggleSelection(panel.Id.ToString("D"))'>
                                         <strong>Case @slot</strong>
+                                        @if (ArtworkReviewLabel(panel.Id) is { } artworkWarning)
+                                        { <span class="assistant-outdated">@artworkWarning</span> }
                                         @if (artwork is not null && panelImages.TryGetValue(artwork.Number, out var image) && image.Uri == artwork.ImageUri)
                                         { <img src="@image.Data" alt="@($"Illustration sauvegardée de la case {slot}")" /> }
                                         <span>@panel.DepictedInstant</span><span>@panel.VisibleAction</span><span>@panel.Framing</span>
@@ -88,6 +99,8 @@
                             @foreach (var saved in boards) { <option value="@saved.GenerationId">@saved.Title</option> }
                         </select>
                         <p>@board?.CompletedPanelCount / @board?.PanelCount illustrations disponibles · @board?.FailedPanelCount échec(s)</p>
+                        @if (board?.Panels.Any(panel => panel.ImageUri is not null) == true && board.Run?.StoryboardApproval is null)
+                        { <p>Provenance des illustrations inconnue : impossible de les relier aux cases du scénario ; aucune absence d'impact n'est garantie.</p> }
                         <button class="btn" type="button" @onclick="() => OpenNarrationAsync()">Écouter</button>
                         <button class="btn" type="button" @onclick="OpenExportsAsync">Exporter</button>
                     }
@@ -127,8 +140,31 @@
                             <article><strong>Vous</strong><p>@turn.Message</p></article>
                             @foreach (var item in turn.Events)
                             {
-                                @if (item.Type == "message.delta") { <article><strong>Assistant</strong><p>@Text(item.Data, "text")</p></article> }
+                                @if (item.Type == "message.delta")
+                                {
+                                    <article><strong>Assistant</strong><p>@Text(item.Data, "text")</p>
+                                        @if (Text(item.Data, "kind") == "clarification" && project is not null)
+                                        {
+                                            <div class="assistant-chips" role="group" aria-label="Réponses rapides de clarification">
+                                                <button type="button" class="btn" disabled="@busy" @onclick='() => QuickReply("Je souhaite retoucher le texte suivant : ", null)'>Retoucher un texte</button>
+                                                <button type="button" class="btn" disabled="@busy" @onclick='() => QuickReply("Je souhaite retoucher le dialogue suivant : ", null)'>Retoucher un dialogue</button>
+                                                @foreach (var (contextPanel, contextSlot) in CanvasPanels)
+                                                {
+                                                    <button type="button" class="btn" disabled="@busy" @onclick='() => QuickReply($"Concernant la case {contextSlot} : ", contextPanel.Id.ToString("D"))'>Utiliser la case @contextSlot</button>
+                                                }
+                                                @foreach (var contextCharacter in project.Characters)
+                                                {
+                                                    var reply = $"Concernant @{contextCharacter.Name} : ";
+                                                    <button type="button" class="btn" disabled="@busy" @onclick="() => QuickReply(reply, contextCharacter.CharacterId)">Utiliser @contextCharacter.Name</button>
+                                                }
+                                            </div>
+                                            <p>Ces boutons préparent votre message ou son contexte. Complétez-le puis choisissez Envoyer.</p>
+                                        }
+                                    </article>
+                                }
                                 else if (item.Type == "read.result") { <article><strong>Assistant</strong><StudioReadResult Data="@item.Data" /></article> }
+                                else if (item.Type == "change.result") { <article><p>Une retouche a été enregistrée. Son état actuel et ses différences sont dans l'<a href="#studio-history">historique des retouches</a>.</p></article> }
+                                else if (item.Type == "review.result") { <article><p>Lecture de la revue enregistrée uniquement. Les conseils disponibles et les actions explicites sont affichés sous l'historique.</p></article> }
                                 else if (item.Type == "job.updated") { <article><strong>Préparation</strong><p>@JobLabel(item.Data)</p><small>Scénario, personnages et storyboard · aucune illustration</small></article> }
                                 else if (item.Type == "turn.error") { <article><strong>Assistant</strong><p>Le tour n'a pas abouti : @Text(item.Data, "code")</p></article> }
                                 else if (item.Type == "preparation.proposed")
@@ -159,20 +195,55 @@
                     <div class="assistant-chips">
                         @foreach (var selected in selections) { <button type="button" class="btn" @onclick="() => ToggleSelection(selected)">Retirer @SelectionLabel(selected)</button> }
                     </div>
+                    <details class="assistant-history" open>
+                        <summary id="studio-history">Historique des retouches · @changes.Count / 64</summary>
+                        <p>Journal persistant, du plus récent au plus ancien. Une proposition n'est pas appliquée ; une retouche appliquée n'est pas une approbation éditoriale.
+                            Aucune image n'est générée ou sélectionnée. Les limites du journal ne représentent pas une facturation.</p>
+                        @if (journalLoading) { <p>Chargement du journal…</p> }
+                        @if (journalError is not null) { <p class="error" role="alert">@journalError</p> }
+                        @if (changes.Count == 0 && !journalLoading && journalError is null)
+                        { <p>Aucune retouche enregistrée.</p> }
+                        @foreach (var change in changes)
+                        {
+                            <StudioChangeCard @key="change.Id" Change="@change" Busy="@(busy || journalLoading || journalError is not null)"
+                                Command="action => ChangeAsync(change.Id, action)" />
+                        }
+                    </details>
+                    @if (showReview && script is not null)
+                    {
+                        var reviewProjectId = project.ProjectId;
+                        <section aria-label="Revue du scénario enregistrée">
+                            <ComicScriptReviewPanel @key="(project.ProjectId, script.Revision)" ProjectId="@project.ProjectId" Draft="@script"
+                                SuppliedReview="@savedReview" InitiallyOpened="true" AnnounceStatus="false" Locked="@busy"
+                                ReviewButtonText="Lancer une revue du scénario (appel payant)" ReloadScript="RefreshAsync"
+                                BusyChanged="value => ReviewBusyChanged(reviewProjectId, value)" AnnouncementChanged="value => ReviewAnnounce(reviewProjectId, value)" />
+                        </section>
+                    }
                     <label for="assistant-mention">Ajouter un personnage au contexte (@@)</label>
                     <select id="assistant-mention" class="text" value="" @onchange="SelectMention">
                         <option value="">Choisir un personnage…</option>
                         @foreach (var character in project.Characters) { <option value="@character.CharacterId">@character.Name</option> }
                     </select>
                     <label for="assistant-message">Votre message</label>
-                    <textarea id="assistant-message" value="@message" @oninput="MessageChanged" aria-describedby="assistant-mentions-help" maxlength="2000" rows="3"></textarea>
+                    <textarea @ref="messageElement" id="assistant-message" value="@message" @oninput="MessageChanged" aria-describedby="assistant-mentions-help" maxlength="2000" rows="3"></textarea>
                     <p id="assistant-mentions-help" class="hint">Tapez @@ suivi du nom exact d'un personnage pour l'ajouter au contexte. Les cases et personnages sélectionnés sont indiqués ci-dessus.</p>
                     <DictationButton TargetId="assistant-message" ProjectId="@project.ProjectId" Disabled="@busy" AnnounceStatus="false" AnnouncementChanged="Announce" />
+                    <label for="assistant-reference"><RadzenIcon Icon="attach_file" /> Joindre une référence (PNG ou JPEG, 10 Mo maximum)</label>
+                    <InputFile id="assistant-reference" OnChange="UploadAsync" accept="image/png,image/jpeg" disabled="@busy" aria-describedby="assistant-reference-warning" />
+                    <p id="assistant-reference-warning">Je ne vois pas les photos : vérifiez que la référence ne contredit pas votre description.</p>
+                    @if (uploadId is not null)
+                    {
+                        <p>Référence téléversée, conservée jusqu'à confirmation de l'envoi. Seul son identifiant est joint au tour.</p>
+                        <button type="button" class="btn" disabled="@(busy || ReferenceCharacter is null)" @onclick="SuggestReference">Proposer l'association au personnage sélectionné</button>
+                        @if (ReferenceCharacter is null) { <p>Sélectionnez exactement un personnage pour proposer l'association.</p> }
+                    }
                     <div class="assistant-actions">
                         <button class="btn primary" type="button" disabled="@busy" @onclick="SendAsync">Envoyer</button>
                         <button class="btn" type="button" disabled="@busy" @onclick="AskCapabilitiesAsync">Que peux-tu faire ?</button>
                         <button class="btn" type="button" disabled="@busy" @onclick='() => SendMessageAsync("Résume mon histoire.")'>Résumer</button>
                         <button class="btn" type="button" disabled="@busy" @onclick='() => SendMessageAsync("Quels personnages manquent de photo ?")'>Photos manquantes</button>
+                        <button class="btn" type="button" disabled="@busy" @onclick='() => SendMessageAsync("Vérifie la continuité à partir des données enregistrées.")'>Lire la continuité</button>
+                        <button class="btn" type="button" disabled="@busy" @onclick='() => SendMessageAsync("Lis la revue du scénario déjà enregistrée, sans en lancer une nouvelle.")'>Lire la revue enregistrée</button>
                         <button class="btn" type="button" disabled="@busy" @onclick="ClearAsync">Effacer la conversation</button>
                     </div>
                 }

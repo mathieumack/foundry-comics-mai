@@ -44,12 +44,63 @@ public sealed class StudioAssistantTests
     [InlineData("not JSON")]
     public void RejectsUnsafeEnvelope(string json) => Assert.Throws<StudioProtocolException>(() => StudioIntentParser.Parse(json));
 
+    [Theory]
+    [InlineData("""{"kind":"intent","name":"propose_dialogue_edit","arguments":{"panelId":"p1","lineIndex":"0","guidance":"Short"}}""")]
+    [InlineData("""{"kind":"intent","name":"propose_dialogue_edit","arguments":{"panelId":"p1","lineIndex":10,"guidance":"Short"}}""")]
+    [InlineData("""{"kind":"intent","name":"propose_panel_edit","arguments":{"panelId":"p1","field":"imagePrompt","guidance":"New"}}""")]
+    [InlineData("""{"kind":"intent","name":"propose_character_change","arguments":{"operation":"add","name":"Pixel","characterId":"foreign"}}""")]
+    [InlineData("""{"kind":"intent","name":"propose_character_change","arguments":{"operation":"remove","characterId":"lea","confirmed":true}}""")]
+    [InlineData("""{"kind":"intent","name":"propose_character_look","arguments":{"characterId":"lea","field":"image","guidance":"New"}}""")]
+    [InlineData("""{"kind":"intent","name":"attach_reference","arguments":{"characterId":"lea","uploadId":"x","ownerId":"other"}}""")]
+    [InlineData("""{"kind":"intent","name":"propose_editorial_change","arguments":{"sceneId":"s1","action":"MakeSceneVisual","panelId":null,"rationale":"Why","edits":[{"panelId":"p1","lineOrder":null,"text":"New","text":"Duplicate"}]}}""")]
+    public void RetouchArgumentsRejectAuthorityAndNestedSchemaViolations(string json) =>
+        Assert.Throws<StudioProtocolException>(() => StudioIntentParser.Parse(json));
+
     [Fact]
-    public void RegistryCannotWriteOrGenerate()
+    public void DialogueIntentHasTwoHundredCharacterLimit()
     {
-        Assert.Equal(new[] { "get_overview", "get_panel", "get_scene", "get_character", "prepare_comic", "open_narration", "export" },
+        var envelope = JsonSerializer.Serialize(new
+        {
+            kind = "intent", name = "propose_dialogue_edit",
+            arguments = new { panelId = "p1", lineIndex = 0, guidance = new string('a', 201) }
+        });
+        Assert.Throws<StudioProtocolException>(() => StudioIntentParser.Parse(envelope));
+    }
+
+    [Theory]
+    [InlineData("outfit")]
+    [InlineData("expression")]
+    public void CharacterAppearanceDetailsKeepExistingOneHundredSixtyCharacterLimit(string field)
+    {
+        string Envelope(int length) => JsonSerializer.Serialize(new
+        {
+            kind = "intent", name = "propose_character_look",
+            arguments = new { characterId = "lea", field, guidance = new string('a', length) }
+        });
+        Assert.NotNull(StudioIntentParser.Parse(Envelope(160)));
+        Assert.Throws<StudioProtocolException>(() => StudioIntentParser.Parse(Envelope(161)));
+    }
+
+    [Fact]
+    public async Task UnsupportedModelCannotPublishAnUnverifiedSuccessClaim()
+    {
+        var store = new MemoryStore();
+        await Service(store, new("""{"kind":"unsupported","message":"I applied and regenerated every image."}"""))
+            .RunAsync(Context(store), new(Guid.NewGuid(), "Read"), (_, _) => Task.CompletedTask, default);
+        var message = StudioConversationStore.Read(store.Project).Turns[0].Events.Single(item => item.Type == "message.delta");
+        Assert.DoesNotContain("I applied", message.Data.GetProperty("text").GetString());
+        Assert.Contains("Aucune modification", message.Data.GetProperty("text").GetString());
+        Assert.Null(store.Project.StudioChangeJournalJson);
+    }
+
+    [Fact]
+    public void RegistryRestrictsWritesToReversibleRetouchAndAuthorConfirmedPreparation()
+    {
+        Assert.Equal(new[] { "get_overview", "get_panel", "get_scene", "get_character", "prepare_comic", "open_narration", "export",
+            "propose_panel_edit", "propose_dialogue_edit", "propose_editorial_change", "propose_character_look",
+            "propose_character_change", "attach_reference", "propose_layout_change", "check_continuity", "review_script" },
             StudioIntentRegistry.All.Select(item => item.Name));
-        Assert.All(StudioIntentRegistry.All, item => Assert.True(item.Risk is ChangeRisk.Read or ChangeRisk.Large));
+        Assert.All(StudioIntentRegistry.All, item => Assert.True(item.Risk is ChangeRisk.Read or ChangeRisk.Light or ChangeRisk.Large));
         Assert.Equal(ChangeRisk.Large, StudioIntentRegistry.All.Single(item => item.Name == "prepare_comic").Risk);
     }
 
@@ -233,7 +284,7 @@ public sealed class StudioAssistantTests
             : """{"kind":"intent","name":"prepare_comic","arguments":{"idea":"Une exploration lunaire"}}""");
         var service = new StudioTurnService(store, model,
             new(new PreparationStore(store), queue, TimeProvider.System, NullLogger<ComicPreparationService>.Instance),
-            new(), Options.Create(new StudioOptions()), TimeProvider.System, NullLogger<StudioTurnService>.Instance);
+            new(), Options.Create(new StudioOptions()), TimeProvider.System, NullLogger<StudioTurnService>.Instance, ReadOnlyRetouch());
         var request = new StudioTurnRequest(Guid.NewGuid(), idea, InitialPreparationConsent: initial);
         await service.RunAsync(Context(store), request, (_, _) => Task.CompletedTask, default);
         Assert.Equal(initial ? 1 : 0, queue.Calls);
@@ -279,7 +330,7 @@ public sealed class StudioAssistantTests
         };
         StudioTurnService Create() => new(store, model,
             new(preparationStore, queue, TimeProvider.System, NullLogger<ComicPreparationService>.Instance),
-            new(), Options.Create(new StudioOptions()), TimeProvider.System, NullLogger<StudioTurnService>.Instance);
+            new(), Options.Create(new StudioOptions()), TimeProvider.System, NullLogger<StudioTurnService>.Instance, ReadOnlyRetouch());
         var request = new StudioTurnRequest(Guid.NewGuid(), idea, InitialPreparationConsent: initial);
         if (initial)
             await Assert.ThrowsAsync<StudioConflictException>(() => Create().RunAsync(Context(store), request,
@@ -340,7 +391,7 @@ public sealed class StudioAssistantTests
         var queue = new RecordingQueue();
         var service = new StudioTurnService(store, model,
             new(new PreparationStore(store), queue, TimeProvider.System, NullLogger<ComicPreparationService>.Instance),
-            new(), Options.Create(new StudioOptions()), TimeProvider.System, NullLogger<StudioTurnService>.Instance);
+            new(), Options.Create(new StudioOptions()), TimeProvider.System, NullLogger<StudioTurnService>.Instance, ReadOnlyRetouch());
         var missing = await Assert.ThrowsAsync<StudioConflictException>(() => service.ConfirmPreparationAsync(Context(store), id, default));
         Assert.Equal("preparation_status_unconfirmed", missing.Message);
         store.Project.ComicPreparationJson = JsonSerializer.Serialize(new ComicPreparationCheckpoint(1, null, null,
@@ -453,7 +504,7 @@ public sealed class StudioAssistantTests
         var model = new FakeModel("{}");
         await Assert.ThrowsAsync<StudioConflictException>(() => new StudioTurnService(new ConflictStore(store), model,
             new(new NeverPreparationStore(), new NeverQueue(), TimeProvider.System, NullLogger<ComicPreparationService>.Instance),
-            new(), Options.Create(new StudioOptions()), TimeProvider.System, NullLogger<StudioTurnService>.Instance)
+            new(), Options.Create(new StudioOptions()), TimeProvider.System, NullLogger<StudioTurnService>.Instance, ReadOnlyRetouch())
             .RunAsync(Context(store), new(Guid.NewGuid(), "Read"), (_, _) => Task.CompletedTask, default));
         Assert.Equal(0, model.Calls);
         Assert.Null(store.Project.StudioConversationJson);
@@ -501,7 +552,14 @@ public sealed class StudioAssistantTests
     private static StudioTurnService Service(MemoryStore store, FakeModel model) =>
         new(store, model, new ComicPreparationService(new NeverPreparationStore(), new NeverQueue(), TimeProvider.System,
             NullLogger<ComicPreparationService>.Instance), new StudioActiveTurns(), Options.Create(new StudioOptions()),
-            TimeProvider.System, NullLogger<StudioTurnService>.Instance);
+            TimeProvider.System, NullLogger<StudioTurnService>.Instance, ReadOnlyRetouch());
+
+    private static StudioRetouchService ReadOnlyRetouch() => new(null!, new NeverReferences(), null!);
+    private sealed class NeverReferences : IReferenceLookup
+    {
+        public Task<ReferenceDocument?> GetAsync(string ownerId, string referenceId, CancellationToken token) =>
+            throw new InvalidOperationException("Read-only turns must not read uploads.");
+    }
 
     private static StudioSessionContext Context(MemoryStore store, string owner = "owner") =>
         StudioSessionContext.FromAuthenticatedRequest(owner, store.Id);

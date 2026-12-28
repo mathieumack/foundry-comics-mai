@@ -45,6 +45,37 @@ public sealed class StudioApiClient(HttpClient http)
         await EnsureSuccessAsync(response);
     }
 
+    public async Task<IReadOnlyList<StudioChange>> ChangesAsync(Guid projectId, CancellationToken token)
+    {
+        using var response = await http.GetAsync(Path(projectId) + "/changes", token);
+        await EnsureChangeSuccessAsync(response);
+        var records = await response.Content.ReadFromJsonAsync<StudioChange[]>(token);
+        return records is not null && records.Length <= 64 && records.All(record =>
+            record.ProjectId == projectId && record.Target is not null && record.Diff is not null)
+            ? records : throw new GenerationApiException("Le journal de retouches reçu est invalide.");
+    }
+
+    public async Task ChangeAsync(Guid projectId, Guid changeId, StudioChangeAction action, CancellationToken token)
+    {
+        var command = action switch
+        {
+            StudioChangeAction.Apply => "apply", StudioChangeAction.Reject => "reject",
+            StudioChangeAction.Undo => "undo", _ => throw new ArgumentOutOfRangeException(nameof(action))
+        };
+        using var response = await http.PostAsync($"{Path(projectId)}/changes/{changeId:D}/{command}", null, token);
+        await EnsureChangeSuccessAsync(response);
+    }
+
+    private static Task EnsureChangeSuccessAsync(HttpResponseMessage response)
+    {
+        if (!response.IsSuccessStatusCode)
+            throw new GenerationApiException(response.StatusCode == System.Net.HttpStatusCode.Conflict
+                ? "Conflit de retouche (HTTP 409) : le projet ou ses dépendances ont changé. Consultez le journal actualisé avant toute nouvelle action."
+                : $"La retouche n'a pas été confirmée (HTTP {(int)response.StatusCode}). Actualisez le journal pour vérifier son état.",
+                response.StatusCode);
+        return Task.CompletedTask;
+    }
+
     private static string Path(Guid projectId) => $"api/projects/{projectId:D}/assistant";
 
     private static Task EnsureSuccessAsync(HttpResponseMessage response)

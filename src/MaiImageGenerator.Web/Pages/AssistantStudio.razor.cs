@@ -34,7 +34,7 @@ public partial class AssistantStudio
     private Task? progressTask, artworkTask;
     private Guid? selectedBoard;
     private NarrationSource? narrationSource;
-    private ElementReference exportsElement, narrationElement;
+    private ElementReference exportsElement, narrationElement, messageElement;
     private ProjectResponse? project;
     private ComicScriptDraft? script;
     private StudioConversation? conversation;
@@ -48,14 +48,29 @@ public partial class AssistantStudio
     private string? error, announcement;
     private bool loading = true, enabled, busy, disposed, mobileExpanded, exportOpen, narrationOpen;
     private string? focusSection;
+    private IReadOnlyList<StudioChange> changes = [];
+    private string? journalError, uploadId;
+    private Guid? focusChange;
+    private bool journalLoading;
+    private ComicScriptReview? savedReview;
+    private bool showReview;
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         var section = focusSection;
         focusSection = null;
-        if (disposed || section is null) return;
+        var change = focusChange;
+        focusChange = null;
+        if (disposed) return;
+        if (change is { } changeId)
+        {
+            stream ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/assistant-stream.js");
+            await stream.InvokeVoidAsync("focusChange", changeId.ToString("N"));
+        }
+        if (section is null) return;
         if (section == "exports") await exportsElement.FocusAsync();
         else if (section == "narration") await narrationElement.FocusAsync();
+        else if (section == "composer") await messageElement.FocusAsync();
     }
 
     protected override async Task OnParametersSetAsync()
@@ -74,11 +89,18 @@ public partial class AssistantStudio
             if (disposed || currentLoad != loadVersion) return;
             pendingTurn = null;
             busy = false;
+            message = "";
+            uploadId = null;
         }
         loadedProject = target;
         project = null;
         script = null;
         conversation = null;
+        changes = [];
+        journalError = null;
+        savedReview = null;
+        showReview = false;
+        focusChange = null;
         boards = [];
         storyboard = null;
         board = null;
@@ -102,6 +124,7 @@ public partial class AssistantStudio
             if (!enabled) return;
             if (target is not { } id) return;
             await ReloadProjectAsync(id);
+            await ReloadChangesAsync(id);
             await ReloadConversationAsync(id);
             if (disposed || currentLoad != loadVersion) return;
             StartProgress();
@@ -138,6 +161,7 @@ public partial class AssistantStudio
             InitialTurn.ProjectId = created.ProjectId;
             InitialTurn.Idea = authorIdea;
             InitialTurn.TurnId = Guid.NewGuid();
+            idea = "";
             busy = false;
             Navigation.NavigateTo($"/studio/{created.ProjectId:D}");
         }
@@ -171,7 +195,11 @@ public partial class AssistantStudio
     {
         var currentLoad = loadVersion;
         var loaded = await Studio.ConversationAsync(id, lifetime.Token);
-        if (!disposed && ProjectId == id && currentLoad == loadVersion) conversation = loaded;
+        if (!disposed && ProjectId == id && currentLoad == loadVersion)
+        {
+            conversation = loaded;
+            RestoreReview();
+        }
     }
 
     private Task SendAsync() => SendMessageAsync(message);
@@ -204,7 +232,9 @@ public partial class AssistantStudio
                     ? conversation.Turns.Select(t => t.ClientTurnId == retry.ClientTurnId ? turn : t).ToArray()
                     : conversation.Turns.Append(turn).ToArray()
             };
+            RestoreReview();
             if (turn.Terminal) pendingTurn = null;
+            ConfirmSent(retry, turn);
             // Verification only restores recorded state; it must not start a stream or preparation polling.
             announcement = turn.Terminal ? "Tour enregistré restauré. Aucun nouvel appel." :
                 "Tour enregistré encore en cours. Aucun nouvel appel.";
@@ -226,8 +256,7 @@ public partial class AssistantStudio
     private async Task SendMessageAsync(string text)
     {
         if (project is null || busy || string.IsNullOrWhiteSpace(text)) return;
-        var request = new StudioTurnRequest(Guid.NewGuid(), text.Trim(), selections.ToArray(), false);
-        message = "";
+        var request = new StudioTurnRequest(Guid.NewGuid(), text.Trim(), selections.ToArray(), false, uploadId);
         await RunTurnAsync(request);
     }
 
@@ -236,6 +265,7 @@ public partial class AssistantStudio
         if (project is null || busy) return;
         var projectId = project.ProjectId;
         var currentRun = ++runVersion;
+        var journalRefreshed = false;
         busy = true;
         error = null;
         pendingTurn = request;
@@ -260,8 +290,15 @@ public partial class AssistantStudio
                     result.Code == "turn_active" ? "Un tour est déjà en cours. Actualisez la conversation avant de réessayer." :
                     $"Le tour n'a pas été confirmé (HTTP {result.Status}).";
             await ReloadConversationAsync(projectId);
-            if (conversation?.Turns.Any(turn => turn.ClientTurnId == request.ClientTurnId && turn.Terminal) == true)
+            if (conversation?.Turns.SingleOrDefault(turn => turn.ClientTurnId == request.ClientTurnId && turn.Terminal) is { } recorded)
+            {
                 pendingTurn = null;
+                ConfirmSent(request, recorded);
+            }
+            await ReloadChangesAsync(projectId);
+            journalRefreshed = true;
+            if (disposed || currentRun != runVersion || ProjectId != projectId) return;
+            await ReloadProjectAsync(projectId);
             StartProgress();
             announcement = "Conversation actualisée.";
         }
@@ -269,7 +306,12 @@ public partial class AssistantStudio
         catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or JSException or JsonException)
         { if (currentRun == runVersion && !disposed) error = "Le tour n'a pas été confirmé. Rechargez la conversation avant de réessayer."; }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
-        finally { if (currentRun == runVersion) busy = false; }
+        finally
+        {
+            if (!disposed && currentRun == runVersion && ProjectId == projectId && !journalRefreshed)
+                await ReloadChangesAsync(projectId);
+            if (currentRun == runVersion) busy = false;
+        }
     }
 
     [JSInvokable]
@@ -295,7 +337,7 @@ public partial class AssistantStudio
             conversation ??= new(1, []);
             conversation = conversation with { Turns = conversation.Turns.Append(
                 new(request.ClientTurnId, request.Message, request.Selections, request.InitialPreparationConsent,
-                    now, now.AddMinutes(1), [], false, false)).ToArray() };
+                    now, now.AddMinutes(1), [], false, false, UploadId: request.UploadId)).ToArray() };
         }
         if (conversation?.Turns.SingleOrDefault(t => t.ClientTurnId == request.ClientTurnId) is { } turn)
         {
@@ -308,6 +350,7 @@ public partial class AssistantStudio
                     Terminal = type is "turn.completed" or "turn.error" || t.Terminal }
                 : t).ToArray() };
         }
+        if (type == "review.result") RestoreReview();
         announcement = type == "job.updated" ? "Préparation actualisée." : "Conversation actualisée.";
         StateHasChanged();
     });
@@ -378,11 +421,13 @@ public partial class AssistantStudio
         if (project is null || busy) return;
         var id = project.ProjectId;
         var version = loadVersion;
+        busy = true;
         error = artworkError = null;
         try
         {
-            await ReloadConversationAsync(id);
+            await ReloadChangesAsync(id);
             if (version != loadVersion || disposed) return;
+            await ReloadConversationAsync(id);
             await ReloadProjectAsync(id);
             if (version != loadVersion || disposed) return;
             StartProgress();
@@ -392,6 +437,7 @@ public partial class AssistantStudio
         catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or JsonException)
         { if (version == loadVersion && !disposed) error = exception.Message; }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        finally { if (version == loadVersion) busy = false; }
     }
 
     private void StartProgress()
@@ -447,6 +493,7 @@ public partial class AssistantStudio
     private string SelectionLabel(string id)
     {
         if (project?.Characters.FirstOrDefault(c => c.CharacterId == id) is { } character) return character.Name;
+        if (script?.Scenes.FirstOrDefault(scene => scene.Id.ToString("D") == id) is { } scene) return $"Scène {scene.Order}";
         var panel = CanvasPanels.FirstOrDefault(p => p.Panel.Id.ToString("D") == id);
         return panel.Panel is not null ? $"Case {panel.Slot}" : id;
     }
