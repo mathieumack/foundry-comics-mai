@@ -30,10 +30,16 @@ public sealed record ChangeRecord(
 [JsonDerivedType(typeof(ScriptDialogueUpdate), "script.dialogue.update")]
 [JsonDerivedType(typeof(VisualGuidanceUpdate), "visual-guidance.update")]
 [JsonDerivedType(typeof(CharacterUpdate), "character.update")]
+[JsonDerivedType(typeof(CharacterAdd), "character.add")]
+[JsonDerivedType(typeof(CharacterRemove), "character.remove")]
+[JsonDerivedType(typeof(CharacterReferenceAdd), "character.reference.add")]
+[JsonDerivedType(typeof(ScriptEditorialUpdate), "script.editorial")]
+[JsonDerivedType(typeof(StoryboardLayoutUpdate), "storyboard.layout")]
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public abstract record ChangeRequest(ExpectedRevisions Expected);
 
 public enum PanelTextField { DepictedInstant, VisibleAction, Framing, ReaderTakeaway }
+public enum VisualGuidanceField { Guidance, Outfit, Expression }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record ScriptPanelUpdate(
@@ -45,11 +51,28 @@ public sealed record ScriptDialogueUpdate(
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record VisualGuidanceUpdate(
-    ExpectedRevisions Expected, Guid EntryId, string Guidance) : ChangeRequest(Expected);
+    ExpectedRevisions Expected, Guid EntryId, string Guidance, string? CharacterId = null,
+    VisualGuidanceField Field = VisualGuidanceField.Guidance) : ChangeRequest(Expected);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record CharacterUpdate(
     ExpectedRevisions Expected, string CharacterId, string Name, Guid? PanelId = null, bool? Linked = null) : ChangeRequest(Expected);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record CharacterAdd(ExpectedRevisions Expected, string Name) : ChangeRequest(Expected);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record CharacterRemove(ExpectedRevisions Expected, string CharacterId) : ChangeRequest(Expected);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record CharacterReferenceAdd(ExpectedRevisions Expected, string CharacterId, string UploadId) : ChangeRequest(Expected);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record ScriptEditorialUpdate(ExpectedRevisions Expected, Guid SceneId, ComicEditorialAction Action,
+    Guid? PanelId, ComicEditorialSuggestion Suggestion) : ChangeRequest(Expected);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record StoryboardLayoutUpdate(ExpectedRevisions Expected, string Layout) : ChangeRequest(Expected);
 
 public static class ChangePolicy
 {

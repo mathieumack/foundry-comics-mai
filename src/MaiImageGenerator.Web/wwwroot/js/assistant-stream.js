@@ -69,3 +69,13 @@ export function stop(id) {
     active.delete(id);
     state.controller.abort();
 }
+
+// Focus the stable journal heading, never a button removed by the transition.
+export function focusChange(id) {
+    if (!/^[a-f0-9]{32}$/i.test(id)) return;
+    const heading = document.getElementById(`studio-change-${id}`);
+    if (!heading) return;
+    const history = heading.closest("details");
+    if (history) history.open = true;
+    heading.focus();
+}

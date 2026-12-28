@@ -7,7 +7,7 @@
     <legend>Relecture éditoriale facultative</legend>
     <p class="hint">L’IA relit la version enregistrée dans un contexte distinct. Ses conseils peuvent être erronés et ne valident pas le scénario. Aucune image ni modification du texte n’est générée.</p>
     @if (error is not null) { <p class="error" role="alert">@error</p> }
-    @if (busy) { <p role="status">Relecture ou enregistrement de votre décision en cours…</p> }
+    @if (busy) { <p role="@(AnnounceStatus ? "status" : null)">Relecture ou enregistrement de votre décision en cours…</p> }
     @if (!opened || refreshRequired)
     {
         <button type="button" class="btn" disabled="@busy" @onclick="LoadAsync">
@@ -20,11 +20,13 @@
     }
     else if (review is null)
     {
+        @if (InitiallyOpened)
+        { <p>Aucune revue enregistrée disponible pour ce scénario. La lecture n'a lancé aucun appel payant.</p> }
         <label class="field">Choix créatifs intentionnels (facultatif)
             <textarea class="text" rows="2" maxlength="800" disabled="@busy"
                       @bind="intentionalExceptions" @bind:event="oninput" placeholder="Ex. : la répétition de la case est volontaire."></textarea>
         </label>
-        <button type="button" class="btn" disabled="@busy" @onclick="ReviewAsync">Demander l’avis de l’IA</button>
+        <button type="button" class="btn" disabled="@busy" @onclick="ReviewAsync">@ReviewButtonText</button>
     }
     else
     {
@@ -35,7 +37,7 @@
         }
         @if (review.Findings.Count == 0)
         {
-            <p role="status">Aucun conseil proposé. Cela ne garantit pas que le scénario est sans défaut.</p>
+            <p role="@(AnnounceStatus ? "status" : null)">Aucun conseil proposé. Cela ne garantit pas que le scénario est sans défaut.</p>
         }
         else
         {
@@ -54,7 +56,7 @@
                         <p><strong>Suggestion :</strong> @finding.ProposedEdit</p>
                         @if (finding.Decision is { } decision)
                         {
-                            <p role="status">@(decision.Disposition == "accepted" ? "Conseil accepté." : "Conseil refusé.")</p>
+                            <p role="@(AnnounceStatus ? "status" : null)">@(decision.Disposition == "accepted" ? "Conseil accepté." : "Conseil refusé.")</p>
                         }
                         else
                         {
@@ -73,11 +75,40 @@
     [Parameter, EditorRequired] public ComicScriptDraft Draft { get; set; } = default!;
     [Parameter] public bool Locked { get; set; }
     [Parameter] public EventCallback ReloadScript { get; set; }
+    [Parameter] public ComicScriptReview? SuppliedReview { get; set; }
+    [Parameter] public bool InitiallyOpened { get; set; }
+    [Parameter] public bool AnnounceStatus { get; set; } = true;
+    [Parameter] public string ReviewButtonText { get; set; } = "Demander l’avis de l’IA";
+    [Parameter] public EventCallback<bool> BusyChanged { get; set; }
+    [Parameter] public EventCallback<string> AnnouncementChanged { get; set; }
 
     private readonly CancellationTokenSource lifetime = new();
     private ComicScriptReview? review;
     private string? error, intentionalExceptions;
     private bool opened, busy, refreshRequired;
+    private ComicScriptReview? previousSupplied;
+
+    protected override void OnParametersSet()
+    {
+        if (InitiallyOpened) opened = true;
+        if (SuppliedReview == previousSupplied) return;
+        previousSupplied = SuppliedReview;
+        if (SuppliedReview is { } supplied)
+        {
+            // Conversation events are snapshots: do not replace a newer saved decision
+            // returned by the decision API with an older event from the same review.
+            if (review is { } current && supplied.Id == current.Id &&
+                supplied.ScriptRevision == current.ScriptRevision && supplied.Revision < current.Revision) return;
+            if (MatchesDraft(supplied)) { review = supplied; opened = true; }
+            else { review = null; refreshRequired = true; error = "La relecture enregistrée est obsolète ou ne correspond pas au scénario affiché."; }
+        }
+        else { review = null; refreshRequired = false; error = null; }
+    }
+
+    private bool MatchesDraft(ComicScriptReview result) =>
+        result.SchemaVersion == ComicScriptReview.CurrentSchemaVersion && result.ScriptRevision == Draft.Revision &&
+        result.Findings is not null && result.Findings.All(finding => Draft.Scenes.Any(scene =>
+            scene.Id == finding.SceneId && (finding.PanelId is null || scene.Panels.Any(panel => panel.Id == finding.PanelId))));
 
     internal static string Anchor(Guid id) => $"comic-script-{id:N}";
 
@@ -95,15 +126,14 @@
         if (busy || Locked) return;
         busy = true;
         error = null;
+        await BusyChanged.InvokeAsync(true);
+        await AnnouncementChanged.InvokeAsync("Relecture ou enregistrement de votre décision en cours…");
         var token = lifetime.Token;
         try
         {
             var result = await request(token);
             token.ThrowIfCancellationRequested();
-            if (result is not null && (result.SchemaVersion != ComicScriptReview.CurrentSchemaVersion ||
-                result.ScriptRevision != Draft.Revision || result.Findings is null ||
-                result.Findings.Any(finding => !Draft.Scenes.Any(scene => scene.Id == finding.SceneId &&
-                    (finding.PanelId is null || scene.Panels.Any(panel => panel.Id == finding.PanelId))))))
+            if (result is not null && !MatchesDraft(result))
                 throw new GenerationApiException("La relecture ne correspond pas à cette version du scénario.");
             review = result;
             opened = true;
@@ -122,7 +152,12 @@
             if (!token.IsCancellationRequested)
                 error = "La demande n’a pas été confirmée. Réessayez ou rouvrez le scénario.";
         }
-        finally { busy = false; }
+        finally
+        {
+            busy = false;
+            await BusyChanged.InvokeAsync(false);
+            await AnnouncementChanged.InvokeAsync(error ?? "Relecture actualisée. Les conseils ne modifient pas le scénario.");
+        }
     }
 
     private static string CategoryLabel(string category) => category switch

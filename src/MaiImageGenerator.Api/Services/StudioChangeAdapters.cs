@@ -17,7 +17,12 @@ public static class ChangeKindRegistry
         new("script.panel.update", ChangeRisk.Light, typeof(ScriptPanelUpdate), "One reversible panel text field; never generates."),
         new("script.dialogue.update", ChangeRisk.Light, typeof(ScriptDialogueUpdate), "One reversible existing dialogue line; never generates."),
         new("visual-guidance.update", ChangeRisk.Light, typeof(VisualGuidanceUpdate), "One reversible guidance field; unknown artwork impact elevates risk to Large."),
-        new("character.update", ChangeRisk.Light, typeof(CharacterUpdate), "One reversible name and optional existing-panel cast link; never generates.")
+        new("character.update", ChangeRisk.Light, typeof(CharacterUpdate), "One reversible name and optional existing-panel cast link; never generates."),
+        new("character.add", ChangeRisk.Light, typeof(CharacterAdd), "One new character; never generates."),
+        new("character.remove", ChangeRisk.Destructive, typeof(CharacterRemove), "Explicit confirmation removes the character and its script links; never deletes uploaded files."),
+        new("character.reference.add", ChangeRisk.Light, typeof(CharacterReferenceAdd), "Link one owner-scoped upload, without analysing its pixels."),
+        new("script.editorial", ChangeRisk.Light, typeof(ScriptEditorialUpdate), "Bounded, validated editorial text replacements; unknown artwork impact elevates risk."),
+        new("storyboard.layout", ChangeRisk.Large, typeof(StoryboardLayoutUpdate), "Explicit author confirmation of layout and omitted panels; never generates.")
     ];
 }
 
@@ -68,7 +73,7 @@ internal static class StudioChangeData
         ChangeTarget target, IReadOnlyList<ChangeDiff> diff, ChangeImpact? impact = null, ChangeRisk risk = ChangeRisk.Light)
     {
         if (target.Id.Length > 80 || target.Label.Length > 200 ||
-            diff.Count is < 1 or > 2 || diff.Any(item => item.Field.Length > 80 ||
+            diff.Count is < 1 or > 32 || diff.Any(item => item.Field.Length > 80 ||
                 item.Before?.Length > MaxText || item.After.Length > MaxText))
             throw new ArgumentException("The target or existing value exceeds the supported change-field limits.");
         if (diff.All(item => item.Before == item.After))
@@ -129,11 +134,11 @@ internal static class StudioChangeData
     }
 }
 
-public sealed class ScriptPanelChangeAdapter(ProjectService projects) : IChangeAdapter
+public sealed class ScriptPanelChangeAdapter(ProjectService projects, IStudioChangeArtworkStore artwork) : IChangeAdapter
 {
     public string Kind => "script.panel.update";
 
-    public Task<ChangeRecord> BuildAsync(ProjectDocument project, ChangeRequest request, CancellationToken token)
+    public async Task<ChangeRecord> BuildAsync(ProjectDocument project, ChangeRequest request, CancellationToken token)
     {
         var edit = (ScriptPanelUpdate)request;
         var script = StudioChangeData.Script(project);
@@ -142,9 +147,12 @@ public sealed class ScriptPanelChangeAdapter(ProjectService projects) : IChangeA
         var after = StudioChangeData.Clean(edit.Text, StudioChangeData.MaxText);
         StudioChangeData.SetText(panel, edit.Field, after);
         StudioChangeData.ValidateScript(project, script);
-        return Task.FromResult(StudioChangeData.Record(project, Kind, request,
+        var scene = script.Scenes.Single(scene => scene.Panels.Any(item => item.Id == panel.Id));
+        var impact = StudioScriptImpact.Describe(await artwork.ReadAsync(project.OwnerId, project.Id, token),
+            scene.Id, [panel.Id], script.Revision);
+        return StudioChangeData.Record(project, Kind, request,
             new("panel", panel.Id.ToString("D"), $"Panel {panel.Order}"),
-            [new(edit.Field.ToString(), before, after)]));
+            [new(edit.Field.ToString(), before, after)], impact.Impact, impact.Unknown ? ChangeRisk.Large : ChangeRisk.Light);
     }
 
     public string Inverse(ChangeRecord record) => StudioChangeData.SerializeInverse(new(record.Diff[0].Before));
@@ -166,11 +174,11 @@ public sealed class ScriptPanelChangeAdapter(ProjectService projects) : IChangeA
     }
 }
 
-public sealed class ScriptDialogueChangeAdapter(ProjectService projects) : IChangeAdapter
+public sealed class ScriptDialogueChangeAdapter(ProjectService projects, IStudioChangeArtworkStore artwork) : IChangeAdapter
 {
     public string Kind => "script.dialogue.update";
 
-    public Task<ChangeRecord> BuildAsync(ProjectDocument project, ChangeRequest request, CancellationToken token)
+    public async Task<ChangeRecord> BuildAsync(ProjectDocument project, ChangeRequest request, CancellationToken token)
     {
         var edit = (ScriptDialogueUpdate)request;
         var script = StudioChangeData.Script(project);
@@ -181,9 +189,12 @@ public sealed class ScriptDialogueChangeAdapter(ProjectService projects) : IChan
         var before = line.Text;
         line.Text = StudioChangeData.Clean(edit.Text, StudioChangeData.MaxText);
         StudioChangeData.ValidateScript(project, script);
-        return Task.FromResult(StudioChangeData.Record(project, Kind, request,
+        var scene = script.Scenes.Single(scene => scene.Panels.Any(item => item.Id == panel.Id));
+        var impact = StudioScriptImpact.Describe(await artwork.ReadAsync(project.OwnerId, project.Id, token),
+            scene.Id, [panel.Id], script.Revision);
+        return StudioChangeData.Record(project, Kind, request,
             new("panel", panel.Id.ToString("D"), $"Panel {panel.Order}"),
-            [new($"Dialogue.{edit.LineIndex}", before, line.Text)]));
+            [new($"Dialogue.{edit.LineIndex}", before, line.Text)], impact.Impact, impact.Unknown ? ChangeRisk.Large : ChangeRisk.Light);
     }
 
     public string Inverse(ChangeRecord record) => StudioChangeData.SerializeInverse(new(record.Diff[0].Before));
@@ -218,15 +229,47 @@ public sealed class VisualGuidanceChangeAdapter(
     {
         var edit = (VisualGuidanceUpdate)request;
         var bible = VisualBibleStorage.Read(project);
+        if (!Enum.IsDefined(edit.Field))
+            throw new ArgumentException("Choose guidance, outfit or expression.");
+        if (edit.EntryId == Guid.Empty && edit.CharacterId is { } characterId)
+        {
+            if (edit.Field != VisualGuidanceField.Guidance)
+                throw new ArgumentException("Create written character guidance before editing its outfit or expression.");
+            var character = StudioRetouchData.Character(project, characterId);
+            if (bible.Entries.Count >= VisualBible.MaxEntries)
+                throw new ArgumentException("The visual bible is full (32 entries).");
+            if (bible.Entries.Any(item => item.CharacterId == characterId))
+                throw new ArgumentException("Choose the existing character guidance entry.");
+            var boardsForCharacter = await artwork.ReadAsync(project.OwnerId, project.Id, token);
+            return StudioChangeData.Record(project, Kind, request, new("character-look", character.Id, character.Name),
+                [new("Guidance", null, StudioChangeData.Clean(edit.Guidance, VisualBible.MaxGuideLength))],
+                boardsForCharacter.Count == 0 ? new([], 0) : null,
+                boardsForCharacter.Count == 0 ? ChangeRisk.Light : ChangeRisk.Large);
+        }
         var entry = Entry(bible, edit.EntryId);
-        var after = StudioChangeData.Clean(edit.Guidance, VisualBible.MaxGuideLength);
+        if (edit.Field != VisualGuidanceField.Guidance && entry.Kind != VisualBibleKind.Character)
+            throw new ArgumentException("Outfit and expression require character guidance.");
+        var after = StudioChangeData.Clean(edit.Guidance,
+            edit.Field == VisualGuidanceField.Guidance ? VisualBible.MaxGuideLength : VisualBible.MaxDetailLength);
+        var before = edit.Field switch
+        {
+            VisualGuidanceField.Guidance => entry.Guidance,
+            VisualGuidanceField.Outfit => entry.Outfit,
+            _ => entry.Expression
+        };
+        var updated = edit.Field switch
+        {
+            VisualGuidanceField.Guidance => entry with { Guidance = after },
+            VisualGuidanceField.Outfit => entry with { Outfit = after },
+            _ => entry with { Expression = after }
+        };
         var preview = new ProjectDocument
         {
             Id = project.Id, OwnerId = project.OwnerId, Type = project.Type, Characters = project.Characters,
             VisualBibleJson = JsonSerializer.Serialize(bible with
             {
                 Entries = bible.Entries.Select(item => item.Id == entry.Id
-                    ? item with { Guidance = after, Version = checked(item.Version + 1) } : item).ToArray()
+                    ? updated with { Version = checked(item.Version + 1) } : item).ToArray()
             }, JsonSerializerOptions.Web)
         };
         var boards = await artwork.ReadAsync(project.OwnerId, project.Id, token);
@@ -248,14 +291,17 @@ public sealed class VisualGuidanceChangeAdapter(
             }
         }
         return StudioChangeData.Record(project, Kind, request,
-            new("visual", entry.Id.ToString("D"), entry.Name ?? "Character guidance"),
-            [new("Guidance", entry.Guidance, after)], unknown ? null : new(panels.Order().ToArray(), images),
+            new("visual", entry.Id.ToString("D"), entry.Name ??
+                project.Characters.Single(character => character.Id == entry.CharacterId).Name),
+            [new(edit.Field.ToString(), before, after)], unknown ? null : new(panels.Order().ToArray(), images),
             unknown ? ChangeRisk.Large : ChangeRisk.Light);
     }
 
     public string Inverse(ChangeRecord record) => StudioChangeData.SerializeInverse(new(record.Diff[0].Before));
     public string[] Dependencies(ProjectDocument project, ChangeRecord record)
     {
+        if (record.Target.Type == "character-look")
+            return StudioRetouchData.Dependencies(project, record.Target.Id);
         var entry = Entry(VisualBibleStorage.Read(project), Guid.Parse(record.Target.Id));
         return new[] { $"visual:{entry.Id:D}" }
             .Concat(entry.CharacterId is { } id ? new[] { $"character:{id}" } : [])
@@ -266,6 +312,8 @@ public sealed class VisualGuidanceChangeAdapter(
 
     public string Version(ProjectDocument project, ChangeRecord record)
     {
+        if (record.Target.Type == "character-look")
+            return StudioRetouchData.Version(project, record.Target.Id);
         var entry = Entry(VisualBibleStorage.Read(project), Guid.Parse(record.Target.Id));
         return StudioChangeData.Hash(new
         {
@@ -280,16 +328,29 @@ public sealed class VisualGuidanceChangeAdapter(
     public Task ApplyAsync(ProjectDocument project, ChangeRecord record, CancellationToken token) =>
         SaveAsync(project, record, record.Diff[0].After, token);
     public Task UndoAsync(ProjectDocument project, ChangeRecord record, CancellationToken token) =>
-        SaveAsync(project, record, StudioChangeData.ReadInverse(record).Text
-            ?? throw new InvalidDataException("A guidance inverse requires text."), token);
+        SaveAsync(project, record, StudioChangeData.ReadInverse(record).Text, token);
 
-    private Task SaveAsync(ProjectDocument project, ChangeRecord record, string guidance, CancellationToken token)
+    private Task SaveAsync(ProjectDocument project, ChangeRecord record, string? guidance, CancellationToken token)
     {
         var bible = VisualBibleStorage.Read(project);
+        if (record.Target.Type == "character-look")
+        {
+            var edits = bible.Entries.Where(entry => entry.CharacterId != record.Target.Id)
+                .Select(entry => new VisualBibleEntryEdit(entry.Id, entry.Kind, entry.CharacterId, entry.Name, entry.Guidance,
+                    entry.Outfit, entry.Expression, entry.References.Select(reference => reference.Id).ToArray())).ToList();
+            if (guidance is not null)
+                edits.Add(new(null, VisualBibleKind.Character, record.Target.Id, null, guidance, null, null, []));
+            return bibleService.SaveAsync(project.OwnerId, project, new(bible.SchemaVersion, bible.Revision, edits), token);
+        }
+        var field = Enum.Parse<VisualGuidanceField>(record.Diff[0].Field);
+        if (guidance is null && field == VisualGuidanceField.Guidance)
+            throw new InvalidDataException("An existing guidance inverse requires text.");
         var id = Guid.Parse(record.Target.Id);
         _ = Entry(bible, id);
         var entries = bible.Entries.Select(entry => new VisualBibleEntryEdit(entry.Id, entry.Kind, entry.CharacterId,
-            entry.Name, entry.Id == id ? guidance : entry.Guidance, entry.Outfit, entry.Expression,
+            entry.Name, entry.Id == id && field == VisualGuidanceField.Guidance ? guidance! : entry.Guidance,
+            entry.Id == id && field == VisualGuidanceField.Outfit ? guidance : entry.Outfit,
+            entry.Id == id && field == VisualGuidanceField.Expression ? guidance : entry.Expression,
             entry.References.Select(reference => reference.Id).ToArray())).ToArray();
         return bibleService.SaveAsync(project.OwnerId, project, new(bible.SchemaVersion, bible.Revision, entries), token);
     }

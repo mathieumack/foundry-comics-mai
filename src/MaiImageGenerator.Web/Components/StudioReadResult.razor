@@ -2,10 +2,30 @@
 
 @if (Data.ValueKind == JsonValueKind.Object && Data.TryGetProperty("result", out var result))
 {
-    @foreach (var line in Lines(result))
-    { <p>@line</p> }
+    @if (Data.TryGetProperty("name", out var readName) && readName.GetString() == "check_continuity")
+    {
+        <p>Lecture des données enregistrées uniquement : aucune nouvelle revue ni analyse d'image.</p>
+        <p>Résultat enregistré lors de ce tour, sans actualisation automatique. Redemandez la lecture après une retouche.</p>
+        @if (result.TryGetProperty("hasSavedStates", out var hasStates) && hasStates.ValueKind == JsonValueKind.False)
+        { <p>Aucun état de continuité enregistré : les données disponibles ne suffisent pas à vérifier la continuité.</p> }
+        @if (result.TryGetProperty("requiresReview", out var required) && required.ValueKind == JsonValueKind.True)
+        { <p>Une revue à jour est nécessaire ; ces données ne permettent pas de conclure à la continuité.</p> }
+        @if (result.TryGetProperty("warnings", out var warnings) && warnings.ValueKind == JsonValueKind.Array && warnings.GetArrayLength() > 0)
+        {
+            <ul>@foreach (var warning in warnings.EnumerateArray())
+                { <li>@(warning.TryGetProperty("message", out var warningMessage) ? warningMessage.GetString() : "Avertissement sans détail disponible.")</li> }</ul>
+        }
+        else { <p>Aucun avertissement enregistré disponible. Cela ne garantit pas l'absence de problème.</p> }
+        @if (result.TryGetProperty("stale", out var stale) && stale.ValueKind == JsonValueKind.True)
+        { <p>Ces données sont obsolètes. Actualisez le scénario et la revue.</p> }
+    }
+    else
+    {
+        @foreach (var line in Lines(result))
+        { <p>@line</p> }
+    }
     @if (Data.TryGetProperty("name", out var name) && name.GetString() == "get_overview")
-    { <p>Je peux résumer les textes, lire une scène, une case ou un personnage, proposer une préparation et ouvrir la narration ou l'export. Je ne vois pas les images et je ne peux pas retoucher ni générer d'illustration.</p> }
+    { <p>Je peux lire les textes, proposer des retouches du scénario, des dialogues, des personnages et de la mise en page, consulter la continuité et la revue enregistrée. Les retouches sont présentées dans le journal ; vous décidez de les appliquer. Je ne vois pas les images, ne les génère pas et ne les sélectionne pas.</p> }
 }
 
 @code {

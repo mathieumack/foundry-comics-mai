@@ -39,6 +39,7 @@ public static class StudioProjectContext
     {
         context.EnsureProject(project);
         var script = ComicScriptStorage.Read(project);
+        var bible = VisualBibleStorage.Read(project);
         return new
         {
             title = Clip(project.Title, 200), language = "fr", canSeeImages = false,
@@ -46,14 +47,30 @@ public static class StudioProjectContext
             scriptRevision = script?.Revision,
             characters = project.Characters.Take(32).Select(character => new
             {
-                id = character.Id, name = Clip(character.Name, 200), missingPhoto = character.References.Count == 0
+                id = character.Id, name = Clip(character.Name, 200), missingPhoto = character.References.Count == 0,
+                guidance = bible.Entries.SingleOrDefault(entry =>
+                    entry.Kind == VisualBibleKind.Character && entry.CharacterId == character.Id)?.Guidance,
+                outfit = bible.Entries.SingleOrDefault(entry =>
+                    entry.Kind == VisualBibleKind.Character && entry.CharacterId == character.Id)?.Outfit,
+                expression = bible.Entries.SingleOrDefault(entry =>
+                    entry.Kind == VisualBibleKind.Character && entry.CharacterId == character.Id)?.Expression
             }),
+            ending = Clip(script?.Ending, 600),
+            availableLayouts = script is null ? [] : ComicPacingService.Derive(project, script.Revision,
+                ComicStoryboardService.Read(project)?.Draft?.Revision ?? 0).Options.Select(option => option.Template.ToString()).Distinct().ToArray(),
             scenes = script?.Scenes.Take(8).Select(scene => new
             {
-                id = scene.Id, goal = Clip(scene.Goal, 200),
+                id = scene.Id, number = scene.Order, goal = Clip(scene.Goal, 200),
                 panels = scene.Panels.Take(8).Select(panel => new
                 {
-                    id = panel.Id, moment = Clip(panel.DepictedInstant, 200), action = Clip(panel.VisibleAction, 200)
+                    id = panel.Id, number = panel.Order, moment = Clip(panel.DepictedInstant, 600),
+                    action = Clip(panel.VisibleAction, 600), framing = Clip(panel.Framing, 600),
+                    caption = Clip(panel.ReaderTakeaway, 600),
+                    visualSourceField = ComicStoryboardService.GetVisualSource(panel).Field,
+                    dialogue = panel.Dialogue?.Select((line, index) => new
+                    {
+                        lineIndex = index, line.Order, line.SpeakerId, text = Clip(line.Text, 600)
+                    })
                 })
             })
         };
@@ -73,10 +90,23 @@ public static class StudioProjectContext
             "get_scene" => script?.Scenes.SingleOrDefault(scene => scene.Id.ToString("D") == id)
                 ?? throw new StudioNotFoundException(),
             "get_character" => Character(project, id),
+            "check_continuity" => Continuity(project),
             "open_narration" when script?.Scenes.SelectMany(scene => scene.Panels).Any(panel => panel.Id.ToString("D") == id) == true =>
                 new { action = "open_narration", targetId = id },
             "export" => new { action = "export", format = "png" },
             _ => throw new StudioNotFoundException()
+        };
+    }
+
+    private static object Continuity(ProjectDocument project)
+    {
+        var script = ComicScriptStorage.Read(project) ?? throw new StudioNotFoundException();
+        var scenes = script.Scenes.Select(scene => ComicEditorialService.CheckContinuity(project, script.Revision, scene.Id)).ToArray();
+        return new
+        {
+            requiresReview = scenes.Any(scene => scene.RequiresReview),
+            hasSavedStates = scenes.Any(scene => scene.States.Count > 0),
+            warnings = scenes.SelectMany(scene => scene.Warnings).ToArray()
         };
     }
 

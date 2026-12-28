@@ -1,0 +1,52 @@
+<article class="assistant-change" aria-labelledby="@HeadingId">
+    <h3 id="@HeadingId" tabindex="-1">@Change.Target.Label</h3>
+    <p>@Change.Kind · @RiskLabel · @StateLabel</p>
+    <p>Cible : @Change.Target.Type · @Change.Target.Id</p>
+    <time datetime="@Change.CreatedAt.ToString("O")">@Change.CreatedAt.ToString("u")</time>
+    @foreach (var diff in Change.Diff)
+    {
+        <div class="assistant-diff">
+            <strong>@diff.Field</strong>
+            <p><strong>Avant :</strong> @(diff.Before ?? "Non renseigné")</p>
+            <p><strong>Après :</strong> @diff.After</p>
+        </div>
+    }
+    @if (Change.Impact is { } impact)
+    {
+        <p>Cases potentiellement obsolètes : @(impact.OutdatedPanels.Length == 0 ? "aucune signalée" : string.Join(", ", impact.OutdatedPanels)).
+            Images à régénérer selon cette comparaison : @impact.ImagesToRegenerate. Aucune régénération n'est lancée.</p>
+    }
+    else { <p>Impact sur les illustrations inconnu : aucune absence d'impact n'est garantie.</p> }
+    @if (Change.State == StudioChangeState.Proposed)
+    {
+        @if (Change.Risk is StudioChangeRisk.Large or StudioChangeRisk.Paid or StudioChangeRisk.Destructive)
+        { <p>Modification importante, payante ou destructive : votre confirmation par le bouton Appliquer est requise.</p> }
+        <button type="button" class="btn" disabled="@Busy" @onclick="() => Command.InvokeAsync(StudioChangeAction.Apply)">Appliquer</button>
+        <button type="button" class="btn" disabled="@Busy" @onclick="() => Command.InvokeAsync(StudioChangeAction.Reject)">Refuser</button>
+        <button type="button" class="btn" disabled aria-describedby="@($"regenerate-{Change.Id:N}")">Appliquer et régénérer</button>
+        <p id="@($"regenerate-{Change.Id:N}")">Indisponible : la phase 4 de régénération n'est pas activée. Appliquer modifie uniquement les données, sans générer ni sélectionner d'image.</p>
+    }
+    else if (Change.State == StudioChangeState.Applied)
+    { <button type="button" class="btn" disabled="@Busy" @onclick="() => Command.InvokeAsync(StudioChangeAction.Undo)">Annuler la retouche</button> }
+    else if (Change.State == StudioChangeState.Stale)
+    { <p>Cette proposition est obsolète. Demandez une nouvelle proposition sur les données actualisées.</p> }
+</article>
+
+@code {
+    [Parameter, EditorRequired] public StudioChange Change { get; set; } = default!;
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public EventCallback<StudioChangeAction> Command { get; set; }
+    private string HeadingId => $"studio-change-{Change.Id:N}";
+    private string StateLabel => Change.State switch
+    {
+        StudioChangeState.Proposed => "Proposée", StudioChangeState.Applied => "Appliquée",
+        StudioChangeState.Rejected => "Refusée", StudioChangeState.Stale => "Obsolète",
+        StudioChangeState.Undone => "Annulée", _ => "État inconnu"
+    };
+    private string RiskLabel => Change.Risk switch
+    {
+        StudioChangeRisk.Read => "Lecture", StudioChangeRisk.Light => "Légère",
+        StudioChangeRisk.Large => "Importante", StudioChangeRisk.Paid => "Payante",
+        StudioChangeRisk.Destructive => "Destructive", _ => "Risque inconnu"
+    };
+}

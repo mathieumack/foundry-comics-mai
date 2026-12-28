@@ -18,6 +18,13 @@
 .assistant-log { max-height: 52vh; overflow-y: auto; overflow-wrap: anywhere; }
 .assistant-log article { padding: .75rem; margin: .75rem 0; border: 1px solid var(--cp-border); border-radius: .5rem; }
 .assistant-log pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.assistant-history { margin: 1rem 0; overflow-wrap: anywhere; }
+.assistant-history summary { cursor: pointer; min-height: 44px; padding: .5rem 0; font-weight: 600; }
+.assistant-history ::deep .assistant-change { padding: .75rem; margin: .75rem 0; border: 1px solid var(--cp-border); border-radius: .5rem; }
+.assistant-history ::deep .assistant-change h3:focus { outline: 3px solid var(--cp-accent); outline-offset: 3px; }
+.assistant-history ::deep .assistant-diff { border-left: 3px solid var(--cp-border); padding-left: .75rem; white-space: pre-wrap; }
+.assistant-outdated { padding: .25rem .5rem; border: 1px solid var(--cp-accent); border-radius: .25rem; font-weight: 600; }
+.assistant-dock ::deep input[type="file"] { width: 100%; min-height: 44px; }
 .assistant-sheet-toggle { display: none; }
 @media (max-width: 760px) {
     .assistant-header { padding: 1rem; flex-wrap: wrap; }

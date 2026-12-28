@@ -12,13 +12,14 @@ public sealed record StudioTurnRequest(
     [property: JsonRequired] Guid ClientTurnId,
     [property: JsonRequired] string Message,
     string[]? Selections = null,
-    bool InitialPreparationConsent = false);
+    bool InitialPreparationConsent = false,
+    string? UploadId = null);
 
 public sealed record StudioEvent(int Sequence, string Type, JsonElement Data);
 public sealed record StudioTurn(
     Guid ClientTurnId, string Message, string[] Selections, bool InitialPreparationConsent,
     DateTimeOffset StartedAt, DateTimeOffset Deadline, IReadOnlyList<StudioEvent> Events,
-    bool Terminal = false, bool PreparationConsent = false, Guid? PreparationStageId = null);
+    bool Terminal = false, bool PreparationConsent = false, Guid? PreparationStageId = null, string? UploadId = null);
 public sealed record StudioConversation(int SchemaVersion, IReadOnlyList<StudioTurn> Turns);
 
 public sealed class StudioSessionContext
@@ -96,6 +97,7 @@ public sealed class StudioConversationStore(MaiImageGeneratorDbContext db) : ISt
                 result.Turns.Any(turn => turn is null || turn.ClientTurnId == Guid.Empty || turn.Message is not { Length: > 0 and <= 2000 } ||
                     turn.Selections is not { Length: <= 8 } || turn.Events is not { Count: <= 8 } ||
                     turn.Selections.Any(id => string.IsNullOrWhiteSpace(id) || id.Length > 80) ||
+                    turn.UploadId is { Length: > 80 or 0 } ||
                     turn.Events.Where((item, index) => item is null || item.Sequence != index + 1).Any()) ||
                 result.Turns.Select(turn => turn.ClientTurnId).Distinct().Count() != result.Turns.Count)
                 throw new StudioConflictException("conversation_invalid");

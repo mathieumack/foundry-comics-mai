@@ -6,17 +6,247 @@ using MaiImageGenerator.Api.Services;
 using MaiImageGenerator.Shared.Comics;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Data.Entities;
+using MaiImageGenerator.Shared.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Azure.Cosmos;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using MaiImageGenerator.Api.Configuration;
 
 namespace MaiImageGenerator.Tests;
 
 public sealed class StudioChangeEngineTests
 {
+    public static IEnumerable<object[]> RetouchKinds() =>
+        new[] { "character.add", "character.remove", "character.reference.add", "script.editorial", "storyboard.layout", "visual-guidance.create" }
+            .Select(kind => new object[] { kind });
+
+    [Theory]
+    [MemberData(nameof(RetouchKinds))]
+    public async Task RetouchKindsApplyAtomicallyAndHaveGuardedUndo(string kind)
+    {
+        var memory = new MemoryProject();
+        await using var scope = memory.Open();
+        var change = await scope.Engine.ProposeAsync(MemoryProject.Owner, memory.Id, memory.Request(kind), default);
+        Assert.NotEmpty(change.Diff);
+        Assert.Equal(ChangeState.Proposed, change.State);
+        if (kind is "character.remove" or "storyboard.layout")
+            Assert.Equal(ChangeDecision.AskAuthor, ChangePolicy.Decide(change));
+        var applied = await scope.Engine.ApplyAsync(MemoryProject.Owner, memory.Id, change.Id, default);
+        Assert.Equal(ChangeState.Applied, applied.State);
+        Assert.Equal(2, memory.Writes);
+        var saved = memory.Read();
+        switch (kind)
+        {
+            case "character.add": Assert.Equal("Pixel", saved.Characters[1].Name); break;
+            case "character.remove":
+                Assert.Empty(saved.Characters);
+                Assert.Empty(ComicScriptStorage.Read(saved)!.Scenes[0].Panels[0].Characters);
+                Assert.Empty(ComicScriptStorage.Read(saved)!.Scenes[0].Panels[0].Dialogue!);
+                break;
+            case "character.reference.add": Assert.Equal("upload", Assert.Single(saved.Characters[0].References).Id); break;
+            case "script.editorial": Assert.Equal("Short", ComicScriptStorage.Read(saved)!.Scenes[0].Panels[0].Dialogue![0].Text); break;
+            case "storyboard.layout": Assert.Equal(BoardTemplate.Storyline, ComicStoryboardService.Read(saved)!.Draft!.Template); break;
+            case "visual-guidance.create": Assert.Equal("Red hair", Assert.Single(VisualBibleStorage.Read(saved).Entries).Guidance); break;
+        }
+        Assert.Equal(ChangeState.Undone, (await scope.Engine.UndoAsync(MemoryProject.Owner, memory.Id, change.Id, default)).State);
+        var restored = memory.Read();
+        Assert.Equal("Eli", Assert.Single(restored.Characters).Name);
+        Assert.Empty(restored.Characters[0].References);
+        Assert.Equal("Original dialogue", ComicScriptStorage.Read(restored)!.Scenes[0].Panels[0].Dialogue![0].Text);
+        Assert.Equal("left", ComicScriptStorage.Read(restored)!.Scenes[0].Panels[0].Characters[0].Position);
+        Assert.Empty(VisualBibleStorage.Read(restored).Entries);
+        Assert.Null(ComicStoryboardService.Read(restored)!.Draft);
+        Assert.Equal(3, memory.Writes);
+    }
+
+    [Theory]
+    [MemberData(nameof(RetouchKinds))]
+    public async Task RetouchKindsRejectForeignOwnersStaleApplyAndExternalUndoChanges(string kind)
+    {
+        var memory = new MemoryProject();
+        await using var scope = memory.Open();
+        await Assert.ThrowsAsync<StudioChangeNotFoundException>(() =>
+            scope.Engine.ProposeAsync("foreign", memory.Id, memory.Request(kind), default));
+        var stale = await scope.Engine.ProposeAsync(MemoryProject.Owner, memory.Id, memory.Request(kind), default);
+        memory.Edit(project => ComicScript(project, script => script.Scenes[0].Panels[0].VisibleAction = "External", 8));
+        var before = memory.Read().ComicScriptJson;
+        Assert.Equal(ChangeState.Stale, (await scope.Engine.ApplyAsync(MemoryProject.Owner, memory.Id, stale.Id, default)).State);
+        Assert.Equal(before, memory.Read().ComicScriptJson);
+
+        var request = memory.Request(kind) with { Expected = new(8, 0, 0, null) };
+        var change = await scope.Engine.ProposeAsync(MemoryProject.Owner, memory.Id, request, default);
+        await scope.Engine.ApplyAsync(MemoryProject.Owner, memory.Id, change.Id, default);
+        memory.Edit(project => ComicScript(project, script => script.Scenes[0].Panels[0].Framing = "External framing"));
+        await Assert.ThrowsAsync<StudioChangeConflictException>(() =>
+            scope.Engine.UndoAsync(MemoryProject.Owner, memory.Id, change.Id, default));
+    }
+
+    [Theory]
+    [InlineData("propose_panel_edit")]
+    [InlineData("propose_dialogue_edit")]
+    [InlineData("propose_editorial_change")]
+    [InlineData("propose_character_look")]
+    [InlineData("propose_character_look.outfit")]
+    [InlineData("propose_character_look.expression")]
+    [InlineData("propose_character_change")]
+    [InlineData("attach_reference")]
+    [InlineData("propose_layout_change")]
+    [InlineData("check_continuity")]
+    [InlineData("review_script")]
+    public async Task ScriptedTurnsRouteRealAdaptersAndReplayWithoutAnotherModelCall(string intent)
+    {
+        var memory = new MemoryProject();
+        if (intent.StartsWith("propose_character_look.", StringComparison.Ordinal))
+            memory.Edit(project => project.VisualBibleJson = JsonSerializer.Serialize(new VisualBible(1, 3,
+                [new(Guid.NewGuid(), 1, VisualBibleKind.Character, "eli", null, "Old look", "Blue jacket", null, [])]), JsonSerializerOptions.Web));
+        await using var scope = memory.Open();
+        var context = StudioSessionContext.FromAuthenticatedRequest(MemoryProject.Owner, memory.Id);
+        var scene = ComicScriptStorage.Read(memory.Read())!.Scenes[0].Id;
+        var args = intent switch
+        {
+            "propose_panel_edit" => JsonSerializer.SerializeToElement(new { panelId = memory.PanelId, field = "framing", guidance = "High angle" }),
+            "propose_dialogue_edit" => JsonSerializer.SerializeToElement(new { panelId = memory.PanelId, lineIndex = 0, guidance = "Short" }),
+            "propose_editorial_change" => JsonSerializer.SerializeToElement(new { sceneId = scene, action = "ShortenDialogue",
+                panelId = memory.PanelId, rationale = "Concise.", edits = new[] { new { panelId = memory.PanelId, lineOrder = 1, text = "Short" } } }),
+            "propose_character_look" => JsonSerializer.SerializeToElement(new { characterId = "eli", guidance = "Red hair" }),
+            "propose_character_look.outfit" => JsonSerializer.SerializeToElement(new { characterId = "eli", field = "outfit", guidance = "Red jacket" }),
+            "propose_character_look.expression" => JsonSerializer.SerializeToElement(new { characterId = "eli", field = "expression", guidance = "Joyful" }),
+            "propose_character_change" => JsonSerializer.SerializeToElement(new { operation = "remove", characterId = "eli" }),
+            "attach_reference" => JsonSerializer.SerializeToElement(new { characterId = "eli", uploadId = "upload" }),
+            "propose_layout_change" => JsonSerializer.SerializeToElement(new { layout = "Storyline" }),
+            _ => JsonSerializer.SerializeToElement(new { })
+        };
+        var name = intent.Split('.')[0];
+        var model = new ScriptedModel(JsonSerializer.Serialize(new { kind = "intent", name, arguments = args }));
+        var service = scope.TurnService(model);
+        var request = new StudioTurnRequest(Guid.NewGuid(), "Retouch", [memory.PanelId.ToString("D")],
+            UploadId: intent == "attach_reference" ? "upload" : null);
+        var events = new List<StudioEvent>();
+        await service.RunAsync(context, request, (item, _) => { events.Add(item); return Task.CompletedTask; }, default);
+        Assert.Equal("turn.completed", events.Last().Type);
+        var changes = await scope.Engine.ListAsync(MemoryProject.Owner, memory.Id, default);
+        if (StudioRetouchService.IsChange(name))
+        {
+            var change = Assert.Single(changes);
+            Assert.Equal(intent is "propose_character_change" or "propose_layout_change" ? ChangeState.Proposed : ChangeState.Applied, change.State);
+            Assert.Equal(change.Id, events.Single(item => item.Type == "change.result").Data.GetProperty("changeId").GetGuid());
+        }
+        else Assert.Empty(changes);
+        var writes = memory.Writes;
+        await service.RunAsync(context, request, (_, _) => Task.CompletedTask, default);
+        Assert.Equal(1, model.Calls);
+        Assert.Equal(writes, memory.Writes);
+    }
+
+    [Theory]
+    [InlineData(VisualGuidanceField.Outfit)]
+    [InlineData(VisualGuidanceField.Expression)]
+    public async Task AppearanceDetailChangesPreserveOtherFieldsAndHaveGuardedUndo(VisualGuidanceField field)
+    {
+        var memory = new MemoryProject();
+        var entryId = Guid.NewGuid();
+        memory.Edit(project => project.VisualBibleJson = JsonSerializer.Serialize(new VisualBible(1, 3,
+            [new(entryId, 1, VisualBibleKind.Character, "eli", null, "Old look", "Blue jacket", null, [])]), JsonSerializerOptions.Web));
+        await using var scope = memory.Open();
+        ChangeRequest Request(int script) => new VisualGuidanceUpdate(new(script, 3, 0, null), entryId, "New detail", "eli", field);
+        await Assert.ThrowsAsync<StudioChangeNotFoundException>(() =>
+            scope.Engine.ProposeAsync("foreign", memory.Id, Request(7), default));
+        var stale = await scope.Engine.ProposeAsync(MemoryProject.Owner, memory.Id, Request(7), default);
+        memory.Edit(project => ComicScript(project, script => script.Scenes[0].Panels[0].VisibleAction = "External", 8));
+        Assert.Equal(ChangeState.Stale, (await scope.Engine.ApplyAsync(MemoryProject.Owner, memory.Id, stale.Id, default)).State);
+        var change = await scope.Engine.ProposeAsync(MemoryProject.Owner, memory.Id, Request(8), default);
+        Assert.Equal(field.ToString(), Assert.Single(change.Diff).Field);
+        Assert.Equal(0, change.Impact!.ImagesToRegenerate);
+        await scope.Engine.ApplyAsync(MemoryProject.Owner, memory.Id, change.Id, default);
+        var entry = Assert.Single(VisualBibleStorage.Read(memory.Read()).Entries);
+        Assert.Equal("Old look", entry.Guidance);
+        Assert.Equal(field == VisualGuidanceField.Outfit ? "New detail" : "Blue jacket", entry.Outfit);
+        Assert.Equal(field == VisualGuidanceField.Expression ? "New detail" : null, entry.Expression);
+        await scope.Engine.UndoAsync(MemoryProject.Owner, memory.Id, change.Id, default);
+        entry = Assert.Single(VisualBibleStorage.Read(memory.Read()).Entries);
+        Assert.Equal(("Old look", "Blue jacket", null), (entry.Guidance, entry.Outfit, entry.Expression));
+        var next = await scope.Engine.ProposeAsync(MemoryProject.Owner, memory.Id,
+            Request(8) with { Expected = new(8, 5, 0, null) }, default);
+        await scope.Engine.ApplyAsync(MemoryProject.Owner, memory.Id, next.Id, default);
+        memory.Edit(project => ComicScript(project, script => script.Scenes[0].Panels[0].Framing = "External framing"));
+        await Assert.ThrowsAsync<StudioChangeConflictException>(() =>
+            scope.Engine.UndoAsync(MemoryProject.Owner, memory.Id, next.Id, default));
+    }
+
+    [Fact]
+    public async Task ReadRecoveryFindsAnAppliedChangeAfterItsResultWasLostWithoutReapplying()
+    {
+        var memory = new MemoryProject();
+        await using var scope = memory.Open();
+        var id = Guid.NewGuid();
+        var turnId = Guid.NewGuid();
+        var change = await scope.Engine.ProposeAsync(MemoryProject.Owner, memory.Id, memory.Request("script.panel.update"), default, id);
+        await scope.Engine.ApplyAsync(MemoryProject.Owner, memory.Id, id, default);
+        memory.Edit(project => project.StudioConversationJson = JsonSerializer.Serialize(new StudioConversation(1,
+            [new(turnId, "Edit", [], false, DateTimeOffset.UtcNow.AddMinutes(-2), DateTimeOffset.UtcNow.AddMinutes(-1),
+                [new(1, "change.reserved", JsonSerializer.SerializeToElement(new { changeId = id }))])])));
+        var model = new ScriptedModel("{}");
+        var before = memory.Writes;
+        var conversation = await scope.TurnService(model).ReadAsync(
+            StudioSessionContext.FromAuthenticatedRequest(MemoryProject.Owner, memory.Id), default);
+        Assert.Contains(conversation.Turns[0].Events, item => item.Type == "change.result" &&
+            item.Data.GetProperty("changeId").GetGuid() == change.Id);
+        Assert.Equal(0, model.Calls);
+        Assert.Equal(before, memory.Writes);
+    }
+
+    private sealed class ScriptedModel(string envelope) : IStudioTurnModel
+    {
+        public int Calls;
+        public Task<StudioModelResult> CompleteAsync(string material, CancellationToken token)
+        {
+            Calls++;
+            return Task.FromResult(new StudioModelResult(envelope, 1, 1));
+        }
+    }
+
+    [Theory]
+    [InlineData(ChangeRisk.Large, 0)]
+    [InlineData(ChangeRisk.Paid, 0)]
+    [InlineData(ChangeRisk.Destructive, 0)]
+    [InlineData(ChangeRisk.Light, 1)]
+    public async Task TurnOnlyAppliesWhenThePurePolicySaysApplyWithUndo(ChangeRisk risk, int images)
+    {
+        var memory = new MemoryProject();
+        await using var scope = memory.Open();
+        var adapters = scope.Adapters.Select(adapter => adapter.Kind == "script.panel.update"
+            ? new RiskAdapter(adapter, risk, images) : adapter).ToArray();
+        var engine = new StudioChangeEngine(scope.Store, adapters);
+        var model = new ScriptedModel(JsonSerializer.Serialize(new
+        {
+            kind = "intent", name = "propose_panel_edit",
+            arguments = new { panelId = memory.PanelId, field = "framing", guidance = "High angle" }
+        }));
+        await scope.TurnService(model, engine).RunAsync(StudioSessionContext.FromAuthenticatedRequest(MemoryProject.Owner, memory.Id),
+            new(Guid.NewGuid(), "Edit"), (_, _) => Task.CompletedTask, default);
+        var proposal = Assert.Single(await engine.ListAsync(MemoryProject.Owner, memory.Id, default));
+        Assert.Equal(ChangeState.Proposed, proposal.State);
+        Assert.Null(ComicScriptStorage.Read(memory.Read())!.Scenes[0].Panels[0].Framing);
+    }
+
+    private sealed class RiskAdapter(IChangeAdapter inner, ChangeRisk risk, int images) : IChangeAdapter
+    {
+        public string Kind => inner.Kind;
+        public async Task<ChangeRecord> BuildAsync(ProjectDocument project, ChangeRequest request, CancellationToken token) =>
+            (await inner.BuildAsync(project, request, token)) with { Risk = risk, Impact = new([1], images) };
+        public string Inverse(ChangeRecord record) => inner.Inverse(record);
+        public string Version(ProjectDocument project, ChangeRecord record) => inner.Version(project, record);
+        public string[] Dependencies(ProjectDocument project, ChangeRecord record) => inner.Dependencies(project, record);
+        public Task ApplyAsync(ProjectDocument project, ChangeRecord record, CancellationToken token) =>
+            throw new InvalidOperationException("The policy must not apply this proposal.");
+        public Task UndoAsync(ProjectDocument project, ChangeRecord record, CancellationToken token) =>
+            throw new InvalidOperationException("No applied change exists.");
+    }
+
     [Theory]
     [InlineData("script.panel.update")]
     [InlineData("script.dialogue.update")]
@@ -462,7 +692,10 @@ public sealed class StudioChangeEngineTests
             ChangeKindRegistry.All.Select(item => item.RequestType).OrderBy(type => type.Name));
         Assert.All(ChangeKindRegistry.All, kind =>
         {
-            Assert.Equal(ChangeRisk.Light, kind.Risk);
+            Assert.Equal(kind.Kind switch
+            {
+                "character.remove" => ChangeRisk.Destructive, "storyboard.layout" => ChangeRisk.Large, _ => ChangeRisk.Light
+            }, kind.Risk);
             Assert.False(string.IsNullOrWhiteSpace(kind.RiskReason));
         });
         Assert.NotNull(Attribute.GetCustomAttribute(typeof(StudioChangesController), typeof(ResponseCacheAttribute)));
@@ -518,6 +751,13 @@ public sealed class StudioChangeEngineTests
         {
             "script.panel.update" => new ScriptPanelUpdate(new(7, null, null, null), PanelId, PanelTextField.VisibleAction, "After"),
             "script.dialogue.update" => new ScriptDialogueUpdate(new(7, null, null, null), PanelId, 0, "After"),
+            "character.add" => new CharacterAdd(new(7, 0, 0, null), "Pixel"),
+            "character.remove" => new CharacterRemove(new(7, 0, 0, null), "eli"),
+            "character.reference.add" => new CharacterReferenceAdd(new(7, 0, 0, null), "eli", "upload"),
+            "script.editorial" => new ScriptEditorialUpdate(new(7, 0, 0, null), ComicScriptStorage.Read(Read())!.Scenes[0].Id,
+                ComicEditorialAction.ShortenDialogue, PanelId, new("Concise.", [new(PanelId, 1, "Short")])),
+            "storyboard.layout" => new StoryboardLayoutUpdate(new(7, 0, 0, null), "Storyline"),
+            "visual-guidance.create" => new VisualGuidanceUpdate(new(7, 0, 0, null), Guid.Empty, "Red hair", "eli"),
             _ => new CharacterUpdate(new(null, null, null, null), "eli", "New name")
         };
 
@@ -543,6 +783,8 @@ public sealed class StudioChangeEngineTests
             public MaiImageGeneratorDbContext Db { get; }
             public TestStore Store { get; }
             public StudioChangeEngine Engine { get; }
+            public IReadOnlyList<IChangeAdapter> Adapters { get; }
+            private readonly IReferenceLookup references;
 
             public Scope(MemoryProject memory)
             {
@@ -552,13 +794,34 @@ public sealed class StudioChangeEngineTests
                 Store = new(memory, Db);
                 var projects = new ProjectService(Db, null!);
                 var blobs = new BlobServiceClient(new Uri("https://storage.test"));
-                var references = new EmptyReferences();
-                Engine = new(Store,
+                references = new UploadedReferences();
+                Adapters =
                 [
-                    new ScriptPanelChangeAdapter(projects), new ScriptDialogueChangeAdapter(projects),
+                    new ScriptPanelChangeAdapter(projects, new Artwork(memory)), new ScriptDialogueChangeAdapter(projects, new Artwork(memory)),
                     new VisualGuidanceChangeAdapter(new(Db, references, blobs), new(Db, references, blobs), new Artwork(memory)),
-                    new CharacterChangeAdapter(projects)
-                ]);
+                    new CharacterChangeAdapter(projects), new CharacterAddChangeAdapter(projects),
+                    new CharacterRemoveChangeAdapter(projects), new CharacterReferenceChangeAdapter(projects, references),
+                    new ScriptEditorialChangeAdapter(projects, new Artwork(memory)), new StoryboardLayoutChangeAdapter(new(Db))
+                ];
+                Engine = new(Store, Adapters);
+            }
+
+            public StudioTurnService TurnService(IStudioTurnModel model, StudioChangeEngine? engine = null) =>
+                new(Store, model, new(new NoPreparation(), new NoQueue(), TimeProvider.System,
+                    NullLogger<ComicPreparationService>.Instance), new(), Options.Create(new StudioOptions()), TimeProvider.System,
+                    NullLogger<StudioTurnService>.Instance, new(engine ?? Engine, references, new(Db)));
+
+            private sealed class NoPreparation : IComicPreparationStore
+            {
+                public Task<ProjectDocument?> FindAsync(string ownerId, Guid projectId, CancellationToken token) =>
+                    throw new InvalidOperationException("Retouch must not start preparation.");
+                public Task<bool> TrySaveAsync(ProjectDocument project, ComicPreparationCheckpoint checkpoint, CancellationToken token) =>
+                    throw new InvalidOperationException("Retouch must not save preparation.");
+            }
+            private sealed class NoQueue : IComicPreparationQueue
+            {
+                public Task EnqueueAsync(MaiImageGenerator.Shared.Messages.ComicPreparationMessage request, CancellationToken token) =>
+                    throw new InvalidOperationException("Retouch must not enqueue generation.");
             }
 
             private sealed class Artwork(MemoryProject memory) : IStudioChangeArtworkStore
@@ -571,16 +834,20 @@ public sealed class StudioChangeEngineTests
                 }
             }
 
-            private sealed class EmptyReferences : IReferenceLookup
+            private sealed class UploadedReferences : IReferenceLookup
             {
                 public Task<ReferenceDocument?> GetAsync(string ownerId, string referenceId, CancellationToken token) =>
-                    throw new InvalidOperationException("This fixture must never access uploaded references.");
+                    Task.FromResult<ReferenceDocument?>(referenceId == "upload" && ownerId == Owner ? new()
+                    {
+                        Id = "upload", OwnerId = Owner, FileName = "synthetic.png", ContentType = "image/png", Length = 1,
+                        BlobName = ArtifactPathBuilder.GetReferenceBlobName(Owner, "upload", ".png")
+                    } : null);
             }
 
             public ValueTask DisposeAsync() => Db.DisposeAsync();
         }
 
-        public sealed class TestStore(MemoryProject memory, MaiImageGeneratorDbContext db) : IStudioChangeJournalStore
+        public sealed class TestStore(MemoryProject memory, MaiImageGeneratorDbContext db) : IStudioChangeJournalStore, IStudioConversationStore
         {
             private readonly StudioChangeJournalStore real = new(db);
 
@@ -595,6 +862,11 @@ public sealed class StudioChangeEngineTests
             }
 
             public Task SaveAsync(ProjectDocument project, CancellationToken token) => real.SaveAsync(project, token);
+            public Task<ProjectDocument?> FindAsync(StudioSessionContext context, CancellationToken token) =>
+                FindAsync(context.OwnerId, context.ProjectId, token);
+            public Task<bool> TrySaveAsync(StudioSessionContext context, ProjectDocument project,
+                StudioConversation conversation, CancellationToken token) =>
+                new StudioConversationStore(db).TrySaveAsync(context, project, conversation, token);
             public Task CommitMutationAsync(ProjectDocument project, Func<Task> mutation, Action finalizeJournal) =>
                 real.CommitMutationAsync(project, mutation, finalizeJournal);
             public void Discard() => real.Discard();

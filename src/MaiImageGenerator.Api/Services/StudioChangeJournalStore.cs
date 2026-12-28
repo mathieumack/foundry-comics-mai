@@ -124,7 +124,7 @@ public sealed class StudioChangeJournalStore(MaiImageGeneratorDbContext db) : IS
                 Dependencies.Length: <= 128 } ||
             record.Id == Guid.Empty || record.ProjectId.ToString("D") != projectId ||
             record.Target is not { Type.Length: <= 20, Id.Length: > 0 and <= 80, Label.Length: <= 200 } ||
-            record.Expected is null || request.Expected != record.Expected || record.Diff is not { Count: > 0 and <= 2 } ||
+            record.Expected is null || request.Expected != record.Expected || record.Diff is not { Count: > 0 and <= 32 } ||
             !Enum.IsDefined(record.Risk) || !Enum.IsDefined(record.State) ||
             record.Diff.Any(diff => diff is not { Field.Length: > 0 and <= 80, After.Length: <= 600 } || diff.Before?.Length > 600) ||
             record.Impact is { } impact && (impact.OutdatedPanels is not { Length: <= 8 } ||
@@ -138,8 +138,15 @@ public sealed class StudioChangeJournalStore(MaiImageGeneratorDbContext db) : IS
         {
             ScriptPanelUpdate edit => edit.Text is { Length: <= 600 } && Enum.IsDefined(edit.Field),
             ScriptDialogueUpdate edit => edit.Text is { Length: <= 600 } && edit.LineIndex is >= 0 and <= 9,
-            VisualGuidanceUpdate edit => edit.Guidance is { Length: <= 600 },
+            VisualGuidanceUpdate edit => edit.Guidance is { Length: <= 600 } && Enum.IsDefined(edit.Field),
             CharacterUpdate edit => edit.Name is { Length: <= 200 } && edit.CharacterId is { Length: > 0 and <= 80 },
+            CharacterAdd edit => edit.Name is { Length: > 0 and <= 200 },
+            CharacterRemove edit => edit.CharacterId is { Length: > 0 and <= 80 },
+            CharacterReferenceAdd edit => edit.CharacterId is { Length: > 0 and <= 80 } && edit.UploadId is { Length: > 0 and <= 80 },
+            ScriptEditorialUpdate edit => Enum.IsDefined(edit.Action) && edit.SceneId != Guid.Empty &&
+                edit.Suggestion is { Rationale.Length: <= 480, Edits.Count: > 0 and <= 32 } &&
+                edit.Suggestion.Edits.All(item => item is { Text.Length: > 0 and <= 600 }),
+            StoryboardLayoutUpdate edit => edit.Layout is "Standard" or "Storyline" or "Dynamic1" or "Dynamic2",
             _ => false
         };
     }

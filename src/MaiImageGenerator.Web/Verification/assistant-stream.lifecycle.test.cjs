@@ -32,6 +32,59 @@ test("delivers complete ordered events across chunk boundaries without retry", a
     } finally { global.fetch = originalFetch; }
 });
 
+test("retouch/review events remain notifications and upload sends only its opaque ID", async () => {
+    const stream = await modulePromise;
+    const originalFetch = global.fetch;
+    const events = [], bodies = [];
+    global.fetch = async (_, options) => {
+        bodies.push(JSON.parse(options.body));
+        return new Response(new ReadableStream({
+            start(controller) {
+                for (const chunk of [
+                    'id: turn:1\nevent: change.reserved\ndata: {"changeId":"change"}\n\nid: turn:2\nevent: change.',
+                    'result\ndata: {"changeId":"change"}\n\nid: turn:3\nevent: review.result\ndata: {"review":null,"requiresAuthorAction":true}\n\n'
+                ]) controller.enqueue(new TextEncoder().encode(chunk));
+                controller.close();
+            }
+        }), { headers: { "content-type": "text/event-stream" } });
+    };
+    try {
+        const request = { clientTurnId: "turn", message: "Associe cette référence", selections: ["character"], uploadId: "owner-upload-id" };
+        await stream.start("retouch", "https://example.invalid/turns", "test-token", request, {
+            invokeMethodAsync: async (_, id, type, data) => events.push({ id, type, data: JSON.parse(data) })
+        });
+        assert.deepEqual(bodies, [request]);
+        assert.deepEqual(events.map(event => event.type), ["change.reserved", "change.result", "review.result"]);
+        assert.deepEqual(events[1].data, { changeId: "change" });
+        assert.equal(events[2].data.requiresAuthorAction, true);
+    } finally { global.fetch = originalFetch; }
+});
+
+test("focus after apply/undo opens history and targets a stable heading rather than a removed button", async () => {
+    const stream = await modulePromise;
+    const originalDocument = global.document;
+    const history = { open: false };
+    let focused = false, lookup;
+    global.document = {
+        getElementById(id) {
+            lookup = id;
+            return { closest: selector => { assert.equal(selector, "details"); return history; }, focus: () => { focused = true; } };
+        }
+    };
+    try {
+        const id = "11111111111111111111111111111111";
+        stream.focusChange(id);
+        assert.equal(lookup, `studio-change-${id}`);
+        assert.equal(history.open, true);
+        assert.equal(focused, true);
+        lookup = null;
+        stream.focusChange('invalid"selector');
+        assert.equal(lookup, null);
+        global.document.getElementById = () => null;
+        assert.doesNotThrow(() => stream.focusChange(id));
+    } finally { global.document = originalDocument; }
+});
+
 test("stop aborts pending request, blocks overlapping sends and suppresses callbacks", async () => {
     const stream = await modulePromise;
     const originalFetch = global.fetch;
