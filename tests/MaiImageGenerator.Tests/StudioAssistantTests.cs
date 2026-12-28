@@ -4,6 +4,7 @@ using System.ClientModel.Primitives;
 using System.Net;
 using System.Net.Http.Json;
 using MaiImageGenerator.Api.Configuration;
+using MaiImageGenerator.Api.Contracts;
 using MaiImageGenerator.Api.Controllers;
 using MaiImageGenerator.Api.Services;
 using MaiImageGenerator.Shared.Comics;
@@ -97,13 +98,81 @@ public sealed class StudioAssistantTests
     [Fact]
     public void RegistryRestrictsWritesToReversibleRetouchAndAuthorConfirmedPreparation()
     {
-        Assert.Equal(new[] { "get_overview", "get_panel", "get_scene", "get_character", "prepare_comic", "open_narration", "export",
+        Assert.Equal(new[] { "get_overview", "get_panel", "get_scene", "get_character", "prepare_comic", "prepare_book",
+            "get_book_chapter", "open_narration", "export",
             "propose_panel_edit", "propose_dialogue_edit", "propose_editorial_change", "propose_character_look",
-            "propose_character_change", "attach_reference", "propose_layout_change", "check_continuity", "review_script", "request_generation" },
+            "propose_character_change", "attach_reference", "propose_layout_change", "propose_chapter_edit",
+            "propose_chapter_plan", "propose_chapter_cast", "check_continuity", "review_script", "request_generation" },
             StudioIntentRegistry.All.Select(item => item.Name));
         Assert.All(StudioIntentRegistry.All, item => Assert.True(item.Risk is ChangeRisk.Read or ChangeRisk.Light or ChangeRisk.Large or ChangeRisk.Paid));
         Assert.Equal(ChangeRisk.Paid, StudioIntentRegistry.All.Single(item => item.Name == "request_generation").Risk);
         Assert.Equal(ChangeRisk.Large, StudioIntentRegistry.All.Single(item => item.Name == "prepare_comic").Risk);
+        Assert.Equal(ChangeRisk.Large, StudioIntentRegistry.All.Single(item => item.Name == "prepare_book").Risk);
+    }
+
+    [Fact]
+    public void ComicAndBookCapabilitiesHaveExplicitCounterpartsAndDifferences()
+    {
+        var comic = StudioIntentRegistry.All.Where(item => StudioProjectContext.SupportsIntent(ProjectType.Comic, item.Name))
+            .Select(item => item.Name).ToHashSet(StringComparer.Ordinal);
+        var book = StudioIntentRegistry.All.Where(item => StudioProjectContext.SupportsIntent(ProjectType.Book, item.Name))
+            .Select(item => item.Name).ToHashSet(StringComparer.Ordinal);
+
+        Assert.Equal(new[]
+        {
+            "attach_reference", "check_continuity", "export", "get_character", "get_overview", "get_panel",
+            "get_scene", "open_narration", "prepare_comic", "propose_character_change", "propose_character_look",
+            "propose_dialogue_edit", "propose_editorial_change", "propose_layout_change", "propose_panel_edit",
+            "request_generation", "review_script"
+        }, comic.Order(StringComparer.Ordinal));
+        Assert.Equal(new[]
+        {
+            "attach_reference", "export", "get_book_chapter", "get_character", "get_overview", "open_narration",
+            "prepare_book", "propose_chapter_cast", "propose_chapter_edit", "propose_chapter_plan",
+            "propose_character_change", "request_generation"
+        }, book.Order(StringComparer.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("""{"kind":"intent","name":"propose_chapter_edit","arguments":{"chapterId":"chapter-3","before":"a unique passage","after":"a shorter passage"}}""")]
+    [InlineData("""{"kind":"intent","name":"propose_chapter_plan","arguments":{"chapterId":"chapter-3","field":"summary","text":"A darker summary."}}""")]
+    [InlineData("""{"kind":"intent","name":"propose_chapter_cast","arguments":{"chapterId":"chapter-4","characterIds":["marc"]}}""")]
+    public void ParsesBookCorrectionExamples(string json) => Assert.NotNull(StudioIntentParser.Parse(json));
+
+    [Fact]
+    public async Task InitialBookIdeaConsentReservesAndRecoversOnlyItsExactPreparation()
+    {
+        var store = new MemoryStore();
+        const string idea = "A child finds a moonlit garden.";
+        store.Project.Type = ProjectType.Book;
+        store.Project.SourceIdea = idea;
+        var model = new FakeModel(JsonSerializer.Serialize(new
+        {
+            kind = "intent", name = "prepare_book", arguments = new { idea }
+        }));
+        var books = new TestBookStudioService();
+        var service = Service(store, model, books);
+        var request = new StudioTurnRequest(Guid.NewGuid(), idea, [], true);
+        var events = new List<StudioEvent>();
+
+        await service.RunAsync(Context(store), request, (item, _) => { events.Add(item); return Task.CompletedTask; }, default);
+
+        var reserved = Assert.Single(events, item => item.Type == "book.preparation.reserved");
+        var updated = Assert.Single(events, item => item.Type == "book.job.updated");
+        Assert.True(events.IndexOf(reserved) < events.IndexOf(updated));
+        Assert.Equal(books.RequestId!.Value, reserved.Data.GetProperty("requestId").GetGuid());
+        Assert.Equal(books.RequestId.Value, updated.Data.GetProperty("requestId").GetGuid());
+        Assert.Equal(1, books.PlanCalls);
+        Assert.True(StudioConversationStore.Read(store.Project).Turns.Single().BookPreparationConsent);
+
+        var writes = store.Writes;
+        var recovered = await service.ReadAsync(Context(store), default);
+        var recoveredCard = Assert.Single(recovered.Turns.Single().Events, item => item.Type == "book.job.updated");
+        Assert.Equal(books.RequestId.Value, recoveredCard.Data.GetProperty("requestId").GetGuid());
+        Assert.Equal(writes, store.Writes);
+        await service.RunAsync(Context(store), request, (_, _) => Task.CompletedTask, default);
+        Assert.Equal(1, books.PlanCalls);
+        Assert.Equal(1, model.Calls);
     }
 
     [Fact]
@@ -545,10 +614,10 @@ public sealed class StudioAssistantTests
         Assert.Equal(0, model.Calls);
     }
 
-    private static StudioTurnService Service(MemoryStore store, FakeModel model) =>
+    private static StudioTurnService Service(MemoryStore store, FakeModel model, IBookStudioService? books = null) =>
         new(store, model, new ComicPreparationService(new NeverPreparationStore(), new NeverQueue(), TimeProvider.System,
             NullLogger<ComicPreparationService>.Instance), new StudioActiveTurns(), Options.Create(new StudioOptions()),
-            TimeProvider.System, NullLogger<StudioTurnService>.Instance, ReadOnlyRetouch(), null!);
+            TimeProvider.System, NullLogger<StudioTurnService>.Instance, ReadOnlyRetouch(), null!, books);
 
     private static StudioRetouchService ReadOnlyRetouch() => new(null!, new NeverReferences(), null!);
     private sealed class NeverReferences : IReferenceLookup
@@ -571,9 +640,41 @@ public sealed class StudioAssistantTests
         }
     }
 
+    private sealed class TestBookStudioService : IBookStudioService
+    {
+        public int PlanCalls;
+        public Guid? RequestId;
+
+        public Task<BookPlanResponse> GeneratePlanAsync(ProjectDocument project, int chapterCount, CancellationToken token,
+            bool kickoff = false, Guid? requestId = null)
+        {
+            PlanCalls++;
+            RequestId = requestId;
+            project.BookPlan = new()
+            {
+                Status = GenerationStatus.Processing, Kickoff = kickoff, RequestedChapterCount = chapterCount,
+                GenerationRequestId = requestId?.ToString("N"), Chapters = []
+            };
+            return Task.FromResult(GetPlan(project));
+        }
+
+        public Task<BookPlanResponse> UpdatePlanAsync(ProjectDocument project, UpdateBookPlanRequest request,
+            CancellationToken token) => throw new NotSupportedException();
+        public BookPlanResponse GetPlan(ProjectDocument project) => new(project.BookPlan!.Status, true,
+            project.BookPlan.Error, [], GenerationRequestId: project.BookPlan.GenerationRequestId, Revision: project.BookPlan.Revision);
+        public Task<BookPlanResponse> GenerateProseAsync(ProjectDocument project, string chapterId, CancellationToken token,
+            Guid? requestId = null) => throw new NotSupportedException();
+        public Task<BookPlanResponse> GenerateImageAsync(ProjectDocument project, string chapterId, CancellationToken token,
+            Guid? requestId = null) => throw new NotSupportedException();
+        public Task<BookPlanResponse> GenerateRemainingImagesAsync(ProjectDocument project, IReadOnlyList<string> chapterIds,
+            CancellationToken token, Guid? requestId = null) => throw new NotSupportedException();
+        public IReadOnlyList<string> GetRemainingImageChapterIds(ProjectDocument project) => [];
+    }
+
     private sealed class MemoryStore : IStudioConversationStore
     {
         public bool RejectWrites;
+        public int Writes;
         public Guid Id { get; } = Guid.NewGuid();
         public ProjectDocument Project { get; }
         public MemoryStore() => Project = new() { Id = Id.ToString("D"), OwnerId = "owner", Type = ProjectType.Comic };
@@ -585,6 +686,7 @@ public sealed class StudioAssistantTests
             context.EnsureProject(project);
             if (RejectWrites) return Task.FromResult(false);
             project.StudioConversationJson = JsonSerializer.Serialize(conversation, JsonSerializerOptions.Web);
+            Writes++;
             return Task.FromResult(true);
         }
     }

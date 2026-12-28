@@ -212,15 +212,23 @@ public sealed class StudioChangeEngine
 
     private static void EnsureKind(ProjectDocument project, string kind)
     {
-        if (project.Type != ProjectType.Comic && kind != "character.update")
+        var comicKind = kind is "script.panel.update" or "script.dialogue.update" or "visual-guidance.update" or
+            "script.editorial" or "storyboard.layout";
+        var bookKind = kind.StartsWith("book.chapter.", StringComparison.Ordinal);
+        var sharedCharacterKind = kind is "character.update" or "character.add" or "character.remove" or "character.reference.add";
+        if (project.Type == ProjectType.Comic && bookKind ||
+            project.Type == ProjectType.Book && (comicKind || !sharedCharacterKind && !bookKind))
             throw new StudioChangeNotFoundException();
     }
 
     private static void ValidateExpected(ChangeRequest request)
     {
         if (request.Expected is not { } expected || expected.Script < 0 || expected.VisualBible < 0 ||
-            expected.Storyboard < 0 || expected.BookPlan is not null)
-            throw new ArgumentException("Expected revisions must be nonnegative; BookPlan has no numeric revision in this phase.");
+            expected.Storyboard < 0 || expected.BookPlan < 0)
+            throw new ArgumentException("Expected revisions must be nonnegative.");
+        var isBookChange = request is BookChapterProseUpdate or BookChapterPlanUpdate or BookChapterCastUpdate;
+        if (isBookChange != (expected.BookPlan is not null))
+            throw new ArgumentException("Book chapter changes require the current BookPlan revision; comic changes do not.");
         if (request is ScriptPanelUpdate or ScriptDialogueUpdate && expected.Script is null ||
             request is VisualGuidanceUpdate && expected.VisualBible is null ||
             request is CharacterUpdate { PanelId: not null } && expected.Script is null ||
@@ -232,7 +240,8 @@ public sealed class StudioChangeEngine
     private static bool Matches(ProjectDocument project, ExpectedRevisions expected) =>
         (expected.Script is null || ComicScriptStorage.Matches(project, expected.Script.Value)) &&
         (expected.VisualBible is null || VisualBibleStorage.Read(project).Revision == expected.VisualBible) &&
-        (expected.Storyboard is null || (ComicStoryboardService.Read(project)?.Draft?.Revision ?? 0) == expected.Storyboard);
+        (expected.Storyboard is null || (ComicStoryboardService.Read(project)?.Draft?.Revision ?? 0) == expected.Storyboard) &&
+        (expected.BookPlan is null || (project.BookPlan?.Revision ?? 0) == expected.BookPlan);
 
     private static bool VersionMatches(IChangeAdapter adapter, ProjectDocument project, ChangeRecord record, string? version)
     {

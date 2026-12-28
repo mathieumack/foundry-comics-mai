@@ -22,8 +22,170 @@ public static class ChangeKindRegistry
         new("character.remove", ChangeRisk.Destructive, typeof(CharacterRemove), "Explicit confirmation removes the character and its script links; never deletes uploaded files."),
         new("character.reference.add", ChangeRisk.Light, typeof(CharacterReferenceAdd), "Link one owner-scoped upload, without analysing its pixels."),
         new("script.editorial", ChangeRisk.Light, typeof(ScriptEditorialUpdate), "Bounded, validated editorial text replacements; unknown artwork impact elevates risk."),
-        new("storyboard.layout", ChangeRisk.Large, typeof(StoryboardLayoutUpdate), "Explicit author confirmation of layout and omitted panels; never generates.")
+        new("storyboard.layout", ChangeRisk.Large, typeof(StoryboardLayoutUpdate), "Explicit author confirmation of layout and omitted panels; never generates."),
+        new("book.chapter.prose", ChangeRisk.Light, typeof(BookChapterProseUpdate), "Both selected and replacement passages up to 160 characters are Light; longer replacements are Large and require author confirmation."),
+        new("book.chapter.plan", ChangeRisk.Light, typeof(BookChapterPlanUpdate), "One reversible planning field in one saved chapter."),
+        new("book.chapter.cast", ChangeRisk.Light, typeof(BookChapterCastUpdate), "Replace one chapter's links to known project characters.")
     ];
+}
+
+public sealed class BookChapterChangeAdapter(IBookStudioService books, string kind) : IChangeAdapter
+{
+    public string Kind => kind;
+
+    public async Task<ChangeRecord> BuildAsync(ProjectDocument project, ChangeRequest request, CancellationToken token)
+    {
+        EnsureBook(project);
+        if (request.GetType() != ChangeKindRegistry.All.Single(item => item.Kind == Kind).RequestType)
+            throw new ArgumentException("The selected adapter cannot process this book chapter change.");
+        var chapterId = request switch
+        {
+            BookChapterProseUpdate prose => prose.ChapterId,
+            BookChapterPlanUpdate plan => plan.ChapterId,
+            BookChapterCastUpdate cast => cast.ChapterId,
+            _ => throw new ArgumentException("Unsupported book chapter change.")
+        };
+        var chapter = FindChapter(project, chapterId);
+        if (project.BookPlan!.Status != GenerationStatus.Completed ||
+            chapter.ProseStatus == GenerationStatus.Processing)
+            throw new StudioChangeConflictException("Wait for book preparation and chapter writing to finish.");
+
+        string field;
+        string? before;
+        string after;
+        var risk = ChangeRisk.Light;
+        switch (request)
+        {
+            case BookChapterProseUpdate edit:
+                before = StudioChangeData.Clean(edit.Before, StudioChangeData.MaxText);
+                after = StudioChangeData.Clean(edit.After, StudioChangeData.MaxText);
+                if (before == after || chapter.Prose is null ||
+                    chapter.Prose.Split(before, StringSplitOptions.None).Length != 2)
+                    throw new ArgumentException("The selected passage must occur exactly once in the saved chapter.");
+                var changedProse = chapter.Prose.Replace(before, after, StringComparison.Ordinal);
+                if (changedProse.Split(after, StringSplitOptions.None).Length != 2)
+                    throw new ArgumentException("The replacement must occur exactly once after the edit so Undo remains safe.");
+                if (Math.Max(before.Length, after.Length) > 160) risk = ChangeRisk.Large;
+                field = "Prose";
+                break;
+            case BookChapterPlanUpdate edit:
+                if (!Enum.IsDefined(edit.Field)) throw new ArgumentException("Choose a supported chapter-plan field.");
+                before = PlanValue(chapter, edit.Field);
+                after = StudioChangeData.Clean(edit.Text, StudioChangeData.MaxText);
+                field = edit.Field.ToString();
+                break;
+            case BookChapterCastUpdate edit:
+                var ids = edit.CharacterIds;
+                if (ids is not { Length: <= 6 } || ids.Distinct(StringComparer.Ordinal).Count() != ids.Length ||
+                    ids.Any(id => project.Characters.All(character => character.Id != id)))
+                    throw new ArgumentException("Choose up to six distinct characters from this book.");
+                before = JsonSerializer.Serialize(chapter.CharacterIds, JsonSerializerOptions.Web);
+                after = JsonSerializer.Serialize(ids, JsonSerializerOptions.Web);
+                if (after.Length > StudioChangeData.MaxText || before.Length > StudioChangeData.MaxText)
+                    throw new ArgumentException("The chapter cast links exceed the supported change size.");
+                field = "CharacterIds";
+                break;
+            default:
+                throw new ArgumentException("Unsupported book chapter change.");
+        }
+
+        return StudioChangeData.Record(project, Kind, request,
+            new("chapter", chapter.Id, $"Chapter {chapter.Number}: {chapter.Title}"),
+            [new(field, before, after)], risk: risk);
+    }
+
+    public string Inverse(ChangeRecord record) => StudioChangeData.SerializeInverse(new(record.Diff[0].Before));
+
+    public string Version(ProjectDocument project, ChangeRecord record)
+    {
+        var chapter = FindChapter(project, record.Target.Id);
+        return StudioChangeData.Hash(new
+        {
+            chapter.Id, Value = CurrentValue(chapter, record.Diff[0].Field)
+        });
+    }
+
+    public string[] Dependencies(ProjectDocument project, ChangeRecord record)
+    {
+        var chapter = FindChapter(project, record.Target.Id);
+        return new[] { $"book-chapter:{chapter.Id}" }
+            .Concat(chapter.CharacterIds.Select(id => $"character:{id}"))
+            .Concat(record.Diff[0].Field == "CharacterIds"
+                ? JsonSerializer.Deserialize<string[]>(record.Diff[0].After, JsonSerializerOptions.Web) ?? []
+                : [])
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+    }
+
+    public Task ApplyAsync(ProjectDocument project, ChangeRecord record, CancellationToken token) =>
+        SaveAsync(project, record, record.Diff[0].After, token);
+
+    public Task UndoAsync(ProjectDocument project, ChangeRecord record, CancellationToken token) =>
+        SaveAsync(project, record,
+            StudioChangeData.ReadInverse(record).Text ?? throw new InvalidDataException("A chapter inverse requires text."), token);
+
+    private async Task SaveAsync(ProjectDocument project, ChangeRecord record, string value, CancellationToken token)
+    {
+        EnsureBook(project);
+        var chapters = project.BookPlan!.Chapters.OrderBy(item => item.Number).Select(item =>
+        {
+            var chapter = new BookChapterRequest(item.Id, item.Number, item.Title, item.Summary, item.CharacterEvents,
+                item.Continuity, item.Prose, item.ImagePrompt, item.CharacterIds.ToArray());
+            if (item.Id != record.Target.Id) return chapter;
+            return record.Diff[0].Field switch
+            {
+                "Prose" => chapter with { Prose = ReplaceExact(chapter.Prose, record, value) },
+                "Title" => chapter with { Title = value },
+                "Summary" => chapter with { Summary = value },
+                "CharacterEvents" => chapter with { CharacterEvents = value },
+                "Continuity" => chapter with { Continuity = value },
+                "CharacterIds" => chapter with
+                {
+                    CharacterIds = JsonSerializer.Deserialize<string[]>(value, JsonSerializerOptions.Web)
+                        ?? throw new InvalidDataException("The saved chapter cast inverse is invalid.")
+                },
+                _ => throw new InvalidDataException("The saved chapter change field is invalid.")
+            };
+        }).ToArray();
+        await books.UpdatePlanAsync(project, new(chapters), token);
+    }
+
+    private static string ReplaceExact(string? prose, ChangeRecord record, string replacement)
+    {
+        if (prose is null) throw new StudioChangeConflictException("The saved chapter prose is missing.");
+        var expected = replacement == record.Diff[0].After ? record.Diff[0].Before : record.Diff[0].After;
+        if (expected is null || prose.Split(expected, StringSplitOptions.None).Length != 2)
+            throw new StudioChangeConflictException("The saved chapter passage changed.");
+        return prose.Replace(expected, replacement, StringComparison.Ordinal);
+    }
+
+    private static string CurrentValue(BookChapter chapter, string field) => field switch
+    {
+        "Prose" => chapter.Prose ?? "",
+        "Title" => chapter.Title,
+        "Summary" => chapter.Summary,
+        "CharacterEvents" => chapter.CharacterEvents,
+        "Continuity" => chapter.Continuity,
+        "CharacterIds" => JsonSerializer.Serialize(chapter.CharacterIds, JsonSerializerOptions.Web),
+        _ => throw new ArgumentException("Choose a supported chapter field.")
+    };
+
+    private static string? PlanValue(BookChapter chapter, BookChapterPlanField field) => field switch
+    {
+        BookChapterPlanField.Title => chapter.Title,
+        BookChapterPlanField.Summary => chapter.Summary,
+        BookChapterPlanField.CharacterEvents => chapter.CharacterEvents,
+        BookChapterPlanField.Continuity => chapter.Continuity,
+        _ => throw new ArgumentException("Choose a supported chapter-plan field.")
+    };
+
+    private static BookChapter FindChapter(ProjectDocument project, string id) =>
+        project.BookPlan?.Chapters.SingleOrDefault(chapter => chapter.Id == id)
+            ?? throw new ArgumentException("Choose a chapter from the saved book.");
+
+    private static void EnsureBook(ProjectDocument project)
+    {
+        if (project.Type != ProjectType.Book) throw new StudioChangeNotFoundException();
+    }
 }
 
 public interface IChangeAdapter
@@ -473,6 +635,8 @@ public sealed class CharacterChangeAdapter(ProjectService projects, IStudioChang
             project.ComicScriptJson = ComicScriptStorage.Serialize(script with { Revision = checked(script.Revision + 1) });
             project.ComicEditorialUndoJson = null;
         }
+        if (project.Type == ProjectType.Book && record.Diff[0].Before != name && project.BookPlan is { } bookPlan)
+            bookPlan.Revision = checked(bookPlan.Revision + 1);
         return projects.UpdateCharacterAsync(project, record.Target.Id, new(name), token);
     }
 

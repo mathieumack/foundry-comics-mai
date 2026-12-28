@@ -170,6 +170,12 @@ builder.Services.AddScoped<IChangeAdapter, CharacterRemoveChangeAdapter>();
 builder.Services.AddScoped<IChangeAdapter, CharacterReferenceChangeAdapter>();
 builder.Services.AddScoped<IChangeAdapter, ScriptEditorialChangeAdapter>();
 builder.Services.AddScoped<IChangeAdapter, StoryboardLayoutChangeAdapter>();
+builder.Services.AddScoped<IChangeAdapter>(services => new BookChapterChangeAdapter(
+    services.GetRequiredService<IBookStudioService>(), "book.chapter.prose"));
+builder.Services.AddScoped<IChangeAdapter>(services => new BookChapterChangeAdapter(
+    services.GetRequiredService<IBookStudioService>(), "book.chapter.plan"));
+builder.Services.AddScoped<IChangeAdapter>(services => new BookChapterChangeAdapter(
+    services.GetRequiredService<IBookStudioService>(), "book.chapter.cast"));
 builder.Services.AddScoped<StudioChangeEngine>();
 builder.Services.AddScoped<StudioRetouchService>();
 builder.Services.AddScoped<IStudioGenerationGateway, StudioGenerationGateway>();
@@ -201,6 +207,7 @@ builder.Services.AddSingleton(serviceProvider =>
     return new ComicEditorialProposer(client.GetChatClient(options.PromptModel), options.PromptModel);
 });
 builder.Services.AddScoped<BookService>();
+builder.Services.AddScoped<IBookStudioService>(services => services.GetRequiredService<BookService>());
 builder.Services.AddScoped<IEpubExportSource, EpubExportSource>();
 builder.Services.AddScoped<EpubExportService>();
 builder.Services.AddSingleton<AuthenticatedUserIdProvider>();

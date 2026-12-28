@@ -40,11 +40,26 @@ public static class StudioProjectContext
         context.EnsureProject(project);
         var script = ComicScriptStorage.Read(project);
         var bible = VisualBibleStorage.Read(project);
+        var book = project.Type == ProjectType.Book ? project.BookPlan : null;
         return new
         {
-            title = Clip(project.Title, 200), language = "fr", canSeeImages = false,
-            capabilities = StudioIntentRegistry.All.Select(item => item.Name),
+            title = Clip(project.Title, 200), language = "fr", projectType = project.Type.ToString(), canSeeImages = false,
+            capabilities = StudioIntentRegistry.All.Where(item => SupportsIntent(project.Type, item.Name)).Select(item => item.Name),
             scriptRevision = script?.Revision,
+            bookPlan = book is null ? null : new
+            {
+                revision = book.Revision, status = book.Status.ToString(),
+                chapters = book.Chapters.OrderBy(chapter => chapter.Number).Take(30).Select(chapter => new
+                {
+                    id = chapter.Id, number = chapter.Number, title = Clip(chapter.Title, 200),
+                    summary = Clip(chapter.Summary, 240), characterEvents = Clip(chapter.CharacterEvents, 160),
+                    continuity = Clip(chapter.Continuity, 160), proseStatus = chapter.ProseStatus.ToString(),
+                    hasProse = !string.IsNullOrWhiteSpace(chapter.Prose), hasIllustration = chapter.ImageBlobName is not null,
+                    characters = chapter.CharacterIds.Select(id => project.Characters.SingleOrDefault(character => character.Id == id))
+                        .Where(character => character is not null)
+                        .Select(character => new { id = character!.Id, name = Clip(character.Name, 120), missingPhoto = character.References.Count == 0 })
+                })
+            },
             characters = project.Characters.Take(32).Select(character => new
             {
                 id = character.Id, name = Clip(character.Name, 200), missingPhoto = character.References.Count == 0,
@@ -90,13 +105,46 @@ public static class StudioProjectContext
             "get_scene" => script?.Scenes.SingleOrDefault(scene => scene.Id.ToString("D") == id)
                 ?? throw new StudioNotFoundException(),
             "get_character" => Character(project, id),
+            "get_book_chapter" => ReadBookChapter(project, id),
             "check_continuity" => Continuity(project),
             "open_narration" when script?.Scenes.SelectMany(scene => scene.Panels).Any(panel => panel.Id.ToString("D") == id) == true =>
                 new { action = "open_narration", targetId = id },
-            "export" => new { action = "export", format = "png" },
+            "open_narration" when project.Type == ProjectType.Book &&
+                project.BookPlan?.Chapters.Any(chapter => chapter.Id == id && !string.IsNullOrWhiteSpace(chapter.Prose)) == true =>
+                new { action = "open_narration", targetId = id },
+            "export" when Text(envelope.Arguments, "format") is "png" or "epub" =>
+                new { action = "export", format = Text(envelope.Arguments, "format") },
             _ => throw new StudioNotFoundException()
         };
     }
+
+    private static object ReadBookChapter(ProjectDocument project, string? id)
+    {
+        var chapter = project.Type == ProjectType.Book
+            ? project.BookPlan?.Chapters.SingleOrDefault(item => item.Id == id)
+            : null;
+        if (chapter is null) throw new StudioNotFoundException();
+        return new
+        {
+            id = chapter.Id, chapter.Number, chapter.Title, chapter.Summary, chapter.CharacterEvents,
+            chapter.Continuity, chapter.Prose, proseStatus = chapter.ProseStatus.ToString(),
+            chapter.ProseError, chapter.ImagePrompt, chapter.ImageStatus,
+            imageUri = chapter.ImageBlobName is null ? null : $"api/projects/{project.Id}/book/chapters/{chapter.Id}/image",
+            characters = chapter.CharacterIds.Select(characterId => project.Characters.SingleOrDefault(character => character.Id == characterId))
+                .Where(character => character is not null)
+                .Select(character => new { id = character!.Id, name = character.Name, missingPhoto = character.References.Count == 0 })
+        };
+    }
+
+    private static string Text(JsonElement arguments, string name) =>
+        arguments.TryGetProperty(name, out var item) && item.ValueKind == JsonValueKind.String
+            ? item.GetString() ?? "" : "";
+
+    public static bool SupportsIntent(ProjectType type, string name) => type == ProjectType.Comic
+        ? name is not ("prepare_book" or "get_book_chapter" or "propose_chapter_edit" or "propose_chapter_plan" or "propose_chapter_cast")
+        : name is "get_overview" or "get_character" or "prepare_book" or "get_book_chapter" or "open_narration" or "export" or
+            "propose_chapter_edit" or "propose_chapter_plan" or "propose_chapter_cast" or "propose_character_change" or
+            "attach_reference" or "request_generation";
 
     private static object Continuity(ProjectDocument project)
     {
@@ -114,6 +162,7 @@ public static class StudioProjectContext
     {
         context.EnsureProject(project);
         return project.Characters.Any(character => character.Id == id) ||
+            project.Type == ProjectType.Book && project.BookPlan?.Chapters.Any(chapter => chapter.Id == id) == true ||
             ComicScriptStorage.Read(project)?.Scenes.Any(scene => scene.Id.ToString("D") == id ||
                 scene.Panels.Any(panel => panel.Id.ToString("D") == id)) == true;
     }

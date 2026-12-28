@@ -18,7 +18,22 @@ using OpenAI.Chat;
 
 namespace MaiImageGenerator.Api.Services;
 
-public sealed class BookService
+public interface IBookStudioService
+{
+    Task<BookPlanResponse> GeneratePlanAsync(ProjectDocument project, int chapterCount, CancellationToken token,
+        bool kickoff = false, Guid? requestId = null);
+    Task<BookPlanResponse> UpdatePlanAsync(ProjectDocument project, UpdateBookPlanRequest request, CancellationToken token);
+    BookPlanResponse GetPlan(ProjectDocument project);
+    Task<BookPlanResponse> GenerateProseAsync(ProjectDocument project, string chapterId, CancellationToken token,
+        Guid? requestId = null);
+    Task<BookPlanResponse> GenerateImageAsync(ProjectDocument project, string chapterId, CancellationToken token,
+        Guid? requestId = null);
+    Task<BookPlanResponse> GenerateRemainingImagesAsync(ProjectDocument project, IReadOnlyList<string> chapterIds,
+        CancellationToken token, Guid? requestId = null);
+    IReadOnlyList<string> GetRemainingImageChapterIds(ProjectDocument project);
+}
+
+public sealed class BookService : IBookStudioService
 {
     private const int MaximumChapterCount = 30;
     private const string Instructions = """
@@ -66,7 +81,8 @@ public sealed class BookService
         ProjectDocument project,
         int chapterCount,
         CancellationToken cancellationToken,
-        bool kickoff = false)
+        bool kickoff = false,
+        Guid? requestId = null)
     {
         EnsureBook(project);
         BookImageGenerationLease.EnsureInactive(project);
@@ -81,19 +97,21 @@ public sealed class BookService
                 GenerationRequestId: not null } active && (kickoff || active.Kickoff))
             return ToResponse(project);
 
-        return await SubmitPlanAsync(project, chapterCount, kickoff, cancellationToken);
+        return await SubmitPlanAsync(project, chapterCount, kickoff, cancellationToken, requestId: requestId);
     }
 
     private async Task<BookPlanResponse> SubmitPlanAsync(
         ProjectDocument project, int chapterCount, bool kickoff, CancellationToken cancellationToken,
-        bool returnActiveOnConflict = true)
+        bool returnActiveOnConflict = true, Guid? requestId = null)
     {
-        var requestId = Guid.NewGuid().ToString("N");
-        var dispatchId = kickoff ? requestId : null;
+        if (requestId is not null && !kickoff)
+            throw new ArgumentException("Only a kickoff can use a reserved Studio request ID.");
+        var savedRequestId = requestId?.ToString("N") ?? Guid.NewGuid().ToString("N");
+        var dispatchId = kickoff ? savedRequestId : null;
         using var operationScope = _logger.BeginScope("OperationId:{OperationId} ProjectId:{ProjectId}",
-            OperationTelemetry.Id(requestId), OperationTelemetry.Id(project.Id));
+            OperationTelemetry.Id(savedRequestId), OperationTelemetry.Id(project.Id));
         project.BookPlan ??= new BookPlan();
-        project.BookPlan.GenerationRequestId = requestId;
+        project.BookPlan.GenerationRequestId = savedRequestId;
         project.BookPlan.Status = GenerationStatus.Pending;
         project.BookPlan.Prompt = null;
         project.BookPlan.Error = null;
@@ -120,7 +138,7 @@ public sealed class BookService
 
         try
         {
-            await EnqueuePlanAsync(project, requestId, chapterCount, kickoff, cancellationToken, dispatchId);
+            await EnqueuePlanAsync(project, savedRequestId, chapterCount, kickoff, cancellationToken, dispatchId);
         }
         catch (Exception)
         {
@@ -277,6 +295,7 @@ public sealed class BookService
         project.BookPlan.Status = GenerationStatus.Completed;
         project.BookPlan.Error = null;
         project.BookPlan.ErrorCode = null;
+        project.BookPlan.Revision = checked(project.BookPlan.Revision + 1);
         await SaveAsync(project, cancellationToken);
         return ToResponse(project);
     }
@@ -290,7 +309,8 @@ public sealed class BookService
     public async Task<BookPlanResponse> GenerateProseAsync(
         ProjectDocument project,
         string chapterId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Guid? requestId = null)
     {
         BookImageGenerationLease.EnsureInactive(project);
         var chapter = FindChapter(project, chapterId);
@@ -301,7 +321,8 @@ public sealed class BookService
         chapter.ProsePrompt = BuildProsePrompt(project, chapter);
         var trace = new AiGenerationTrace
         {
-            Operation = "chapter-prose", Model = _promptModel, StartedAt = DateTimeOffset.UtcNow
+            Operation = "chapter-prose", Model = _promptModel, StartedAt = DateTimeOffset.UtcNow,
+            RequestId = requestId?.ToString("N")
         };
         chapter.ProseTraces.Add(trace);
         await OperationTelemetry.TrackAsync(_logger, "GenerateChapterProse", "PersistProcessing", "Database",
@@ -326,6 +347,7 @@ public sealed class BookService
 
                 chapter.Prose = prose;
                 chapter.ProseStatus = GenerationStatus.Completed;
+                project.BookPlan!.Revision = checked(project.BookPlan.Revision + 1);
                 capture.Complete();
                 operation.Complete();
             }
@@ -360,7 +382,8 @@ public sealed class BookService
     public async Task<BookPlanResponse> GenerateImageAsync(
         ProjectDocument project,
         string chapterId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Guid? requestId = null)
     {
         EnsureBookPlanReady(project);
         var chapter = FindChapter(project, chapterId);
@@ -369,12 +392,13 @@ public sealed class BookService
             return ToResponse(project);
         }
 
-        return await GenerateImagesCoreAsync(project, [chapter], cancellationToken);
+        return await GenerateImagesCoreAsync(project, [chapter], cancellationToken, requestId);
     }
 
     public async Task<BookPlanResponse> GenerateRemainingImagesAsync(
         ProjectDocument project,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Guid? requestId = null)
     {
         EnsureBook(project);
         EnsureBookPlanReady(project);
@@ -383,25 +407,50 @@ public sealed class BookService
             return ToResponse(project);
         }
 
-        var chapters = project.BookPlan?.Chapters
-            .Where(chapter =>
-                chapter.ImageStatus != GenerationStatus.Completed &&
-                !HasActiveImageGenerationLease(chapter))
-            .ToArray() ?? [];
-        return await GenerateImagesCoreAsync(project, chapters, cancellationToken);
+        var chapterIds = GetRemainingImageChapterIds(project);
+        return chapterIds.Count == 0
+            ? ToResponse(project)
+            : await GenerateRemainingImagesAsync(project, chapterIds, cancellationToken, requestId);
+    }
+
+    public IReadOnlyList<string> GetRemainingImageChapterIds(ProjectDocument project)
+    {
+        EnsureBook(project);
+        EnsureBookPlanReady(project);
+        return project.BookPlan!.Chapters
+            .Where(chapter => chapter.ImageStatus != GenerationStatus.Completed && !HasActiveImageGenerationLease(chapter))
+            .Select(chapter => chapter.Id).ToArray();
+    }
+
+    public async Task<BookPlanResponse> GenerateRemainingImagesAsync(
+        ProjectDocument project, IReadOnlyList<string> chapterIds, CancellationToken cancellationToken, Guid? requestId = null)
+    {
+        EnsureBook(project);
+        EnsureBookPlanReady(project);
+        if (chapterIds.Count is < 1 or > MaximumChapterCount ||
+            chapterIds.Distinct(StringComparer.Ordinal).Count() != chapterIds.Count)
+            throw new ArgumentException("Choose distinct saved chapters for the illustration batch.");
+        if (BookImageGenerationLease.IsActive(project, DateTimeOffset.UtcNow))
+            throw new ArgumentException("Another book image batch is already active.");
+        var chapters = chapterIds.Select(id => FindChapter(project, id)).ToArray();
+        if (chapters.Any(chapter => chapter.ImageStatus == GenerationStatus.Completed ||
+                HasActiveImageGenerationLease(chapter)))
+            throw new ArgumentException("A selected chapter is no longer eligible for remaining-image generation.");
+        return await GenerateImagesCoreAsync(project, chapters, cancellationToken, requestId);
     }
 
     private async Task<BookPlanResponse> GenerateImagesCoreAsync(
         ProjectDocument project,
         IReadOnlyCollection<BookChapter> chapters,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Guid? reservedRequestId = null)
     {
         if (chapters.Count == 0)
         {
             return ToResponse(project);
         }
 
-        var requestId = Guid.NewGuid().ToString("N");
+        var requestId = reservedRequestId?.ToString("N") ?? Guid.NewGuid().ToString("N");
         var startedAt = DateTimeOffset.UtcNow;
         using var batchCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         batchCancellation.CancelAfter(BookImageGenerationLease.BatchTimeout);
@@ -421,7 +470,8 @@ public sealed class BookService
             {
                 Operation = "chapter-image",
                 Model = _imageModel,
-                StartedAt = startedAt
+                StartedAt = startedAt,
+                RequestId = requestId
             });
         }
 
@@ -769,7 +819,9 @@ public sealed class BookService
             plan.RequestedChapterCount,
             CanResendKickoff(project),
             IsKickoffOutcomeUnconfirmed(plan),
-            RetriableKickoffRequestId(project));
+            RetriableKickoffRequestId(project),
+            plan.GenerationRequestId,
+            plan.Revision);
     }
 
 }

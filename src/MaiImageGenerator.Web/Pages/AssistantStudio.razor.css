@@ -7,6 +7,12 @@
 .assistant-canvas textarea, .assistant-dock textarea { width: 100%; min-height: 6rem; padding: .75rem; color: inherit; background: transparent; border: 1px solid var(--cp-border); border-radius: .5rem; }
 .assistant-canvas p, .assistant-dock p { margin: .75rem 0; }
 .assistant-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .75rem; }
+.assistant-chapter-rail { display: flex; gap: .5rem; overflow-x: auto; padding: .5rem 0; }
+.assistant-chapter-rail button { flex: 0 0 auto; max-width: 20rem; }
+.assistant-chapter-rail [aria-current="page"] { outline: 3px solid var(--cp-accent); }
+.assistant-book-chapter { margin-top: 1rem; padding: 1rem; border: 1px solid var(--cp-border); border-radius: .75rem; }
+.assistant-book-prose { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.assistant-book-image { display: block; max-width: 100%; max-height: 32rem; margin: 1rem auto; object-fit: contain; }
 .assistant-panel { display: flex; flex-direction: column; gap: .5rem; min-height: 12rem; padding: 1rem; text-align: left; color: inherit; background: transparent; border: 1px solid var(--cp-border); border-radius: .5rem; cursor: pointer; }
 .assistant-panel[aria-pressed="true"], .assistant-chips [aria-pressed="true"] { outline: 3px solid var(--cp-accent); }
 .assistant-panel img { max-width: 100%; height: auto; border-radius: .25rem; }

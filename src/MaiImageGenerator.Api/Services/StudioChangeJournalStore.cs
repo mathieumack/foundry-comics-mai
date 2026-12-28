@@ -147,6 +147,13 @@ public sealed class StudioChangeJournalStore(MaiImageGeneratorDbContext db) : IS
                 edit.Suggestion is { Rationale.Length: <= 480, Edits.Count: > 0 and <= 32 } &&
                 edit.Suggestion.Edits.All(item => item is { Text.Length: > 0 and <= 600 }),
             StoryboardLayoutUpdate edit => edit.Layout is "Standard" or "Storyline" or "Dynamic1" or "Dynamic2",
+            BookChapterProseUpdate edit => edit.ChapterId is { Length: > 0 and <= 80 } &&
+                edit.Before is { Length: > 0 and <= 600 } && edit.After is { Length: > 0 and <= 600 },
+            BookChapterPlanUpdate edit => edit.ChapterId is { Length: > 0 and <= 80 } &&
+                Enum.IsDefined(edit.Field) && edit.Text is { Length: > 0 and <= 600 },
+            BookChapterCastUpdate edit => edit.ChapterId is { Length: > 0 and <= 80 } &&
+                edit.CharacterIds is { Length: <= 6 } && edit.CharacterIds.Distinct(StringComparer.Ordinal).Count() == edit.CharacterIds.Length &&
+                edit.CharacterIds.All(id => id is { Length: > 0 and <= 80 }),
             _ => false
         };
     }

@@ -37,6 +37,9 @@ public partial class AssistantStudio
     private ElementReference exportsElement, narrationElement, messageElement;
     private ProjectResponse? project;
     private ComicScriptDraft? script;
+    private BookPlanResponse? bookPlan;
+    private string? selectedChapterId;
+    private readonly Dictionary<string, (Uri Uri, string Data)> bookImages = new(StringComparer.Ordinal);
     private StudioConversation? conversation;
     private StudioTurnRequest? pendingTurn;
     private IJSObjectReference? stream;
@@ -45,6 +48,7 @@ public partial class AssistantStudio
     private Guid? loadedProject;
     private int runVersion, loadVersion;
     private string idea = "", message = "";
+    private ProjectType newProjectType = ProjectType.Comic;
     private string? error, announcement;
     private bool loading = true, available, busy, disposed, mobileExpanded, exportOpen, narrationOpen;
     private string? focusSection;
@@ -106,6 +110,9 @@ public partial class AssistantStudio
         loadedProject = target;
         project = null;
         script = null;
+        bookPlan = null;
+        selectedChapterId = null;
+        bookImages.Clear();
         conversation = null;
         changes = [];
         generationProposals = [];
@@ -172,7 +179,7 @@ public partial class AssistantStudio
             var authorIdea = idea.Trim();
             var defaults = StudioIdeaDefaults.From(authorIdea);
             var created = await Generation.CreateProjectAsync(
-                new(defaults.Title, defaults.Style, ProjectType.Comic, authorIdea), lifetime.Token);
+                new(defaults.Title, defaults.Style, newProjectType, authorIdea), lifetime.Token);
             if (disposed) return;
             InitialTurn.ProjectId = created.ProjectId;
             InitialTurn.Idea = authorIdea;
@@ -194,7 +201,22 @@ public partial class AssistantStudio
         var loaded = await Generation.GetProjectAsync(id, lifetime.Token);
         if (disposed || ProjectId != id || currentLoad != loadVersion) return;
         if (loaded.ProjectId != id) throw new GenerationApiException("Le projet reçu ne correspond pas au Studio ouvert.");
-        if (loaded.Type != ProjectType.Comic) throw new GenerationApiException("Le Studio prend uniquement en charge les BD.");
+        if (loaded.Type == ProjectType.Book)
+        {
+            var loadedPlan = await Generation.GetBookPlanAsync(id, lifetime.Token);
+            if (disposed || ProjectId != id || currentLoad != loadVersion) return;
+            project = loaded;
+            bookPlan = loadedPlan;
+            script = null;
+            storyboard = null;
+            boards = [];
+            var chapter = loadedPlan.Chapters.SingleOrDefault(item => item.Id == selectedChapterId)
+                ?? loadedPlan.Chapters.OrderBy(item => item.Number).FirstOrDefault();
+            selectedChapterId = chapter?.Id;
+            await ReloadBookChapterImageAsync(chapter);
+            return;
+        }
+        bookPlan = null;
         var loadedScript = await Generation.GetComicScriptAsync(id, lifetime.Token);
         if (disposed || ProjectId != id || currentLoad != loadVersion) return;
         var loadedStoryboard = await Generation.GetComicStoryboardAsync(id, lifetime.Token);
@@ -269,7 +291,9 @@ public partial class AssistantStudio
     private Task ResumeIdeaAsync() => project?.SourceIdea is { Length: > 0 } source &&
         CanResumeIdea ? RunTurnAsync(new(Guid.NewGuid(), source, [], true)) : Task.CompletedTask;
     private bool CanResumeIdea => project is { Characters.Count: 0, SourceIdea.Length: > 0 } &&
-        script is null && storyboard is null && boards.Count == 0 && conversation?.Turns.Count == 0 && pendingTurn is null;
+        script is null && storyboard is null && boards.Count == 0 &&
+        (project.Type != ProjectType.Book || bookPlan?.Chapters.Count is null or 0) &&
+        conversation?.Turns.Count == 0 && pendingTurn is null;
 
     private async Task SendMessageAsync(string text)
     {
@@ -367,6 +391,10 @@ public partial class AssistantStudio
                     PreparationStageId = type == "preparation.reserved" &&
                         payload.RootElement.TryGetProperty("stageId", out var stageId) && stageId.TryGetGuid(out var reservedId)
                         ? reservedId : t.PreparationStageId,
+                    BookKickoffRequestId = type == "book.preparation.reserved" &&
+                        payload.RootElement.TryGetProperty("requestId", out var bookRequestId) && bookRequestId.TryGetGuid(out var bookId)
+                        ? bookId : t.BookKickoffRequestId,
+                    BookPreparationConsent = t.BookPreparationConsent || type == "book.preparation.reserved",
                     Terminal = type is "turn.completed" or "turn.error" || t.Terminal }
                 : t).ToArray() };
         }
@@ -384,7 +412,13 @@ public partial class AssistantStudio
             { OkButtonText = "Préparer", CancelButtonText = "Annuler" }) != true) return;
         if (disposed || project?.ProjectId != id || version != loadVersion) return;
         busy = true;
-        try { await Studio.PreparationAsync(id, turnId, true, lifetime.Token); await ReloadConversationAsync(id); if (version == loadVersion) StartProgress(); }
+        try
+        {
+            await Studio.PreparationAsync(id, turnId, true, lifetime.Token);
+            await ReloadConversationAsync(id);
+            await ReloadProjectAsync(id);
+            if (version == loadVersion) StartProgress();
+        }
         catch (AccessTokenNotAvailableException exception) { if (version == loadVersion) exception.Redirect(); }
         catch (Exception exception) when (exception is GenerationApiException or HttpRequestException) { if (version == loadVersion) error = exception.Message; }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
@@ -464,8 +498,10 @@ public partial class AssistantStudio
     private void StartProgress()
     {
         if (progressCancellation is not null || project is null || conversation is null) return;
-        var turn = conversation.Turns.LastOrDefault(item => (item.InitialPreparationConsent || item.PreparationConsent) &&
-            item.Events.LastOrDefault(e => e.Type == "job.updated") is { } job && NeedsPreparationRefresh(job.Data));
+        var turn = conversation.Turns.LastOrDefault(item =>
+            (item.InitialPreparationConsent || item.PreparationConsent || item.BookPreparationConsent) &&
+            item.Events.LastOrDefault(e => e.Type is "job.updated" or "book.job.updated") is { } job &&
+            NeedsPreparationRefresh(job.Data));
         if (turn is null) return;
         progressCancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         progressTask = PollProgressAsync(project.ProjectId, turn.ClientTurnId, progressCancellation);
@@ -486,7 +522,7 @@ public partial class AssistantStudio
                         project?.ProjectId != projectId) return;
                     await ReloadConversationAsync(projectId);
                     var state = conversation?.Turns.SingleOrDefault(t => t.ClientTurnId == turnId)?
-                        .Events.LastOrDefault(e => e.Type == "job.updated");
+                        .Events.LastOrDefault(e => e.Type is "job.updated" or "book.job.updated");
                     if (state is null || !NeedsPreparationRefresh(state.Data))
                     {
                         await ReloadProjectAsync(projectId);
@@ -526,7 +562,8 @@ public partial class AssistantStudio
     private static bool NeedsPreparationRefresh(JsonElement data) =>
         JobState(data) is "Queued" or "Running" or "Dispatching" ||
         JobState(data) == "Completed" && data.TryGetProperty("stage", out var stage) &&
-        (!stage.TryGetProperty("appliedAt", out var applied) || applied.ValueKind == JsonValueKind.Null);
+        (!stage.TryGetProperty("appliedAt", out var applied) || applied.ValueKind == JsonValueKind.Null) ||
+        Text(data, "status") is "Pending" or "Processing";
     private static string JobLabel(JsonElement data) => JobState(data) switch
     {
         "Queued" => "En attente", "Dispatching" => "Envoi en cours", "Running" => "Préparation en cours",
@@ -666,22 +703,69 @@ public partial class AssistantStudio
     private async Task OpenActionAsync(JsonElement data)
     {
         if (Text(data, "name") == "export") await OpenExportsAsync();
-        else if (Text(data, "name") == "open_narration" && data.TryGetProperty("result", out var result) &&
-            Guid.TryParse(Text(result, "targetId"), out var target)) await OpenNarrationAsync(target);
+        else if (Text(data, "name") == "open_narration" && data.TryGetProperty("result", out var result))
+            await OpenNarrationAsync(Text(result, "targetId"));
     }
-    private async Task OpenNarrationAsync(Guid? target = null)
+    private async Task OpenNarrationAsync(string? targetId = null)
     {
-        if (project is null || board is null)
-        { error = "La narration sera disponible lorsqu'une planche sera sauvegardée."; return; }
-        var panel = target is { } panelId ? ArtworkFor(panelId) : null;
-        if (target is not null && panel is null)
-        { error = "Cette case n'est pas présente dans la planche sélectionnée."; return; }
-        narrationSource = new(project.ProjectId, board.GenerationId, PanelNumber: panel?.Number);
+        if (project?.Type == ProjectType.Book)
+        {
+            var chapter = bookPlan?.Chapters.SingleOrDefault(item => item.Id == (targetId ?? selectedChapterId));
+            if (chapter?.Prose is not { Length: > 0 })
+            { error = "La narration sera disponible lorsqu'un chapitre contient du texte enregistré."; return; }
+            selectedChapterId = chapter.Id;
+            narrationSource = new(project.ProjectId, ChapterId: chapter.Id);
+        }
+        else
+        {
+            if (project is null || board is null)
+            { error = "La narration sera disponible lorsqu'une planche sera sauvegardée."; return; }
+            var target = targetId is not null && Guid.TryParse(targetId, out var panelId) ? panelId : (Guid?)null;
+            var panel = target is { } id ? ArtworkFor(id) : null;
+            if (targetId is not null && (target is null || panel is null))
+            { error = "Cette case n'est pas présente dans la planche sélectionnée."; return; }
+            narrationSource = new(project.ProjectId, board.GenerationId, PanelNumber: panel?.Number);
+        }
         narrationOpen = true;
         focusSection = "narration";
         StateHasChanged();
         await Task.CompletedTask;
     }
+
+    private async Task SelectBookChapterAsync(string chapterId)
+    {
+        var chapter = bookPlan?.Chapters.SingleOrDefault(item => item.Id == chapterId);
+        if (chapter is null) return;
+        selectedChapterId = chapterId;
+        selections.RemoveAll(id => bookPlan!.Chapters.Any(item => item.Id == id));
+        ToggleSelection(chapterId);
+        await ReloadBookChapterImageAsync(chapter);
+    }
+
+    private async Task ReloadBookChapterImageAsync(BookChapterResponse? chapter)
+    {
+        if (chapter?.ImageUri is not { } uri || project is null) return;
+        if (bookImages.TryGetValue(chapter.Id, out var existing) && existing.Uri == uri) return;
+        try
+        {
+            var data = await Generation.DownloadDataUrlAsync(uri, lifetime.Token);
+            if (disposed || project?.Type != ProjectType.Book || bookPlan?.Chapters.All(item => item.Id != chapter.Id) != false) return;
+            bookImages[chapter.Id] = (uri, data);
+            artworkError = null;
+        }
+        catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
+        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or JsonException)
+        { artworkError = "L’illustration du chapitre n’a pas pu être chargée. Actualisez pour réessayer."; }
+    }
+
+    private Task ProposeBookChapterImageAsync(BookChapterResponse chapter) =>
+        ProposeGenerationAsync(new("book_chapter", [], "Illustration du chapitre demandée par l’auteur.", ChapterId: chapter.Id));
+
+    private Task ProposeBookProseRewriteAsync(BookChapterResponse chapter) =>
+        ProposeGenerationAsync(new("book_prose", [], "Réécriture complète du chapitre demandée par l’auteur.", ChapterId: chapter.Id));
+
+    private Task ProposeBookRemainingImagesAsync() =>
+        ProposeGenerationAsync(new("book_remaining", [], "Illustrations restantes du livre demandées par l’auteur."));
     private async Task OpenExportsAsync()
     {
         exportOpen = true;

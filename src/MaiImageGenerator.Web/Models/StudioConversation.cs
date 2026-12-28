@@ -7,7 +7,8 @@ public sealed record StudioConversation(int SchemaVersion, IReadOnlyList<StudioC
 public sealed record StudioConversationTurn(
     Guid ClientTurnId, string Message, string[] Selections, bool InitialPreparationConsent,
     DateTimeOffset StartedAt, DateTimeOffset Deadline, IReadOnlyList<StudioConversationEvent> Events,
-    bool Terminal, bool PreparationConsent, Guid? PreparationStageId = null, string? UploadId = null);
+    bool Terminal, bool PreparationConsent, Guid? PreparationStageId = null, string? UploadId = null,
+    bool BookPreparationConsent = false, Guid? BookKickoffRequestId = null);
 public sealed record StudioConversationEvent(int Sequence, string Type, JsonElement Data);
 public sealed record StudioTurnRequest(Guid ClientTurnId, string Message, string[] Selections, bool InitialPreparationConsent,
     string? UploadId = null);

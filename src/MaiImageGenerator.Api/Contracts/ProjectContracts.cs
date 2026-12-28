@@ -48,7 +48,9 @@ public sealed record BookPlanResponse(
     int? RequestedChapterCount = null,
     bool CanResendKickoff = false,
     bool KickoffOutcomeUnconfirmed = false,
-    string? RetriableKickoffRequestId = null);
+    string? RetriableKickoffRequestId = null,
+    string? GenerationRequestId = null,
+    int Revision = 0);
 
 public sealed record BookChapterResponse(
     string Id,

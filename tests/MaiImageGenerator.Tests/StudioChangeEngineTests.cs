@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using Azure.Storage.Blobs;
 using MaiImageGenerator.Api.Controllers;
+using MaiImageGenerator.Api.Contracts;
 using MaiImageGenerator.Api.Services;
 using MaiImageGenerator.Shared.Comics;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
@@ -21,6 +22,69 @@ namespace MaiImageGenerator.Tests;
 
 public sealed class StudioChangeEngineTests
 {
+    [Theory]
+    [InlineData(160, 160, ChangeRisk.Light)]
+    [InlineData(160, 161, ChangeRisk.Large)]
+    [InlineData(161, 160, ChangeRisk.Large)]
+    public async Task BookChapterProseRiskUsesExactPassageLengthBoundary(
+        int beforeLength, int afterLength, ChangeRisk expectedRisk)
+    {
+        var memory = new MemoryProject();
+        memory.UseBook();
+        await using var scope = memory.Open();
+        var project = memory.Read();
+        var chapter = project.BookPlan!.Chapters.Single(item => item.Number == 3);
+        var before = new string('a', beforeLength);
+        var after = new string('b', afterLength);
+        chapter.Prose = $"Opening. {before} Ending.";
+        var adapter = scope.Adapters.Single(item => item.Kind == "book.chapter.prose");
+
+        var change = await adapter.BuildAsync(project,
+            new BookChapterProseUpdate(new(null, null, null, project.BookPlan.Revision), chapter.Id, before, after), default);
+
+        Assert.Equal(expectedRisk, change.Risk);
+        Assert.Equal(expectedRisk == ChangeRisk.Light ? ChangeDecision.ApplyWithUndo : ChangeDecision.AskAuthor,
+            ChangePolicy.Decide(change));
+    }
+
+    [Fact]
+    public async Task BookCorrectionExamplesApplyAndUndoAgainstTheExpectedPlanRevision()
+    {
+        var memory = new MemoryProject();
+        memory.UseBook();
+        await using var scope = memory.Open();
+        var original = memory.Read().BookPlan!;
+        var chapter3 = original.Chapters.Single(item => item.Number == 3);
+        var oldProse = chapter3.Prose!;
+        var proseChange = await scope.Engine.ProposeAsync(MemoryProject.Owner, memory.Id,
+            new BookChapterProseUpdate(new(null, null, null, original.Revision), chapter3.Id,
+                "The garden was very, very dark.", "The garden was dark."), default);
+        Assert.Equal(ChangeRisk.Light, proseChange.Risk);
+        await scope.Engine.ApplyAsync(MemoryProject.Owner, memory.Id, proseChange.Id, default);
+        Assert.Equal("The garden was dark.", memory.Read().BookPlan!.Chapters.Single(item => item.Id == chapter3.Id).Prose);
+        await scope.Engine.UndoAsync(MemoryProject.Owner, memory.Id, proseChange.Id, default);
+        Assert.Equal(oldProse, memory.Read().BookPlan!.Chapters.Single(item => item.Id == chapter3.Id).Prose);
+
+        var current = memory.Read().BookPlan!;
+        var planChange = await scope.Engine.ProposeAsync(MemoryProject.Owner, memory.Id,
+            new BookChapterPlanUpdate(new(null, null, null, current.Revision), chapter3.Id,
+                BookChapterPlanField.Summary, "The garden grows ominous beneath a bruised sky."), default);
+        await scope.Engine.ApplyAsync(MemoryProject.Owner, memory.Id, planChange.Id, default);
+        Assert.Equal("The garden grows ominous beneath a bruised sky.",
+            memory.Read().BookPlan!.Chapters.Single(item => item.Id == chapter3.Id).Summary);
+        await scope.Engine.UndoAsync(MemoryProject.Owner, memory.Id, planChange.Id, default);
+        Assert.Equal(chapter3.Summary, memory.Read().BookPlan!.Chapters.Single(item => item.Id == chapter3.Id).Summary);
+
+        current = memory.Read().BookPlan!;
+        var chapter4 = current.Chapters.Single(item => item.Number == 4);
+        var castChange = await scope.Engine.ProposeAsync(MemoryProject.Owner, memory.Id,
+            new BookChapterCastUpdate(new(null, null, null, current.Revision), chapter4.Id, ["eli", "marc"]), default);
+        await scope.Engine.ApplyAsync(MemoryProject.Owner, memory.Id, castChange.Id, default);
+        Assert.Equal(["eli", "marc"], memory.Read().BookPlan!.Chapters.Single(item => item.Id == chapter4.Id).CharacterIds);
+        await scope.Engine.UndoAsync(MemoryProject.Owner, memory.Id, castChange.Id, default);
+        Assert.Equal(["eli"], memory.Read().BookPlan!.Chapters.Single(item => item.Id == chapter4.Id).CharacterIds);
+    }
+
     public static IEnumerable<object[]> RetouchKinds() =>
         new[] { "character.add", "character.remove", "character.reference.add", "script.editorial", "storyboard.layout", "visual-guidance.create" }
             .Select(kind => new object[] { kind });
@@ -871,6 +935,29 @@ public sealed class StudioChangeEngineTests
             }
         }
 
+        public void UseBook() => Edit(project =>
+        {
+            project.Type = ProjectType.Book;
+            project.Characters = [new() { Id = "eli", Name = "Eli" }, new() { Id = "marc", Name = "Marc" }];
+            project.BookPlan = new()
+            {
+                Revision = 4,
+                Status = GenerationStatus.Completed,
+                Chapters = Enumerable.Range(1, 4).Select(number => new BookChapter
+                {
+                    Id = $"chapter-{number}",
+                    Number = number,
+                    Title = $"Chapter {number}",
+                    Summary = $"A summary for chapter {number}.",
+                    CharacterEvents = "The cast meets.",
+                    Continuity = "The story continues.",
+                    Prose = number == 3 ? "The garden was very, very dark." : $"Chapter {number} prose.",
+                    ProseStatus = GenerationStatus.Completed,
+                    CharacterIds = ["eli"]
+                }).ToList()
+            };
+        });
+
         public Scope Open() => new(this);
 
         public sealed class Scope : IAsyncDisposable
@@ -896,7 +983,10 @@ public sealed class StudioChangeEngineTests
                     new VisualGuidanceChangeAdapter(new(Db, references, blobs), new(Db, references, blobs), new Artwork(memory)),
                     new CharacterChangeAdapter(projects, new Artwork(memory)), new CharacterAddChangeAdapter(projects),
                     new CharacterRemoveChangeAdapter(projects), new CharacterReferenceChangeAdapter(projects, references),
-                    new ScriptEditorialChangeAdapter(projects, new Artwork(memory)), new StoryboardLayoutChangeAdapter(new(Db))
+                    new ScriptEditorialChangeAdapter(projects, new Artwork(memory)), new StoryboardLayoutChangeAdapter(new(Db)),
+                    new BookChapterChangeAdapter(new MemoryBookStudioService(Db), "book.chapter.prose"),
+                    new BookChapterChangeAdapter(new MemoryBookStudioService(Db), "book.chapter.plan"),
+                    new BookChapterChangeAdapter(new MemoryBookStudioService(Db), "book.chapter.cast")
                 ];
                 Engine = new(Store, Adapters);
             }
@@ -940,6 +1030,45 @@ public sealed class StudioChangeEngineTests
             }
 
             public ValueTask DisposeAsync() => Db.DisposeAsync();
+
+            private sealed class MemoryBookStudioService(MaiImageGeneratorDbContext db) : IBookStudioService
+            {
+                public Task<BookPlanResponse> GeneratePlanAsync(ProjectDocument project, int chapterCount, CancellationToken token,
+                    bool kickoff = false, Guid? requestId = null) => throw new NotSupportedException();
+                public Task<BookPlanResponse> UpdatePlanAsync(ProjectDocument project, UpdateBookPlanRequest request,
+                    CancellationToken token)
+                {
+                    var plan = project.BookPlan ?? throw new InvalidOperationException("The test book plan is missing.");
+                    foreach (var update in request.Chapters)
+                    {
+                        var chapter = plan.Chapters.Single(item => item.Id == update.Id);
+                        chapter.Number = update.Number;
+                        chapter.Title = update.Title;
+                        chapter.Summary = update.Summary;
+                        chapter.CharacterEvents = update.CharacterEvents;
+                        chapter.Continuity = update.Continuity;
+                        chapter.Prose = update.Prose;
+                        chapter.ImagePrompt = update.ImagePrompt;
+                        chapter.CharacterIds = update.CharacterIds?.ToList() ?? [];
+                    }
+                    plan.Revision = checked(plan.Revision + 1);
+                    return SaveAsync(project, plan, token);
+                }
+
+                private async Task<BookPlanResponse> SaveAsync(ProjectDocument project, BookPlan plan, CancellationToken token)
+                {
+                    await db.SaveChangesAsync(token);
+                    return new(plan.Status, false, null, []);
+                }
+                public BookPlanResponse GetPlan(ProjectDocument project) => throw new NotSupportedException();
+                public Task<BookPlanResponse> GenerateProseAsync(ProjectDocument project, string chapterId, CancellationToken token,
+                    Guid? requestId = null) => throw new NotSupportedException();
+                public Task<BookPlanResponse> GenerateImageAsync(ProjectDocument project, string chapterId, CancellationToken token,
+                    Guid? requestId = null) => throw new NotSupportedException();
+                public Task<BookPlanResponse> GenerateRemainingImagesAsync(ProjectDocument project, IReadOnlyList<string> chapterIds,
+                    CancellationToken token, Guid? requestId = null) => throw new NotSupportedException();
+                public IReadOnlyList<string> GetRemainingImageChapterIds(ProjectDocument project) => throw new NotSupportedException();
+            }
         }
 
         public sealed class TestStore(MemoryProject memory, MaiImageGeneratorDbContext db) : IStudioChangeJournalStore, IStudioConversationStore

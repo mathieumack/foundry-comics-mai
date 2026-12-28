@@ -19,7 +19,8 @@ public sealed record StudioEvent(int Sequence, string Type, JsonElement Data);
 public sealed record StudioTurn(
     Guid ClientTurnId, string Message, string[] Selections, bool InitialPreparationConsent,
     DateTimeOffset StartedAt, DateTimeOffset Deadline, IReadOnlyList<StudioEvent> Events,
-    bool Terminal = false, bool PreparationConsent = false, Guid? PreparationStageId = null, string? UploadId = null);
+    bool Terminal = false, bool PreparationConsent = false, Guid? PreparationStageId = null, string? UploadId = null,
+    bool BookPreparationConsent = false, Guid? BookKickoffRequestId = null);
 public sealed record StudioConversation(int SchemaVersion, IReadOnlyList<StudioTurn> Turns);
 
 public sealed class StudioSessionContext
@@ -44,7 +45,7 @@ public sealed class StudioSessionContext
     {
         if (!string.Equals(project.OwnerId, OwnerId, StringComparison.Ordinal) ||
             !string.Equals(project.Id, ProjectId.ToString("D"), StringComparison.Ordinal) ||
-            project.Type != ProjectType.Comic || project.DeletionRequestedAt is not null)
+            project.Type is not (ProjectType.Comic or ProjectType.Book) || project.DeletionRequestedAt is not null)
             throw new StudioScopeViolationException();
     }
 }
@@ -66,7 +67,7 @@ public sealed class StudioConversationStore(MaiImageGeneratorDbContext db) : ISt
         db.ChangeTracker.Clear();
         return db.Projects.AsTracking().WithPartitionKey(context.OwnerId).SingleOrDefaultAsync(
             project => project.Id == context.ProjectId.ToString("D") && project.OwnerId == context.OwnerId &&
-                project.Type == ProjectType.Comic && project.DeletionRequestedAt == null, token);
+                project.DeletionRequestedAt == null, token);
     }
 
     public async Task<bool> TrySaveAsync(StudioSessionContext context, ProjectDocument project,

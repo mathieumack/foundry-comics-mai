@@ -18,7 +18,8 @@ public sealed class StudioActiveTurns
 public sealed class StudioTurnService(
     IStudioConversationStore store, IStudioTurnModel model, ComicPreparationService preparation,
     StudioActiveTurns active, IOptions<StudioOptions> options, TimeProvider clock,
-    ILogger<StudioTurnService> logger, StudioRetouchService retouch, StudioGenerationService generation)
+    ILogger<StudioTurnService> logger, StudioRetouchService retouch, StudioGenerationService generation,
+    IBookStudioService? books = null)
 {
     public async Task<StudioConversation> ReadAsync(StudioSessionContext context, CancellationToken token)
     {
@@ -60,6 +61,18 @@ public sealed class StudioTurnService(
                         ? turn.Events.Select(item => item.Type == "job.updated"
                             ? Event(item.Sequence, item.Type, JobCard(latest)) : item).ToArray()
                         : turn.Events.Append(Event(turn.Events.Count + 1, "job.updated", JobCard(latest))).ToArray() };
+                if (turn.BookKickoffRequestId is { } bookRequestId && project.Type == ProjectType.Book && books is not null)
+                {
+                    var plan = books.GetPlan(project);
+                    if (plan.GenerationRequestId == bookRequestId.ToString("N"))
+                    {
+                        var data = BookJobCard(bookRequestId, plan);
+                        turn = turn with { Events = turn.Events.Any(item => item.Type == "book.job.updated")
+                            ? turn.Events.Select(item => item.Type == "book.job.updated"
+                                ? Event(item.Sequence, item.Type, data) : item).ToArray()
+                            : turn.Events.Append(Event(turn.Events.Count + 1, "book.job.updated", data)).ToArray() };
+                    }
+                }
                 return !turn.Terminal && turn.Deadline <= clock.GetUtcNow()
                     ? turn with { Terminal = true, Events = turn.Events.Append(
                         Event(turn.Events.Count + 1, "turn.error", new { code = "turn_interrupted" })).ToArray() } : turn;
@@ -117,7 +130,7 @@ public sealed class StudioTurnService(
             await retouch.ValidateUploadAsync(context, request.UploadId, token);
             var now = clock.GetUtcNow();
             var initialConsent = request.InitialPreparationConsent && conversation.Turns.Count == 0 &&
-                project.SourceIdea == request.Message && ComicPreparationCheckpoint.IsPristine(project);
+                project.SourceIdea == request.Message && IsPristine(project);
             if (request.InitialPreparationConsent && !initialConsent)
                 throw new StudioConflictException("preparation_consent_invalid");
             current = new(request.ClientTurnId, request.Message, request.Selections ?? [], initialConsent,
@@ -161,6 +174,11 @@ public sealed class StudioTurnService(
                         : "Cette demande n'est pas prise en charge ici. Je travaille à partir des textes sauvegardés, pas des pixels des images ou des photos. Vous pouvez ajuster la description ; pour réessayer une image, utilisez les contrôles de génération du Studio avec confirmation, ou l'Atelier classique. Aucune modification n'a été appliquée.",
                     kind = envelope.Kind
                 }, linked.Token);
+            else if (!StudioProjectContext.SupportsIntent(project.Type, envelope.Name!))
+                await AppendAsync("message.delta", new
+                {
+                    kind = "unsupported", text = "Cette action n'est pas disponible pour ce type d'histoire. Aucune modification n'a été appliquée."
+                }, linked.Token);
             else if (envelope.Name == "request_generation")
             {
                 var proposalId = Guid.NewGuid();
@@ -169,7 +187,9 @@ public sealed class StudioTurnService(
                 await generation.ProposeAsync(context,
                     new(arguments.GetProperty("scope").GetString()!,
                         arguments.GetProperty("panelIds").EnumerateArray().Select(id => id.GetGuid()).ToArray(),
-                        arguments.GetProperty("reason").GetString()!), proposalId, linked.Token);
+                        arguments.GetProperty("reason").GetString()!,
+                        ChapterId: arguments.TryGetProperty("chapterId", out var chapterId) && chapterId.ValueKind == JsonValueKind.String
+                            ? chapterId.GetString() : null), proposalId, linked.Token);
                 await AppendAsync("generation.proposed", new { proposalId }, linked.Token);
             }
             else if (StudioRetouchService.IsChange(envelope.Name))
@@ -181,26 +201,42 @@ public sealed class StudioTurnService(
             }
             else if (envelope.Name == "review_script")
                 await AppendAsync("review.result", retouch.Review(context, project), linked.Token);
-            else if (envelope.Name == "prepare_comic")
+            else if (envelope.Name == "prepare_comic" || envelope.Name == "prepare_book")
             {
                 var idea = envelope.Arguments.GetProperty("idea").GetString()!;
-                if (!ComicPreparationCheckpoint.IsPristine(project))
+                var matchingType = envelope.Name == "prepare_comic" && project.Type == ProjectType.Comic ||
+                    envelope.Name == "prepare_book" && project.Type == ProjectType.Book;
+                if (!matchingType || !IsPristine(project) ||
+                    project.Type == ProjectType.Book && !string.Equals(project.SourceIdea, idea, StringComparison.Ordinal))
                     await AppendAsync("message.delta", new
                     {
-                        kind = "unsupported", text = "La préparation d'une histoire existante n'est pas disponible ici. Aucune modification n'a été faite."
+                        kind = "unsupported", text = "La préparation de ce type d'histoire n'est pas disponible dans son état actuel. Aucune modification n'a été faite."
                     }, linked.Token);
                 else if (initialConsent)
                 {
-                    var stageId = Guid.NewGuid();
-                    current = current with { PreparationStageId = stageId };
-                    // Commit the exact association before stage persistence or dispatch; no stage is inferred later.
-                    await AppendAsync("preparation.reserved", new { stageId }, linked.Token);
-                    var stage = await preparation.StartStudioKickoffAsync(context,
-                        new(1, request.Message, BoardTemplate.Standard), stageId, linked.Token) ?? throw new StudioNotFoundException();
-                    await AppendAsync("job.updated", JobCard(stage), linked.Token);
+                    if (project.Type == ProjectType.Comic)
+                    {
+                        var stageId = Guid.NewGuid();
+                        current = current with { PreparationStageId = stageId };
+                        await AppendAsync("preparation.reserved", new { stageId }, linked.Token);
+                        var stage = await preparation.StartStudioKickoffAsync(context,
+                            new(1, request.Message, BoardTemplate.Standard), stageId, linked.Token) ?? throw new StudioNotFoundException();
+                        await AppendAsync("job.updated", JobCard(stage), linked.Token);
+                    }
+                    else
+                    {
+                        var requestId = Guid.NewGuid();
+                        current = current with { BookKickoffRequestId = requestId, BookPreparationConsent = true };
+                        await AppendAsync("book.preparation.reserved", new { requestId }, linked.Token);
+                        var fresh = await FindAsync(context, linked.Token);
+                        var plan = await (books ?? throw new StudioConflictException("book_studio_unavailable"))
+                            .GeneratePlanAsync(fresh, 8, linked.Token, kickoff: true, requestId);
+                        await AppendAsync("book.job.updated", BookJobCard(requestId, plan), linked.Token);
+                    }
                 }
                 else
-                    await AppendAsync("preparation.proposed", new { idea, requiresClick = true }, linked.Token);
+                    await AppendAsync(project.Type == ProjectType.Book ? "book.preparation.proposed" : "preparation.proposed",
+                        new { idea, requiresClick = true }, linked.Token);
             }
             else
             {
@@ -268,8 +304,19 @@ public sealed class StudioTurnService(
     public async Task<object> RefreshPreparationAsync(
         StudioSessionContext context, Guid clientTurnId, CancellationToken token)
     {
-        var conversation = await ReadAsync(context, token);
+        var project = await FindAsync(context, token);
+        var conversation = StudioConversationStore.Read(project);
         var turn = conversation.Turns.SingleOrDefault(item => item.ClientTurnId == clientTurnId) ?? throw new StudioNotFoundException();
+        if (project.Type == ProjectType.Book)
+        {
+            if (!(turn.InitialPreparationConsent || turn.BookPreparationConsent) ||
+                turn.BookKickoffRequestId is not { } requestId)
+                throw new StudioConflictException("preparation_consent_required");
+            var plan = (books ?? throw new StudioConflictException("book_studio_unavailable")).GetPlan(project);
+            if (plan.GenerationRequestId != requestId.ToString("N"))
+                throw new StudioConflictException("preparation_status_unconfirmed");
+            return plan;
+        }
         if (!(turn.InitialPreparationConsent || turn.PreparationConsent))
             throw new StudioConflictException("preparation_consent_required");
         var stageId = StageId(turn) ?? throw new StudioConflictException("preparation_unassociated");
@@ -292,6 +339,8 @@ public sealed class StudioTurnService(
             var project = await FindAsync(context, token);
             var conversation = StudioConversationStore.Read(project);
             var turn = conversation.Turns.SingleOrDefault(item => item.ClientTurnId == clientTurnId) ?? throw new StudioNotFoundException();
+            if (project.Type == ProjectType.Book)
+                return await ConfirmBookPreparationAsync(context, project, conversation, turn, token);
             if (turn.PreparationConsent || turn.InitialPreparationConsent)
                 return await RefreshPreparationAsync(context, clientTurnId, token);
             if (!turn.Terminal || turn.Events.SingleOrDefault(item => item.Type == "preparation.proposed") is not { } proposal ||
@@ -317,6 +366,41 @@ public sealed class StudioTurnService(
         finally { active.Exit(context); }
     }
 
+    private async Task<object> ConfirmBookPreparationAsync(
+        StudioSessionContext context, ProjectDocument project, StudioConversation conversation, StudioTurn turn,
+        CancellationToken token)
+    {
+        if (turn.BookPreparationConsent || turn.InitialPreparationConsent)
+            return await RefreshPreparationAsync(context, turn.ClientTurnId, token);
+        if (!turn.Terminal || turn.Events.SingleOrDefault(item => item.Type == "book.preparation.proposed") is not { } proposal ||
+            !BookIsPristine(project))
+            throw new StudioConflictException("preparation_unavailable");
+        var idea = proposal.Data.GetProperty("idea").GetString()!;
+        var requestId = Guid.NewGuid();
+        turn = turn with
+        {
+            BookPreparationConsent = true,
+            BookKickoffRequestId = requestId,
+            Events = turn.Events.Append(Event(turn.Events.Count + 1, "book.preparation.reserved", new { requestId })).ToArray()
+        };
+        if (!await store.TrySaveAsync(context, project, Replace(conversation, turn), token))
+            throw new StudioConflictException("conversation_changed");
+        var fresh = await FindAsync(context, token);
+        if (fresh.SourceIdea != idea || !BookIsPristine(fresh))
+            throw new StudioConflictException("preparation_inputs_changed");
+        var plan = await (books ?? throw new StudioConflictException("book_studio_unavailable"))
+            .GeneratePlanAsync(fresh, 8, token, kickoff: true, requestId);
+        var updated = await FindAsync(context, token);
+        var saved = StudioConversationStore.Read(updated);
+        var current = saved.Turns.SingleOrDefault(item => item.ClientTurnId == turn.ClientTurnId)
+            ?? throw new StudioNotFoundException();
+        current = current with { Events = current.Events.Append(Event(current.Events.Count + 1,
+            "book.job.updated", BookJobCard(requestId, plan))).ToArray() };
+        if (!await store.TrySaveAsync(context, updated, Replace(saved, current), token))
+            throw new StudioConflictException("preparation_status_unconfirmed");
+        return plan;
+    }
+
     private static StudioConversation Replace(StudioConversation conversation, StudioTurn turn) =>
         conversation with { Turns = conversation.Turns.Select(item => item.ClientTurnId == turn.ClientTurnId ? turn : item).ToArray() };
 
@@ -334,6 +418,23 @@ public sealed class StudioTurnService(
         stage = new { stage.Id, stage.State, stage.Reason, stage.Deadline, stage.DispatchAttempts, stage.AppliedAt, stage.Calls },
         defaults = new { format = "Page", template = "Standard", panels = 6 }
     };
+
+    private static object BookJobCard(Guid requestId, MaiImageGenerator.Api.Contracts.BookPlanResponse plan) => new
+    {
+        requestId, status = plan.Status.ToString(), chapterCount = plan.Chapters.Count,
+        error = plan.Error, errorCode = plan.ErrorCode
+    };
+
+    private static bool IsPristine(ProjectDocument project) => project.Type switch
+    {
+        ProjectType.Comic => ComicPreparationCheckpoint.IsPristine(project),
+        ProjectType.Book => BookIsPristine(project),
+        _ => false
+    };
+
+    private static bool BookIsPristine(ProjectDocument project) =>
+        project.Type == ProjectType.Book && project.DeletionRequestedAt is null &&
+        project.BookPlan is null or { Chapters.Count: 0, Status: not (GenerationStatus.Processing or GenerationStatus.Completed) };
 
     private async Task<ProjectDocument> FindAsync(StudioSessionContext context, CancellationToken token)
     {

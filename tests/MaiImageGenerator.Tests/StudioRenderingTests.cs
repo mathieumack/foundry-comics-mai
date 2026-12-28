@@ -105,7 +105,9 @@ public sealed partial class StudioRenderingTests
         var html = await fixture.Html(root);
         Assert.Contains("page de six cases · Manga · Une aventure manga", html);
         Assert.Contains("Démarrer et préparer", html);
-        Assert.DoesNotContain("<select", html);
+        Assert.Contains("<select id=\"assistant-story-type\"", html);
+        Assert.Contains("BD illustrée", html);
+        Assert.Contains("Livre illustré", html);
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, "role=\"log\""));
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, "aria-live=\"polite\""));
         await fixture.Call("CreateAsync");
@@ -131,6 +133,35 @@ public sealed partial class StudioRenderingTests
         Assert.DoesNotContain("Préparer mon idée sauvegardée", html);
         Assert.Empty(fixture.Js.Requests);
         Assert.All(api.Calls, c => Assert.StartsWith("GET ", c));
+    }
+
+    [Fact]
+    public async Task BookStudio_RendersSavedChapterContextProseAndAuthenticatedIllustration()
+    {
+        var api = new FakeApi
+        {
+            ProjectType = ProjectType.Book,
+            BookPlan = new(GenerationStatus.Completed, false, null,
+            [
+                new("chapter-one", 1, "The moon garden", "A seed wakes.", "Ada finds it.",
+                    "The garden remembers.", "Write prose.", "Saved chapter prose.",
+                    GenerationStatus.Completed, null, "Moonlit garden", new(
+                        $"api/projects/{ProjectId:D}/book/chapters/chapter-one/image", UriKind.Relative),
+                    GenerationStatus.Completed, null, CharacterIds: ["ada"])
+            ], Revision: 7)
+        };
+        await using var fixture = new Fixture(api);
+        var root = await fixture.Render(ProjectId);
+        var html = await fixture.Html(root);
+
+        Assert.Contains("Chapitres du livre", html);
+        Assert.Contains("Chapitre 1 · The moon garden", html);
+        Assert.Contains("Saved chapter prose.", html);
+        Assert.Contains("Ada", html);
+        Assert.Contains("Photo manquante", html);
+        Assert.Contains("data:image/png;base64,", html);
+        Assert.Contains($"GET /api/projects/{ProjectId:D}/book/chapters/chapter-one/image", api.Calls);
+        Assert.DoesNotContain("Aucune illustration générée", html);
     }
 
     [Fact]
@@ -496,6 +527,8 @@ public sealed partial class StudioRenderingTests
     private sealed class FakeApi : HttpMessageHandler
     {
         public bool CapabilitiesFail, HasBoard, ImageFails, Pristine, EmptyLibrary, IncludeBook;
+        public ProjectType ProjectType = ProjectType.Comic;
+        public BookPlanResponse? BookPlan;
         public List<string> Calls { get; } = [];
         public CreateProjectRequest? Created;
         public StudioConversation Conversation = new(1, []);
@@ -547,6 +580,8 @@ public sealed partial class StudioRenderingTests
             }
             if (path == "/api/references")
                 return UploadFails ? new(HttpStatusCode.BadRequest) : Json(new ReferenceUploadResponse("owner-upload-id", "private-photo.jpg"));
+            if (path.EndsWith("/book/plan", StringComparison.Ordinal))
+                return BookPlan is null ? new(HttpStatusCode.NoContent) : Json(BookPlan);
             if (path.EndsWith("/comic-script/review", StringComparison.Ordinal))
             {
                 if (request.Method == HttpMethod.Post)
@@ -577,7 +612,7 @@ public sealed partial class StudioRenderingTests
                 Guid.TryParse(path.Split('/').Last(), out var turnId))
                 return Conversation.Turns.SingleOrDefault(t => t.ClientTurnId == turnId) is { } turn
                     ? Json(new StudioConversation(1, [turn])) : new(HttpStatusCode.NotFound);
-            var project = new ProjectResponse(ProjectId, "Synthetic story", "Ligne claire", ProjectType.Comic, "Synthetic idea",
+            var project = new ProjectResponse(ProjectId, "Synthetic story", "Ligne claire", ProjectType, "Synthetic idea",
                 DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, Pristine ? [] : [new("ada", "Ada", [])]);
             if (path == "/api/projects" && request.Method == HttpMethod.Post)
             { Created = await request.Content!.ReadFromJsonAsync<CreateProjectRequest>(token); return Json(project); }
@@ -608,6 +643,10 @@ public sealed partial class StudioRenderingTests
                     new(HttpStatusCode.OK) { Content = new ByteArrayContent(Convert.FromBase64String(
                         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j8n8AAAAASUVORK5CYII="))
                     { Headers = { ContentType = new("image/png") } } };
+            if (path.EndsWith("/book/chapters/chapter-one/image", StringComparison.Ordinal))
+                return new(HttpStatusCode.OK) { Content = new ByteArrayContent(Convert.FromBase64String(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j8n8AAAAASUVORK5CYII="))
+                { Headers = { ContentType = new("image/png") } } };
             throw new InvalidOperationException($"Unexpected synthetic route {request.Method} {path}");
         }
         private static HttpResponseMessage Json<T>(T value) => new(HttpStatusCode.OK) { Content = JsonContent.Create(value) };

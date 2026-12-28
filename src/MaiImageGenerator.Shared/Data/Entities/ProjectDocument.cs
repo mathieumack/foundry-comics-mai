@@ -40,6 +40,7 @@ public enum ProjectType
 
 public sealed class BookPlan
 {
+    public int Revision { get; set; }
     public bool Kickoff { get; set; }
     public int? RequestedChapterCount { get; set; }
     public DateTimeOffset? KickoffRequestedAt { get; set; }

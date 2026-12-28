@@ -5,7 +5,7 @@ Langue : [English](README.md) | **Français**
 - [Guide fonctionnel](functional-guide.fr.md) : navigation dans l'atelier, parcours BD et livre, traitements des planches et images, limites, sauvegarde/reprise et échecs.
 - [Architecture](architecture.fr.md) : composants applicatifs, ressources Azure, flux de données, identité et réseau.
 - [Créateur de scénario BD](comic-script-creator.fr.md) : scénarios typés modifiables, propositions explicites de brouillon et relecture facultative consultative, sans autorité d'approbation ou de génération d'images.
-- [Harness créatif](creative-harness.fr.md) : politique de contrôle des BD implémentée, logique de construction, catalogue des rôles créatifs, contexte borné, sémantique de reprise et de budget, matrice des capacités et feuille de route.
+- [Harness créatif](creative-harness.fr.md) : politique de contrôle BD/livre implémentée, logique de construction, catalogue des rôles créatifs, contexte borné, sémantique de reprise et de budget, matrice des capacités et feuille de route.
 - [Justification de conception du harness](harness-design-rationale.fr.md) : motivations techniques, compromis et exemple testé d'échec/reprise ; ce n'est pas une étude de production mesurée.
 - [Étude sur les BD multipages](multi-page-comic-discovery.fr.md) : proposition de contrat de page, limites de continuité et de reprise, et étapes ultérieures bornées ; la fonctionnalité n'est pas implémentée.
 - [Étude sur le webtoon vertical natif](native-webtoon-discovery.fr.md) : proposition de rythme de défilement, de storyboard mobile, d'accessibilité et d'export segmenté ; la fonctionnalité n'est pas implémentée.
@@ -14,8 +14,8 @@ Langue : [English](README.md) | **Français**
 - [Développement avec les agents](agent-development.fr.md) : spécialistes GitHub Copilot, instructions ciblées, compétences, attribution des tâches, validation sans identifiants et préparation.
 - [FAQ sur l'IA responsable et la transparence](responsible-ai.fr.md) : finalité pédagogique, limites des modèles, validation humaine, traitement des données, droits d'auteur et licence MIT.
 - [Proposition de refonte UX](ux-design.fr.md) : constats sur le frontend, parcours proposés, correspondance avec Radzen et [prototype HTML interactif](ux-prototype.fr.html) autonome.
-- [Conception de l'atelier conversationnel](assistant-studio.fr.md) : décisions cibles approuvées, Studio BD toujours disponible, repli classique explicite et retouches/génération/livres restant à livrer.
-- [Prototype de l'assistant](assistant-studio-prototype.fr.html) : référence historique de conception scénarisée, avec retouches, confirmations et annulation non encore livrées dans le Studio.
+- [Conception de l'atelier conversationnel](assistant-studio.fr.md) : décisions cibles approuvées, Studio BD/livre toujours disponible, repli classique explicite et différences de capacités de phase 5.
+- [Prototype de l'assistant](assistant-studio-prototype.fr.html) : référence historique de conception scénarisée ; son état et ses actions simulés ne sont pas ceux du Studio implémenté.
 - [Spike d'appel d'outils](assistant-studio-spike.fr.md) : décision de phase 0, corpus synthétique, compatibilité du framework et limites des mesures.
 
 ## Diagrammes

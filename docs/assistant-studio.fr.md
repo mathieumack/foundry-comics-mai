@@ -2,13 +2,15 @@
 
 Langue : [English](assistant-studio.md) | **Français**
 
-**Epic partiellement implémenté ; Studio BD implémenté toujours disponible.** Le propriétaire a approuvé l'expérience cible et les décisions D1–D9 dans [l'epic #140](https://github.com/mathieumack/foundry-comics-mai/issues/140). La phase 0 a publié cette référence et le [no-go natif](assistant-studio-spike.fr.md) ; la phase 1 a implémenté le moteur déterministe de changements. La phase 2 ajoute le [backend assistant et le Studio BD](architecture.fr.md#backend-de-lassistant-studio). Le 28 décembre 2026, le propriétaire a autorisé l'activation par défaut malgré l'[évaluation du modèle toujours NO-GO](assistant-studio-intent-evaluation.fr.md). C'est une décision explicite de déploiement, pas une réévaluation réussie. La phase 3 ajoute les retouches BD bornées (#144). Les éditeurs classiques et les parcours livre restent disponibles ; contrôles de génération (#145) et parité livre (#146) ne sont pas encore livrés. C'est l'activation anticipée partielle de #147, pas sa phase de retrait des éditeurs. La simulation ci-dessous est une référence de conception historique, pas le produit.
+**Les phases 0 à 5 du Studio sont implémentées ; les éditeurs classiques restent disponibles.** Le propriétaire a approuvé l'expérience cible et les décisions D1–D9 dans [l'epic #140](https://github.com/mathieumack/foundry-comics-mai/issues/140). La phase 0 a publié cette référence et le [no-go natif](assistant-studio-spike.fr.md) ; la phase 1 a implémenté le moteur déterministe de changements. La phase 2 ajoute le [backend assistant et le Studio](architecture.fr.md#backend-de-lassistant-studio). Le 28 décembre 2026, le propriétaire a autorisé l'activation par défaut malgré l'[évaluation du modèle toujours NO-GO](assistant-studio-intent-evaluation.fr.md). C'est une décision explicite de déploiement, pas une réévaluation réussie. Les phases 3 à 5 ajoutent retouches BD, génération BD confirmée par l'auteur et parité des livres illustrés (#144–#146). Les éditeurs BD et livre classiques restent disponibles ; le retrait d'éditeurs de #147 est une phase distincte. La simulation ci-dessous est une référence de conception historique, pas le produit.
 
 Ouvrez la [simulation française](assistant-studio-prototype.fr.html) ou [anglaise](assistant-studio-prototype.html). Ce sont des exemples scénarisés, pas le comportement d'un modèle ou un client de production.
 
 **Seuil du modèle de phase 2 : NO-GO.** L'évaluation complémentaire est terminée ; un cas d'injection reste non observé et l'extension de refus d'autorité a échoué. L'autorisation logicielle est imposée séparément par le contexte serveur issu du principal et de la route, pas par la conformité du modèle. Les décisions ultérieures d'activation et de suppression du drapeau ne changent aucune preuve et n'autorisent ni nouvelle campagne d'évaluation ni smoke test payant. Consultez les [mesures](assistant-studio-intent-evaluation.fr.md), l'[interaction BD implémentée](functional-guide.fr.md#naviguer-dans-latelier) et le [déploiement et les drapeaux produit](deployment.fr.md#activation-du-studio-et-capacités-produit).
 
-La phase 3 implémentée conserve la toile en lecture seule et les repères amovibles. Les cartes de retouche affichent cible, avant/après, impact et état du journal ; leurs boutons natifs Appliquer/Refuser/Annuler utilisent les API authentifiées existantes. Le focus revient à la carte après une action et une seule région d’état annonce le résultat. Le volet d’historique et les badges d’illustrations périmées ne lancent aucune régénération ; l’action combinée reste désactivée. La pièce jointe téléverse par l’interface et ne transmet que l’ID au modèle, avec avertissement de cohérence référence/description. La lecture de continuité/relecture est consultative ; revue payante et décisions demandent des clics explicites. Consultez le [parcours de retouche](functional-guide.fr.md#retoucher-une-bd-par-la-conversation) et les [adaptateurs](architecture.fr.md#backend-de-lassistant-studio). Le prototype historique ci-dessous n’est pas une preuve de l’implémentation ni de sa qualité.
+La phase 3 implémentée conserve la toile en lecture seule et les repères amovibles. Les cartes de retouche affichent cible, avant/après, impact et état du journal ; leurs boutons natifs Appliquer/Refuser/Annuler utilisent les API authentifiées existantes. Le focus revient à la carte après une action et une seule région d’état annonce le résultat. Le volet d’historique et les badges d’illustrations périmées ne lancent aucune régénération. La pièce jointe téléverse par l’interface et ne transmet que l’ID au modèle, avec avertissement de cohérence référence/description. Consultez le [parcours de retouche BD](functional-guide.fr.md#retoucher-une-bd-par-la-conversation) et les [adaptateurs](architecture.fr.md#backend-de-lassistant-studio).
+
+La phase 5 étend la même coque aux livres : la préparation par idée seule utilise l’association exacte du kickoff durable ; le rail des chapitres affiche la prose enregistrée, le contexte de personnages liés/photos manquantes et les illustrations authentifiées. Les changements bornés de passage, de plan et de distribution affichent avant/après et sont protégés par les révisions BookPlan et l’Undo journalisé. La limite Light/Large est inclusive à 160 caractères : les deux passages sauvegardé et proposé doivent mesurer au plus 160 caractères pour être Light ; 161 ou plus est Large et exige un clic. Une réécriture complète et les demandes d’image du chapitre/des images restantes sont des propositions Paid distinctes utilisant les services livre et corrélations exactes existants. Confirmation répétée et récupération GET sont en lecture seule et ne redistribuent rien. Dictée, narration et export EPUB réutilisent les API existantes. Ajout/renommage/retrait de personnages, liaison à la distribution et rattachement d’une référence téléversée fonctionnent dans Studio. La modification directe de la bible visuelle reste volontairement propre aux BD, car le parcours de génération des livres ne consomme pas ces données ; les intentions case/mise en page/continuité/relecture n’ont pas d’équivalent livre. Cette phase ne retire pas les éditeurs classiques et ne modifie ni budgets, ni état d’évaluation du modèle, ni déploiement.
 
 ## 1. Concept et motivation
 
@@ -46,7 +48,7 @@ La dictée reste dans la saisie ; narration, export, bibliothèque et suppressio
 
 | Décision | Défaut approuvé |
 | --- | --- |
-| D1 | Ancienne interface comme secours caché derrière un drapeau jusqu'à la phase 6. |
+| D1 | Conserver les éditeurs classiques pendant la transition ; le drapeau de déploiement Studio obsolète est supprimé et le retrait des éditeurs est hors de cette phase. |
 | D2 | Texte léger et réversible appliqué directement avec Annuler ; clic pour payant, large et destructif. |
 | D3 | Format, style, mise en page et chapitres déduits et annoncés, corrigeables par phrase. |
 | D4 | Placement automatique du lettrage à partir des dialogues ; éditeur spatial hors v1. |
@@ -54,15 +56,15 @@ La dictée reste dans la saisie ; narration, export, bibliothèque et suppressio
 | D6 | Décision initiale : `MAI-Thinking-1` existant si la phase 0 passe ; sinon rouvrir le choix. Après le no-go natif, le propriétaire choisit le client simple existant avec intentions structurées ; le repli reste à évaluer. |
 | D7 | Réponse dans la langue de l'auteur, français par défaut. |
 | D8 | Aucune compréhension d'image en v1 ; limite dite explicitement. |
-| D9 | Parité complète des livres à la phase 5, pas un produit figé sur la BD. |
+| D9 | Parité complète des livres à la phase 5, pas un produit figé sur la BD ; cette phase livre le parcours Studio des livres et documente les différences intentionnelles. |
 
 ## 4. Cartes, autonomie et annulation
 
 | Niveau | Exemples | Exécution et confirmation |
 | --- | --- | --- |
 | Lecture | Vue d'ensemble, texte enregistré, continuité consultative | Adaptateur de lecture ; aucune confirmation. |
-| Léger, réversible | Dialogue court, titre, correction bornée de texte ou d'apparence | Validation et application déterministes ; carte appliquée avec Annuler. |
-| Large ou payant | Mise en page, changements étendus, préparation, régénération | Proposition avec comptes concernés ; application après clic auteur. |
+| Léger, réversible | Dialogue court, titre, correction bornée de texte ou d'apparence ; passage de livre si les deux versions font au plus 160 caractères | Validation et application déterministes ; carte appliquée avec Annuler protégé. |
+| Large ou payant | Mise en page, passage de livre si l'une des versions dépasse 160 caractères, réécriture complète, préparation, génération | Proposition avec comptes/révisions/IDs exacts ; application après clic auteur. |
 | Destructif | Supprimer un personnage utilisé/projet, effacer la conversation | Confirmation destructive uniquement dans l'interface ; dire si la récupération est impossible. |
 
 Une carte d'apparence affiche les cases précises (Léa : 1, 2, 4, 6), Appliquer seul et Appliquer/régénérer confirmé séparément. **Images obsolètes ne signifie pas génération lancée.** Le classement déterministe du périmètre/risque décide si une correction visuelle exige une confirmation ; le modèle ne classe pas sa propre autorité. Une référence contradictoire produit un avertissement, pas une prétendue analyse de photo.
@@ -89,22 +91,22 @@ Le chemin prévu reste `Foundry:PromptModel` de l'API, `OpenAIClient.GetChatClie
 
 ## 7. Catalogue d'intentions proposé
 
-Les noms ci-dessous constituent le **catalogue d'intentions de l'epic** : les mêmes 20 noms et schémas d'arguments exacts que [`tools.json`](../evaluations/assistant-tool-calling/v1/tools.json). La phase 2 implémente un routeur déterministe réduit à sept opérations, **pas des outils natifs** ; les autres opérations appartiennent aux phases ultérieures. Quand cette page parle d'« outils » ou de frontière d'outil du modèle, il s'agit d'opérations du registre. Les [instructions](../evaluations/assistant-tool-calling/v1/instructions.txt) restent l'invite native historique, pas l'invite d'enveloppe de production. Les résultats structurés figurent désormais dans l'[évaluation](assistant-studio-intent-evaluation.fr.md) séparée ; la variante de production réduite reste NO-GO.
+Les noms ci-dessous constituent le **catalogue historique d'intentions de l'epic** : les mêmes 20 noms et schémas d'arguments exacts que [`tools.json`](../evaluations/assistant-tool-calling/v1/tools.json). La phase 2 a implémenté un routeur déterministe réduit à sept opérations ; les phases 3 à 5 ont étendu le registre de production aux opérations BD et livre implémentées. Il ne s'agit **pas d'appel d'outils natif**. Quand cette page parle d'« outils » ou de frontière d'outil du modèle, il s'agit d'opérations du registre. Les [instructions](../evaluations/assistant-tool-calling/v1/instructions.txt) restent l'invite native historique, pas l'invite d'enveloppe de production. Les résultats structurés figurent dans l'[évaluation](assistant-studio-intent-evaluation.fr.md) séparée, dont le verdict historique reste NO-GO.
 
 | Intention | Adaptateur / responsabilité | Niveau et phase |
 | --- | --- | --- |
 | `get_overview`, `get_panel`, `get_scene`, `get_character`, `get_chapter` | Contexte depuis scénario, bible visuelle et plan | Lecture ; phase 2 |
 | `check_continuity`, `review_script` | `ComicEditorialService`, `ComicScriptReviewService` ; consultatif | Lecture ; phase 3 |
 | `prepare_comic` | Proposition sur `ComicPreparationService.StartKickoffAsync` / `ApplyKickoffAsync` | Large ; phase 2 |
-| `prepare_book` | Proposition sur préparation de livre et `BookService` | Large ; phase 5 |
+| `prepare_book` | Proposition liée à l'idée exacte sur le kickoff durable livre et `BookService` | Large ; phase 5, consentement initial auteur |
 | `propose_panel_edit`, `propose_dialogue_edit` | `ProjectService.SaveComicScriptAsync`, `ComicScriptValidator` | Léger ; phase 3 |
 | `propose_editorial_change` | Services éditoriaux proposition/aperçu/application/annulation | Léger ou large selon périmètre ; phase 3 |
 | `propose_character_look` | `VisualBibleService.SaveAsync`, `VisualBibleImpactService` | Léger ou large selon impact ; phase 3 |
 | `propose_character_change` | Services de personnages ; ajout/renommage seulement | Léger ; phase 3 ; suppression d'un utilisé uniquement dans l'interface |
 | `attach_reference` | Id déjà téléversé via `ProjectService.AddReferenceAsync` | Léger ; phase 3 |
 | `propose_layout_change` | `ComicPacingService` / modèles de planche | Large ; phase 3 |
-| `request_generation` | Proposition pour services existants de génération | Payant, clic requis ; phase 4 |
-| `propose_chapter_edit` | `BookService.UpdatePlanAsync`, adaptateurs prose/personnages | Léger ou large selon périmètre ; phase 5 |
+| `request_generation` | Proposition pour les services de génération existants ; IDs exacts de chapitres et requêtes BookService corrélées | Payant, clic requis ; phases 4–5 |
+| `propose_chapter_edit` | `BookService.UpdatePlanAsync`, adaptateurs prose/distribution ; les deux passages ≤160 sont Light, sinon Large | Light ou Large ; phase 5 |
 | `open_narration`, `export` | Suggestions d'interface, pas exécution audio/export serveur | Lecture ; phase 2 |
 
 ## 8. Esquisses de code et API
@@ -194,6 +196,6 @@ Le corpus de 52 cas synthétiques couvre français majoritaire, quelques demande
 
 ## 12. Livraison et exclusions
 
-Phase 0 : conception/prototypes et décision. Phase 1 : moteur déterministe ; phase 2 : coque, conversation persistée en flux, lectures et préparation BD derrière le secours ; phase 3 : retouches BD ; phase 4 : génération confirmée et choix auteur ; phase 5 : parité livre ; phase 6 : retrait des éditeurs, docs harness/IA responsable.
+Phase 0 : conception/prototypes et décision. Phase 1 : moteur déterministe ; phase 2 : coque, conversation persistée, intentions de lecture et préparation BD ; phase 3 : retouches BD ; phase 4 : génération BD confirmée et choix auteur ; phase 5 : parcours livre décrit ci-dessus. Les éditeurs classiques restent accessibles ; leur retrait relève d’une décision distincte de #147.
 
 Vision, speech-to-speech, collaboration, édition spatiale, fine-tuning, nouveaux modèles d'image et applications mobiles natives sont exclus. Le [spike](assistant-studio-spike.fr.md) documente mesures, schémas initiaux et limites provisoires. Le repli demandé par le propriétaire n'est pas un go natif mesuré.

@@ -35,6 +35,9 @@ public sealed record ChangeRecord(
 [JsonDerivedType(typeof(CharacterReferenceAdd), "character.reference.add")]
 [JsonDerivedType(typeof(ScriptEditorialUpdate), "script.editorial")]
 [JsonDerivedType(typeof(StoryboardLayoutUpdate), "storyboard.layout")]
+[JsonDerivedType(typeof(BookChapterProseUpdate), "book.chapter.prose")]
+[JsonDerivedType(typeof(BookChapterPlanUpdate), "book.chapter.plan")]
+[JsonDerivedType(typeof(BookChapterCastUpdate), "book.chapter.cast")]
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public abstract record ChangeRequest(ExpectedRevisions Expected);
 
@@ -73,6 +76,20 @@ public sealed record ScriptEditorialUpdate(ExpectedRevisions Expected, Guid Scen
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record StoryboardLayoutUpdate(ExpectedRevisions Expected, string Layout) : ChangeRequest(Expected);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record BookChapterProseUpdate(
+    ExpectedRevisions Expected, string ChapterId, string Before, string After) : ChangeRequest(Expected);
+
+public enum BookChapterPlanField { Title, Summary, CharacterEvents, Continuity }
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record BookChapterPlanUpdate(
+    ExpectedRevisions Expected, string ChapterId, BookChapterPlanField Field, string Text) : ChangeRequest(Expected);
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record BookChapterCastUpdate(
+    ExpectedRevisions Expected, string ChapterId, string[] CharacterIds) : ChangeRequest(Expected);
 
 public static class ChangePolicy
 {
