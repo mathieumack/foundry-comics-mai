@@ -6,6 +6,7 @@ using MaiImageGenerator.Api.Services;
 using MaiImageGenerator.Shared.Comics;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
 using MaiImageGenerator.Shared.Data.Entities;
+using MaiImageGenerator.Shared.Generation;
 using MaiImageGenerator.Shared.Services;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -210,6 +211,60 @@ public sealed class StudioChangeEngineTests
     }
 
     [Theory]
+    [InlineData("link", "unknown")]
+    [InlineData("link", "none")]
+    [InlineData("link", "known")]
+    [InlineData("link", "unrelated")]
+    [InlineData("rename", "unknown")]
+    [InlineData("rename", "none")]
+    [InlineData("rename", "known")]
+    [InlineData("rename", "unrelated")]
+    public async Task ModelCharacterChangesUseArtworkImpactBeforeAutomaticApplication(string operation, string provenance)
+    {
+        var memory = new MemoryProject();
+        if (provenance != "none") memory.Boards.Add(memory.CharacterArtwork(provenance));
+        await using var scope = memory.Open();
+        var originalScript = memory.Read().ComicScriptJson;
+        var arguments = operation == "link"
+            ? JsonSerializer.SerializeToElement(new { operation, characterId = "eli", panelId = memory.PanelId, linked = false })
+            : JsonSerializer.SerializeToElement(new { operation, characterId = "eli", name = "Iris" });
+        var model = new ScriptedModel(JsonSerializer.Serialize(new
+        {
+            kind = "intent", name = "propose_character_change", arguments
+        }));
+        var events = new List<StudioEvent>();
+        await scope.TurnService(model).RunAsync(StudioSessionContext.FromAuthenticatedRequest(MemoryProject.Owner, memory.Id),
+            new(Guid.NewGuid(), "Change the character"), (item, _) => { events.Add(item); return Task.CompletedTask; }, default);
+        Assert.Equal("turn.completed", events.Last().Type);
+        Assert.Equal(1, model.Calls);
+        var change = Assert.Single(await scope.Engine.ListAsync(MemoryProject.Owner, memory.Id, default));
+        var asksAuthor = provenance is "unknown" or "known";
+        Assert.Equal(asksAuthor ? ChangeState.Proposed : ChangeState.Applied, change.State);
+        Assert.Equal(provenance == "unknown" ? ChangeRisk.Large : ChangeRisk.Light, change.Risk);
+        Assert.Equal(asksAuthor ? ChangeDecision.AskAuthor : ChangeDecision.ApplyWithUndo, ChangePolicy.Decide(change));
+        if (provenance == "unknown") Assert.Null(change.Impact);
+        else
+        {
+            Assert.NotNull(change.Impact);
+            Assert.Equal(provenance == "known" ? 1 : 0, change.Impact.ImagesToRegenerate);
+            Assert.Equal(provenance == "known" ? new[] { 1 } : [], change.Impact.OutdatedPanels);
+        }
+        if (asksAuthor)
+        {
+            Assert.Equal(originalScript, memory.Read().ComicScriptJson);
+            Assert.Equal("Eli", memory.Read().Characters[0].Name);
+            Assert.Equal(ChangeState.Applied,
+                (await scope.Engine.ApplyAsync(MemoryProject.Owner, memory.Id, change.Id, default)).State);
+        }
+        var applied = memory.Read();
+        Assert.Equal(operation == "rename" ? "Iris" : "Eli", applied.Characters[0].Name);
+        Assert.Equal(operation != "link", ComicScriptStorage.Read(applied)!.Scenes[0].Panels[0].Characters.Any());
+        await scope.Engine.UndoAsync(MemoryProject.Owner, memory.Id, change.Id, default);
+        Assert.Equal("Eli", memory.Read().Characters[0].Name);
+        Assert.Equal("left", ComicScriptStorage.Read(memory.Read())!.Scenes[0].Panels[0].Characters[0].Position);
+    }
+
+    [Theory]
     [InlineData(ChangeRisk.Large, 0)]
     [InlineData(ChangeRisk.Paid, 0)]
     [InlineData(ChangeRisk.Destructive, 0)]
@@ -314,6 +369,21 @@ public sealed class StudioChangeEngineTests
         Assert.Equal(!linked, panel.Characters.Any());
         if (!linked)
             Assert.Equal("left", panel.Characters[0].Position);
+        Assert.Equal("Eli", memory.Read().Characters[0].Name);
+    }
+
+    [Fact]
+    public async Task BookRenameKeepsTheExistingExplicitApplyAndUndoBehavior()
+    {
+        var memory = new MemoryProject();
+        memory.Edit(project => { project.Type = ProjectType.Book; project.ComicScriptJson = null; });
+        await using var scope = memory.Open();
+        var change = await scope.Engine.ProposeAsync(MemoryProject.Owner, memory.Id, memory.Request("character.update"), default);
+        Assert.Equal(ChangeRisk.Light, change.Risk);
+        Assert.Null(change.Impact);
+        await scope.Engine.ApplyAsync(MemoryProject.Owner, memory.Id, change.Id, default);
+        Assert.Equal("New name", memory.Read().Characters[0].Name);
+        await scope.Engine.UndoAsync(MemoryProject.Owner, memory.Id, change.Id, default);
         Assert.Equal("Eli", memory.Read().Characters[0].Name);
     }
 
@@ -761,6 +831,31 @@ public sealed class StudioChangeEngineTests
             _ => new CharacterUpdate(new(null, null, null, null), "eli", "New name")
         };
 
+        public GenerationDocument CharacterArtwork(string provenance)
+        {
+            var scene = ComicScriptStorage.Read(Read())!.Scenes[0];
+            var id = Guid.NewGuid().ToString("D");
+            return new()
+            {
+                Id = id, OwnerId = Owner, ProjectId = Id.ToString("D"),
+                Panels = [new() { Number = 1, ImageBlobName = provenance == "unrelated" ? null : "first.png" },
+                    new() { Number = 2, ImageBlobName = "second.png" }],
+                InputSnapshot = provenance == "unknown" ? null : new()
+                {
+                    Version = 2, RunId = id, Template = BoardTemplate.Standard,
+                    PromptTemplateVersion = BoardInputVersions.PromptTemplate, LayoutVersion = BoardInputVersions.GuidedLayout,
+                    Panels = [new() { Number = 1 }, new() { Number = 2 }],
+                    StoryboardApproval = new()
+                    {
+                        ApprovalId = Guid.NewGuid(), ApprovedAt = DateTimeOffset.UnixEpoch,
+                        ScriptRevision = 7, StoryboardRevision = 1, Template = BoardTemplate.Standard, Columns = 2, Rows = 1,
+                        Placements = [new(scene.Id, scene.Panels[0].Id, 1, 0, 0, 1, 1),
+                            new(scene.Id, scene.Panels[1].Id, 2, 0, 1, 1, 1)]
+                    }
+                }
+            };
+        }
+
         public ProjectDocument Read()
         {
             lock (gate)
@@ -799,7 +894,7 @@ public sealed class StudioChangeEngineTests
                 [
                     new ScriptPanelChangeAdapter(projects, new Artwork(memory)), new ScriptDialogueChangeAdapter(projects, new Artwork(memory)),
                     new VisualGuidanceChangeAdapter(new(Db, references, blobs), new(Db, references, blobs), new Artwork(memory)),
-                    new CharacterChangeAdapter(projects), new CharacterAddChangeAdapter(projects),
+                    new CharacterChangeAdapter(projects, new Artwork(memory)), new CharacterAddChangeAdapter(projects),
                     new CharacterRemoveChangeAdapter(projects), new CharacterReferenceChangeAdapter(projects, references),
                     new ScriptEditorialChangeAdapter(projects, new Artwork(memory)), new StoryboardLayoutChangeAdapter(new(Db))
                 ];

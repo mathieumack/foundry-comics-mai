@@ -239,10 +239,14 @@ public sealed class ScriptEditorialChangeAdapter(ProjectService projects, IStudi
 internal static class StudioScriptImpact
 {
     public static (ChangeImpact? Impact, bool Unknown) Describe(IReadOnlyList<GenerationDocument> boards,
-        Guid sceneId, HashSet<Guid> panels, int revision)
+        Guid sceneId, HashSet<Guid> panels, int revision) =>
+        Describe(boards, panels.Select(id => (sceneId, id)).ToHashSet(), revision);
+
+    public static (ChangeImpact? Impact, bool Unknown) Describe(IReadOnlyList<GenerationDocument> boards,
+        HashSet<(Guid SceneId, Guid PanelId)> panels, int revision)
     {
         var reports = boards.Take(25).Select(board => ComicEditorialService.DescribeBoard(board, revision,
-            panels.Select(id => (sceneId, id)).ToHashSet())).OfType<ComicEditorialArtwork>().ToArray();
+            panels)).OfType<ComicEditorialArtwork>().ToArray();
         if (boards.Count > 25 || reports.Any(report => report.Unknown)) return (null, true);
         var numbers = reports.SelectMany(report => report.Panels).Select(panel => panel.Number).Distinct().Order().ToArray();
         return (new(numbers, reports.Sum(report => report.Panels.Length)), false);

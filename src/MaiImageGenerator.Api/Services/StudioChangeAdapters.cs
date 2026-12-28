@@ -17,7 +17,7 @@ public static class ChangeKindRegistry
         new("script.panel.update", ChangeRisk.Light, typeof(ScriptPanelUpdate), "One reversible panel text field; never generates."),
         new("script.dialogue.update", ChangeRisk.Light, typeof(ScriptDialogueUpdate), "One reversible existing dialogue line; never generates."),
         new("visual-guidance.update", ChangeRisk.Light, typeof(VisualGuidanceUpdate), "One reversible guidance field; unknown artwork impact elevates risk to Large."),
-        new("character.update", ChangeRisk.Light, typeof(CharacterUpdate), "One reversible name and optional existing-panel cast link; never generates."),
+        new("character.update", ChangeRisk.Light, typeof(CharacterUpdate), "One reversible name and optional cast link; unknown comic artwork impact elevates risk to Large; never generates."),
         new("character.add", ChangeRisk.Light, typeof(CharacterAdd), "One new character; never generates."),
         new("character.remove", ChangeRisk.Destructive, typeof(CharacterRemove), "Explicit confirmation removes the character and its script links; never deletes uploaded files."),
         new("character.reference.add", ChangeRisk.Light, typeof(CharacterReferenceAdd), "Link one owner-scoped upload, without analysing its pixels."),
@@ -360,11 +360,11 @@ public sealed class VisualGuidanceChangeAdapter(
             ?? throw new ArgumentException("Select an existing visual guidance entry.");
 }
 
-public sealed class CharacterChangeAdapter(ProjectService projects) : IChangeAdapter
+public sealed class CharacterChangeAdapter(ProjectService projects, IStudioChangeArtworkStore artwork) : IChangeAdapter
 {
     public string Kind => "character.update";
 
-    public Task<ChangeRecord> BuildAsync(ProjectDocument project, ChangeRequest request, CancellationToken token)
+    public async Task<ChangeRecord> BuildAsync(ProjectDocument project, ChangeRequest request, CancellationToken token)
     {
         var edit = (CharacterUpdate)request;
         if (edit.CharacterId is not { Length: > 0 and <= 80 } || (edit.PanelId is null) != (edit.Linked is null))
@@ -374,13 +374,16 @@ public sealed class CharacterChangeAdapter(ProjectService projects) : IChangeAda
         var diff = new List<ChangeDiff> { new("Name", character.Name, name) };
         string? position = null;
         int? characterIndex = null;
+        var castChanged = false;
+        var script = project.Type == ProjectType.Comic ? ComicScriptStorage.Read(project) : null;
         if (edit.PanelId is { } panelId)
         {
             if (project.Type != ProjectType.Comic)
                 throw new ArgumentException("Panel cast links require a comic.");
-            var script = StudioChangeData.Script(project);
+            script = StudioChangeData.Script(project);
             var panel = StudioChangeData.Panel(script, panelId);
             var linked = panel.Characters.Any(link => link.CharacterId == character.Id);
+            castChanged = linked != edit.Linked!.Value;
             position = panel.Characters.SingleOrDefault(link => link.CharacterId == character.Id)?.Position;
             characterIndex = linked ? panel.Characters.FindIndex(link => link.CharacterId == character.Id) : null;
             if (position?.Length > StudioChangeData.MaxText)
@@ -389,13 +392,27 @@ public sealed class CharacterChangeAdapter(ProjectService projects) : IChangeAda
             SetLink(panel, character.Id, edit.Linked.Value);
             StudioChangeData.ValidateScript(project, script);
         }
+        (ChangeImpact? Impact, bool Unknown) impact = (null, false);
+        if (project.Type == ProjectType.Comic)
+        {
+            var boards = await artwork.ReadAsync(project.OwnerId, project.Id, token);
+            var affected = script?.Scenes.SelectMany(scene => scene.Panels.Where(panel =>
+                    castChanged && panel.Id == edit.PanelId || name != character.Name &&
+                        (panel.Characters.Any(link => link.CharacterId == character.Id) ||
+                            panel.Dialogue?.Any(line => line.SpeakerId == character.Id) == true))
+                .Select(panel => (scene.Id, panel.Id))).ToHashSet() ?? [];
+            impact = script is null
+                ? (boards.Count == 0 ? new ChangeImpact([], 0) : null, boards.Count > 0)
+                : StudioScriptImpact.Describe(boards, affected, script.Revision);
+        }
         var record = StudioChangeData.Record(project, Kind, request,
-            new("character", character.Id, character.Name), diff);
-        return Task.FromResult(record with
+            new("character", character.Id, character.Name), diff, impact.Impact,
+            impact.Unknown ? ChangeRisk.Large : ChangeRisk.Light);
+        return record with
         {
             InversePayload = StudioChangeData.SerializeInverse(new(null, character.Name,
                 diff.Count == 2 ? bool.Parse(diff[1].Before!) : null, position, characterIndex))
-        });
+        };
     }
 
     public string Inverse(ChangeRecord record) => record.InversePayload
