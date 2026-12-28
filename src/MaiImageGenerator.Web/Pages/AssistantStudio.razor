@@ -58,7 +58,7 @@
                     <h1>@project.Title</h1>
                     <p>Livre illustré · plan @bookPlan?.Revision · l’assistant lit les textes enregistrés, pas les images. Les modifications de texte sont journalisées et annulables ; les réécritures complètes et illustrations demandent une confirmation séparée.</p>
                     <EpubExportButton @key="project.ProjectId" ProjectId="@project.ProjectId"
-                        Disabled="@(busy || bookPlan is null || bookPlan.Chapters.Count == 0 || bookPlan.Status != GenerationStatus.Completed)" />
+                        Disabled="@BookExportDisabled" />
                     @if (CanResumeIdea)
                     {
                         <p>Idée sauvegardée : @project.SourceIdea</p>
@@ -101,13 +101,25 @@
                                     <button type="button" class="btn" aria-pressed="@Selected(selectedBookChapter.Id)"
                                             @onclick="() => ToggleSelection(selectedBookChapter.Id)">Utiliser ce chapitre comme contexte</button>
                                 </div>
-                                @if (selectedBookChapter.ImageUri is { } imageUri && bookImages.TryGetValue(selectedBookChapter.Id, out var savedImage) && savedImage.Uri == imageUri)
+                                @if (bookImages.TryGetValue(selectedBookChapter.Id, out var savedImage))
                                 {
                                     <img class="assistant-book-image" src="@savedImage.Data" alt="@($"Illustration enregistrée du chapitre {selectedBookChapter.Number}")" />
                                 }
-                                else if (selectedBookChapter.ImageStatus == GenerationStatus.Completed)
+                                @if (loadingBookImageChapterId == selectedBookChapter.Id)
+                                {
+                                    <p>Chargement de l’illustration…</p>
+                                }
+                                else if (bookImageErrors.TryGetValue(selectedBookChapter.Id, out var downloadError))
+                                {
+                                    <p class="error" role="alert">@downloadError</p>
+                                }
+                                else if (selectedBookChapter.ImageStatus == GenerationStatus.Completed && !bookImages.ContainsKey(selectedBookChapter.Id))
                                 {
                                     <p class="error" role="alert">L’illustration enregistrée n’a pas pu être chargée.</p>
+                                }
+                                @if (selectedBookChapter.ImageError is { Length: > 0 } imageError)
+                                {
+                                    <p class="error" role="alert">@imageError</p>
                                 }
                                 <h3>Texte enregistré</h3>
                                 @if (!string.IsNullOrWhiteSpace(selectedBookChapter.Prose))
@@ -138,7 +150,7 @@
                         <section @ref="exportsElement" tabindex="-1" aria-label="Exporter le livre">
                             <h2>Exporter le livre</h2>
                             <EpubExportButton @key="(project.ProjectId, bookPlan?.Revision)" ProjectId="@project.ProjectId"
-                                Disabled="@(busy || bookPlan is null || bookPlan.Chapters.Count == 0 || bookPlan.Status != GenerationStatus.Completed)" />
+                                Disabled="@BookExportDisabled" />
                         </section>
                     }
                     @if (artworkError is not null) { <p role="alert" class="error">@artworkError</p> }
@@ -294,7 +306,7 @@
                                 else if (item.Type == "job.updated" && item.Data.TryGetProperty("stage", out _)) { <article><strong>Préparation</strong><p>@JobLabel(item.Data)</p><small>Scénario, personnages et storyboard · aucune illustration</small></article> }
                                 else if (item.Type == "job.updated" && item.Data.TryGetProperty("generationProposalId", out _) ||
                                     item.Type == "generation.proposed" && !turn.Events.Any(entry => entry.Type == "job.updated" && entry.Data.TryGetProperty("generationProposalId", out _)))
-                                { <article><strong>Illustrations</strong><p>@GenerationJobLabel(item.Data)</p><p>Consultez l'<a href="#studio-generation-history">historique des générations</a> pour vérifier et confirmer. Une proposition seule ne lance rien.</p></article> }
+                                { <article><strong>@(BookGenerationJob(item.Data)?.Proposal.Scope == "book_prose" ? "Réécriture du chapitre" : "Illustrations")</strong><p>@StudioGenerationJobLabel(item.Data)</p><p>Consultez l'<a href="#studio-generation-history">historique des générations</a> pour vérifier et confirmer. Une proposition seule ne lance rien.</p></article> }
                                 else if (item.Type == "generation.reserved" && !turn.Events.Any(entry => entry.Type is "generation.proposed" or "job.updated"))
                                 { <article><strong>Illustrations</strong><p>Réservation sauvegardée, mais aucun résultat de proposition associé n'est confirmé. Actualisez pour vérifier ; aucune image ne démarre sur une simple lecture.</p></article> }
                                 else if (item.Type == "turn.error") { <article><strong>Assistant</strong><p>Le tour n'a pas abouti : @Text(item.Data, "code")</p></article> }
@@ -307,7 +319,41 @@
                                     </article>
                                 }
                                 else if (item.Type == "book.job.updated")
-                                { <article><strong>Préparation du livre</strong><p>@Text(item.Data, "status") · @Text(item.Data, "chapterCount") chapitre(s)</p></article> }
+                                {
+                                    <article><strong>Préparation du livre</strong>
+                                        <p>@Text(item.Data, "status") · @Text(item.Data, "chapterCount") chapitre(s)</p>
+                                        @if (Text(item.Data, "requestedChapterCount") is { Length: > 0 } requestedCount)
+                                        { <p>@requestedCount chapitre(s) demandé(s).</p> }
+                                        @if (Text(item.Data, "error") is { Length: > 0 } bookError)
+                                        { <p class="error">@bookError</p> }
+                                        @if (Text(item.Data, "errorCode") is { Length: > 0 } bookErrorCode)
+                                        { <p class="error">Code : @bookErrorCode</p> }
+                                        @if (Flag(item.Data, "kickoffOutcomeUnconfirmed"))
+                                        { <p>Le résultat de l’ancien appel au fournisseur est inconnu.</p> }
+                                        @if (turn.Events.Last(entry => entry.Type == "book.job.updated").Sequence == item.Sequence &&
+                                            BookJobRequestId(item.Data) is { } bookRequestId)
+                                        {
+                                            <p>Demande enregistrée : @bookRequestId.ToString("N"). Lire ou actualiser ne relance pas une préparation.</p>
+                                            @if (BookRecoveryUnconfirmed(turn.ClientTurnId, item.Data))
+                                            { <p>Vérification uniquement : le résultat de la reprise n’est pas confirmé. Aucun renvoi automatique.</p> }
+                                            else
+                                            {
+                                                @if (CanRecoverBook(turn.ClientTurnId, item.Data, "resend"))
+                                                {
+                                                    <button type="button" class="btn" disabled="@busy"
+                                                            @onclick='() => RecoverBookAsync(turn.ClientTurnId, "resend", bookRequestId)'>Renvoyer le message enregistré</button>
+                                                }
+                                                @if (CanRecoverBook(turn.ClientTurnId, item.Data, "retry"))
+                                                {
+                                                    <p>L’ancien résultat fournisseur est inconnu. Une nouvelle préparation exige deux confirmations et peut entraîner un coût supplémentaire.</p>
+                                                    <button type="button" class="btn" disabled="@busy"
+                                                            @onclick='() => RecoverBookAsync(turn.ClientTurnId, "retry", bookRequestId)'>Autoriser une nouvelle préparation</button>
+                                                }
+                                            }
+                                            <button type="button" class="btn" disabled="@busy" @onclick="RefreshAsync">Vérifier la préparation du livre (lecture seule)</button>
+                                        }
+                                    </article>
+                                }
                                 else if (item.Type == "ui.action") { <article><button type="button" class="btn" @onclick="() => OpenActionAsync(item.Data)">@(Text(item.Data, "name") == "export" ? "Ouvrir l'export" : "Ouvrir la narration")</button></article> }
                             }
                             @if ((turn.InitialPreparationConsent || turn.PreparationConsent || turn.BookPreparationConsent ||
@@ -341,7 +387,7 @@
                         {
                             <StudioGenerationCard @key="status.Proposal.Id" Status="@status"
                                 Busy="@(busy || generationLoading || generationError is not null)" VerifyOnly="@GenerationVerifyOnly(status)"
-                                Confirm="() => GenerationCommandAsync(status.Proposal.Id, false)"
+                                Confirm="() => ConfirmStudioGenerationAsync(status)"
                                 Continue="() => GenerationCommandAsync(status.Proposal.Id, true)" Verify="VerifyGenerationAsync" />
                         }
                         <button class="btn" type="button" disabled="@(busy || generationLoading)" @onclick="VerifyGenerationAsync">Actualiser le journal de génération (lecture seule)</button>
@@ -377,7 +423,8 @@
                     </select>
                     <label for="assistant-message">Votre message</label>
                     <textarea @ref="messageElement" id="assistant-message" value="@message" @oninput="MessageChanged" aria-describedby="assistant-mentions-help" maxlength="2000" rows="3"></textarea>
-                    <p id="assistant-mentions-help" class="hint">Tapez @@ suivi du nom exact d'un personnage pour l'ajouter au contexte. Les cases et personnages sélectionnés sont indiqués ci-dessus.</p>
+                    <p id="assistant-mentions-help" class="hint">Tapez @@ suivi du nom exact d'un personnage pour l'ajouter au contexte.
+                        @(project.Type == ProjectType.Book ? "Les chapitres et personnages sélectionnés sont indiqués ci-dessus." : "Les cases et personnages sélectionnés sont indiqués ci-dessus.")</p>
                     <DictationButton TargetId="assistant-message" ProjectId="@project.ProjectId" Disabled="@busy" AnnounceStatus="false" AnnouncementChanged="Announce" />
                     <label for="assistant-reference"><RadzenIcon Icon="attach_file" /> Joindre une référence (PNG ou JPEG, 10 Mo maximum)</label>
                     <InputFile id="assistant-reference" OnChange="UploadAsync" accept="image/png,image/jpeg" disabled="@busy" aria-describedby="assistant-reference-warning" />

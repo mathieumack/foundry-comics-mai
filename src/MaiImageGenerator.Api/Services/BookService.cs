@@ -25,12 +25,15 @@ public interface IBookStudioService
     Task<BookPlanResponse> UpdatePlanAsync(ProjectDocument project, UpdateBookPlanRequest request, CancellationToken token);
     BookPlanResponse GetPlan(ProjectDocument project);
     Task<BookPlanResponse> GenerateProseAsync(ProjectDocument project, string chapterId, CancellationToken token,
-        Guid? requestId = null);
+        Guid? requestId = null, string? rewriteGuidance = null);
     Task<BookPlanResponse> GenerateImageAsync(ProjectDocument project, string chapterId, CancellationToken token,
         Guid? requestId = null);
     Task<BookPlanResponse> GenerateRemainingImagesAsync(ProjectDocument project, IReadOnlyList<string> chapterIds,
         CancellationToken token, Guid? requestId = null);
     IReadOnlyList<string> GetRemainingImageChapterIds(ProjectDocument project);
+    Task<BookPlanResponse> ResendKickoffAsync(ProjectDocument project, CancellationToken token);
+    Task<BookPlanResponse> RetryUnconfirmedKickoffAsync(ProjectDocument project,
+        RetryUnconfirmedBookKickoffRequest request, CancellationToken token, Guid? reservedRequestId = null);
 }
 
 public sealed class BookService : IBookStudioService
@@ -181,7 +184,8 @@ public sealed class BookService : IBookStudioService
     }
 
     public Task<BookPlanResponse> RetryUnconfirmedKickoffAsync(
-        ProjectDocument project, RetryUnconfirmedBookKickoffRequest request, CancellationToken cancellationToken)
+        ProjectDocument project, RetryUnconfirmedBookKickoffRequest request, CancellationToken cancellationToken,
+        Guid? reservedRequestId = null)
     {
         EnsureBook(project);
         if (!request.Confirmed || !Guid.TryParseExact(request.RequestId, "N", out _))
@@ -190,7 +194,8 @@ public sealed class BookService : IBookStudioService
             project.BookPlan?.RequestedChapterCount is not { } count)
             throw new DbUpdateConcurrencyException("The unconfirmed kickoff can no longer be retried. Reload the book.");
 
-        return SubmitPlanAsync(project, count, kickoff: true, cancellationToken, returnActiveOnConflict: false);
+        return SubmitPlanAsync(project, count, kickoff: true, cancellationToken, returnActiveOnConflict: false,
+            requestId: reservedRequestId);
     }
 
     private Task EnqueuePlanAsync(
@@ -310,19 +315,24 @@ public sealed class BookService : IBookStudioService
         ProjectDocument project,
         string chapterId,
         CancellationToken cancellationToken,
-        Guid? requestId = null)
+        Guid? requestId = null,
+        string? rewriteGuidance = null)
     {
         BookImageGenerationLease.EnsureInactive(project);
         var chapter = FindChapter(project, chapterId);
+        if (rewriteGuidance is not null && (string.IsNullOrWhiteSpace(rewriteGuidance) || rewriteGuidance.Length > 480))
+            throw new ArgumentException("Rewrite guidance must contain between 1 and 480 characters.");
+        if (chapter.ProseStatus == GenerationStatus.Processing)
+            throw new ArgumentException("Chapter prose generation is already active.");
         using var operationScope = _logger.BeginScope("ProjectId:{ProjectId} ChapterId:{ChapterId}",
             OperationTelemetry.Id(project.Id), OperationTelemetry.Id(chapter.Id));
         chapter.ProseStatus = GenerationStatus.Processing;
         chapter.ProseError = null;
-        chapter.ProsePrompt = BuildProsePrompt(project, chapter);
+        chapter.ProsePrompt = BuildProsePrompt(project, chapter, rewriteGuidance);
         var trace = new AiGenerationTrace
         {
             Operation = "chapter-prose", Model = _promptModel, StartedAt = DateTimeOffset.UtcNow,
-            RequestId = requestId?.ToString("N")
+            RunId = requestId?.ToString("N"), RequestId = requestId?.ToString("N")
         };
         chapter.ProseTraces.Add(trace);
         await OperationTelemetry.TrackAsync(_logger, "GenerateChapterProse", "PersistProcessing", "Database",
@@ -471,6 +481,7 @@ public sealed class BookService : IBookStudioService
                 Operation = "chapter-image",
                 Model = _imageModel,
                 StartedAt = startedAt,
+                RunId = requestId,
                 RequestId = requestId
             });
         }
@@ -572,6 +583,9 @@ public sealed class BookService : IBookStudioService
                             chapter.ImageStatus = GenerationStatus.Failed;
                             chapter.ImageError = "Chapter image generation failed. This image can be retried independently.";
                         }
+                        workItem.Trace.Status = chapter.ImageStatus == GenerationStatus.Completed ? "completed" : "failed";
+                        workItem.Trace.CompletedAt = DateTimeOffset.UtcNow;
+                        workItem.Trace.DurationMs = (long)(workItem.Trace.CompletedAt.Value - workItem.Trace.StartedAt).TotalMilliseconds;
 
                         chapter.ImageGenerationRequestId = null;
                         chapter.ImageGenerationStartedAt = null;
@@ -598,6 +612,10 @@ public sealed class BookService : IBookStudioService
                 chapter.ImageError = "Chapter image generation was interrupted and can be retried.";
                 chapter.ImageGenerationRequestId = null;
                 chapter.ImageGenerationStartedAt = null;
+                var trace = chapter.ImageTraces.Last(item => item.RunId == requestId);
+                trace.Status = "canceled";
+                trace.CompletedAt = DateTimeOffset.UtcNow;
+                trace.DurationMs = (long)(trace.CompletedAt.Value - trace.StartedAt).TotalMilliseconds;
             }
 
             project.BookPlan!.ImageGenerationRequestId = null;
@@ -754,7 +772,7 @@ public sealed class BookService : IBookStudioService
             ?? throw new KeyNotFoundException("The chapter was not found.");
     }
 
-    private static string BuildProsePrompt(ProjectDocument project, BookChapter chapter)
+    private static string BuildProsePrompt(ProjectDocument project, BookChapter chapter, string? rewriteGuidance)
     {
         var plan = project.BookPlan!;
         var globalPlan = string.Join(
@@ -780,6 +798,7 @@ public sealed class BookService : IBookStudioService
             Follow this chapter summary: {chapter.Summary}
             Include these character events and development: {chapter.CharacterEvents}
             Preserve this continuity: {chapter.Continuity}
+            Author-confirmed rewrite guidance for this chapter only: {rewriteGuidance ?? "No additional rewrite guidance."}
             Return only the chapter prose.
             """;
     }

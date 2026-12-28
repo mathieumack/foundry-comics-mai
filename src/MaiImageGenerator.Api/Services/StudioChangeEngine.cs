@@ -25,9 +25,9 @@ public sealed class StudioChangeEngine
         ArgumentNullException.ThrowIfNull(request);
         var definition = ChangeKindRegistry.All.SingleOrDefault(kind => kind.RequestType == request.GetType())
             ?? throw new ArgumentException("The change kind is unsupported.");
-        ValidateExpected(request);
         var project = await FindAsync(ownerId, projectId, token);
         EnsureKind(project, definition.Kind);
+        ValidateExpected(project, request);
         var journal = StudioChangeJournalStore.Read(project);
         if (reservedId is { } id && journal.Entries.SingleOrDefault(entry => entry.Record.Id == id) is { } retained)
         {
@@ -216,19 +216,24 @@ public sealed class StudioChangeEngine
             "script.editorial" or "storyboard.layout";
         var bookKind = kind.StartsWith("book.chapter.", StringComparison.Ordinal);
         var sharedCharacterKind = kind is "character.update" or "character.add" or "character.remove" or "character.reference.add";
-        if (project.Type == ProjectType.Comic && bookKind ||
+        if (project.Type is not (ProjectType.Comic or ProjectType.Book) ||
+            project.Type == ProjectType.Comic && bookKind ||
             project.Type == ProjectType.Book && (comicKind || !sharedCharacterKind && !bookKind))
             throw new StudioChangeNotFoundException();
     }
 
-    private static void ValidateExpected(ChangeRequest request)
+    private static void ValidateExpected(ProjectDocument project, ChangeRequest request)
     {
         if (request.Expected is not { } expected || expected.Script < 0 || expected.VisualBible < 0 ||
             expected.Storyboard < 0 || expected.BookPlan < 0)
             throw new ArgumentException("Expected revisions must be nonnegative.");
-        var isBookChange = request is BookChapterProseUpdate or BookChapterPlanUpdate or BookChapterCastUpdate;
-        if (isBookChange != (expected.BookPlan is not null))
-            throw new ArgumentException("Book chapter changes require the current BookPlan revision; comic changes do not.");
+        var legacyBookRename = request is CharacterUpdate { PanelId: null } &&
+            expected == new ExpectedRevisions(null, null, null, null);
+        if (project.Type == ProjectType.Book &&
+                (expected.Script is not null || expected.VisualBible is not null || expected.Storyboard is not null ||
+                 expected.BookPlan is null && !legacyBookRename) ||
+            project.Type == ProjectType.Comic && expected.BookPlan is not null)
+            throw new ArgumentException("Book changes require the current BookPlan revision; comic revisions cannot target a book.");
         if (request is ScriptPanelUpdate or ScriptDialogueUpdate && expected.Script is null ||
             request is VisualGuidanceUpdate && expected.VisualBible is null ||
             request is CharacterUpdate { PanelId: not null } && expected.Script is null ||

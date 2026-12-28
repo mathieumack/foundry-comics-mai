@@ -165,6 +165,443 @@ public sealed partial class StudioRenderingTests
     }
 
     [Fact]
+    public async Task BookImage_VerifyDownloadsChangedBytesAtSameUri_AndRetainsSuccessOnFailure()
+    {
+        var api = BookApi();
+        await using var fixture = new Fixture(api);
+        var root = await fixture.Render(ProjectId);
+        var oldData = Convert.ToBase64String(api.BookImageBytes);
+        Assert.Contains(oldData, await fixture.Html(root));
+
+        api.BookImageBytes = [4, 5, 6];
+        await fixture.Call("VerifyGenerationAsync");
+
+        var html = await fixture.Html(root);
+        Assert.Contains("data:image/png;base64,BAUG", html);
+        Assert.DoesNotContain(oldData, html);
+        Assert.Equal(2, api.BookImageRequests.Count);
+        Assert.Equal(2, api.BookImageRequests.Distinct().Count()); // The browser cache must not reuse stable-URI bytes.
+        Assert.All(api.BookImageAuthorizations, value => Assert.Equal("Bearer synthetic-download-token", value));
+
+        api.BookImageFails = true;
+        await fixture.Call("VerifyGenerationAsync");
+        html = await fixture.Html(root);
+        Assert.Contains("data:image/png;base64,BAUG", html);
+        Assert.Contains("L’illustration du chapitre n’a pas pu être chargée", html);
+        Assert.Contains("Saved chapter prose.", html);
+        Assert.All(api.Calls, call => Assert.StartsWith("GET ", call));
+    }
+
+    [Fact]
+    public async Task BookImage_InitialFailureKeepsText_AndExplicitVerifyRetriesDownload()
+    {
+        var api = BookApi();
+        api.BookImageFails = true;
+        await using var fixture = new Fixture(api);
+        var root = await fixture.Render(ProjectId);
+        Assert.Contains("L’illustration du chapitre n’a pas pu être chargée", await fixture.Html(root));
+        Assert.Contains("Saved chapter prose.", await fixture.Html(root));
+        api.BookImageFails = false;
+        await fixture.Call("VerifyGenerationAsync");
+        Assert.Contains("data:image/png;base64,", await fixture.Html(root));
+        Assert.DoesNotContain("n’a pas pu être chargée", await fixture.Html(root));
+        Assert.Equal("chapter-one", fixture.Field("selectedChapterId"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BookImage_LateChapterDownloadCannotInstallBytesOrErrors(bool fails)
+    {
+        var api = BookApi();
+        await using var fixture = new Fixture(api);
+        var root = await fixture.Render(ProjectId);
+        var gate = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.BookImageGate = gate;
+        AdvanceBookImageUri(api, 2);
+        var refresh = fixture.Call("VerifyGenerationAsync");
+        await fixture.Until(() => api.BookImageRequests.Count == 2);
+        await fixture.Call("SelectBookChapterAsync", "chapter-two");
+        var before = await fixture.Html(root);
+        gate.SetResult(fails ? new(HttpStatusCode.ServiceUnavailable) : ImageResponse([9, 9, 9]));
+        await refresh;
+
+        var html = await fixture.Html(root);
+        Assert.Equal(before, html);
+        Assert.DoesNotContain("CQkJ", html);
+        Assert.DoesNotContain("n’a pas pu être chargée", html);
+        await fixture.Call("SelectBookChapterAsync", "chapter-one");
+        Assert.DoesNotContain("CQkJ", await fixture.Html(root));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task BookImage_LateProjectLoadCannotInstallBytesOrErrors_EvenWithSameChapterId(bool fails, bool returnToOriginal)
+    {
+        var api = BookApi();
+        api.RespondWithRoutedProjectId = true;
+        await using var fixture = new Fixture(api);
+        var root = await fixture.Render(ProjectId);
+        var gate = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.BookImageGate = gate;
+        AdvanceBookImageUri(api, 2);
+        var refresh = fixture.Call("VerifyGenerationAsync");
+        await fixture.Until(() => api.BookImageRequests.Count == 2);
+        await fixture.ChangeProject(BookId);
+        if (returnToOriginal) await fixture.ChangeProject(ProjectId);
+        var before = await fixture.Html(root);
+        gate.SetResult(fails ? new(HttpStatusCode.ServiceUnavailable) : ImageResponse([9, 9, 9]));
+        await refresh;
+
+        Assert.Equal(before, await fixture.Html(root));
+        Assert.DoesNotContain("CQkJ", await fixture.Html(root));
+        Assert.DoesNotContain("n’a pas pu être chargée", await fixture.Html(root));
+    }
+
+    [Fact]
+    public async Task BookImage_NewerRefreshWinsWhenEarlierDownloadFinishesLast()
+    {
+        var api = BookApi();
+        await using var fixture = new Fixture(api);
+        var root = await fixture.Render(ProjectId);
+        var gate = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.BookImageGate = gate;
+        AdvanceBookImageUri(api, 2);
+        var earlier = fixture.Call("VerifyGenerationAsync");
+        await fixture.Until(() => api.BookImageRequests.Count == 2);
+        api.BookImageBytes = [4, 5, 6];
+        AdvanceBookImageUri(api, 3);
+        await fixture.Call("VerifyGenerationAsync");
+        gate.SetResult(ImageResponse([9, 9, 9]));
+        await earlier;
+        Assert.Contains("data:image/png;base64,BAUG", await fixture.Html(root));
+        Assert.DoesNotContain("CQkJ", await fixture.Html(root));
+    }
+
+    private static void AdvanceBookImageUri(FakeApi api, int version) =>
+        api.BookPlan = api.BookPlan! with { Chapters = api.BookPlan!.Chapters.Select(chapter =>
+            chapter.ImageUri is null ? chapter : chapter with
+            { ImageUri = new($"api/projects/{ProjectId:D}/book/chapters/{chapter.Id}/image?v={version}", UriKind.Relative) }).ToArray() };
+
+    private static FakeApi BookApi() => new()
+    {
+        ProjectType = ProjectType.Book,
+        BookPlan = new(GenerationStatus.Completed, false, null,
+        [
+            new("chapter-two", 2, "The return", "Back home.", "", "", null, "Second chapter prose.",
+                GenerationStatus.Completed, null, null, null, GenerationStatus.Pending, null, CharacterIds: ["ada"]),
+            new("chapter-one", 1, "The moon garden", "A seed wakes.", "", "", null, "Saved chapter prose.",
+                GenerationStatus.Completed, null, null,
+                new($"api/projects/{ProjectId:D}/book/chapters/chapter-one/image", UriKind.Relative),
+                GenerationStatus.Completed, null, CharacterIds: ["ada"])
+        ], Revision: 7)
+    };
+
+    private static HttpResponseMessage ImageResponse(byte[] bytes) => new(HttpStatusCode.OK)
+    {
+        Content = new ByteArrayContent(bytes) { Headers = { ContentType = new("image/png") } }
+    };
+
+    [Fact]
+    public async Task BookChapterRail_ContextNarrationDictationAndExport_KeepExactTargetsWithoutAutoplay()
+    {
+        var api = BookApi();
+        await using var fixture = new Fixture(api);
+        var root = await fixture.Render(ProjectId);
+        var html = await fixture.Html(root);
+        Assert.True(html.IndexOf("Chapitre 1 · The moon garden", StringComparison.Ordinal) <
+            html.IndexOf("Chapitre 2 · The return", StringComparison.Ordinal));
+        await fixture.Call("SelectBookChapterAsync", "chapter-two");
+        await fixture.Call("ToggleSelection", "ada");
+        html = await fixture.Html(root);
+        Assert.Contains("Retirer Chapitre 2 · The return", html);
+        Assert.Contains("Retirer Ada", html);
+        Assert.Contains("Second chapter prose.", html);
+        Assert.DoesNotContain("Saved chapter prose.", html);
+        Assert.Contains("aria-current=\"page\"", html);
+        await fixture.Call("MessageChanged", new ChangeEventArgs { Value = "Résume ce chapitre." });
+        await fixture.Call("SendAsync");
+        Assert.Equal(["chapter-two", "ada"], Assert.Single(fixture.Js.Requests).Selections);
+
+        await fixture.Call("OpenNarrationAsync", "chapter-two");
+        Assert.Equal(new NarrationSource(ProjectId, ChapterId: "chapter-two"), fixture.Child<NarrationBar>().Source);
+        Assert.Contains($"GET /api/projects/{ProjectId:D}/book/chapters/chapter-two/narration", api.Calls);
+        Assert.Contains("Synthetic saved transcript", await fixture.Html(root));
+        Assert.False(fixture.Child<NarrationBar>().AnnounceStatus);
+        Assert.Equal("narration", fixture.Field("focusSection"));
+        Assert.DoesNotContain("maiNarration.play", fixture.Js.Calls);
+        Assert.DoesNotContain(api.Calls, call => call.EndsWith("/audio", StringComparison.Ordinal));
+        await fixture.Call("SelectBookChapterAsync", "chapter-one");
+        Assert.False((bool)fixture.Field("narrationOpen")!);
+        Assert.Equal("chapter-one", fixture.Field("selectedChapterId"));
+
+        var dictation = fixture.Child<DictationButton>();
+        Assert.Equal(ProjectId, dictation.ProjectId);
+        Assert.Equal("assistant-message", dictation.TargetId);
+        Assert.False(dictation.AnnounceStatus);
+        await fixture.CallChild(dictation, "OnAfterRenderAsync", true);
+        html = await fixture.Html(root);
+        Assert.Contains(">Dicter", html);
+        Assert.DoesNotContain("maiDictation.start", fixture.Js.Calls);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, "aria-live=\"polite\""));
+
+        await fixture.Call("OpenExportsAsync");
+        Assert.Equal("exports", fixture.Field("focusSection"));
+        var export = fixture.Child<EpubExportButton>();
+        Assert.False(export.Disabled);
+        Assert.Equal(ProjectId, export.ProjectId);
+        await fixture.CallChild(export, "ExportAsync");
+        Assert.Contains($"GET /api/projects/{ProjectId:D}/export/epub", api.Calls);
+        Assert.Equal("synthetic-book.epub", fixture.Js.DownloadName);
+        Assert.Equal(new byte[] { 80, 75, 3, 4 }, fixture.Js.DownloadBytes);
+    }
+
+    [Fact]
+    public async Task BookExport_FailureIsExplicit_AndActiveOrMissingProsePreventsDownload()
+    {
+        var api = BookApi();
+        api.EpubFails = true;
+        await using var fixture = new Fixture(api);
+        var root = await fixture.Render(ProjectId);
+        await fixture.CallChild(fixture.Child<EpubExportButton>(), "ExportAsync");
+        Assert.Contains("Export EPUB impossible", await fixture.Html(root));
+        Assert.DoesNotContain("maiStudio.downloadFile", fixture.Js.Calls);
+        var downloads = api.Calls.Count(call => call.EndsWith("/export/epub", StringComparison.Ordinal));
+        api.BookPlan = api.BookPlan! with { Chapters = api.BookPlan.Chapters.Select(chapter =>
+            chapter with { ImageStatus = GenerationStatus.Processing }).ToArray() };
+        await fixture.Call("RefreshAsync");
+        await fixture.Html(root);
+        Assert.True(fixture.Child<EpubExportButton>().Disabled);
+        await fixture.CallChild(fixture.Child<EpubExportButton>(), "ExportAsync");
+        Assert.Equal(downloads, api.Calls.Count(call => call.EndsWith("/export/epub", StringComparison.Ordinal)));
+        api.BookPlan = api.BookPlan with { Chapters = api.BookPlan.Chapters.Select(chapter =>
+            chapter with { Prose = "", ImageStatus = GenerationStatus.Pending }).ToArray() };
+        await fixture.Call("RefreshAsync");
+        await fixture.Html(root);
+        Assert.True(fixture.Child<EpubExportButton>().Disabled);
+    }
+
+    [Fact]
+    public async Task BookDictation_ExplicitCaptureUploadsForRoutedProjectAndInsertsOnlyIntoComposer()
+    {
+        var api = BookApi();
+        await using var fixture = new Fixture(api);
+        var root = await fixture.Render(ProjectId);
+        var dictation = fixture.Child<DictationButton>();
+        await fixture.CallChild(dictation, "OnAfterRenderAsync", true);
+        Assert.DoesNotContain("maiDictation.start", fixture.Js.Calls);
+        await fixture.CallChild(dictation, "ToggleAsync");
+        Assert.Empty(fixture.Js.Requests);
+        await fixture.CallChild(dictation, "ToggleAsync");
+        Assert.Equal(ProjectId.ToString("D"), api.TranscriptionProjectId);
+        Assert.Equal("assistant-message", fixture.Js.InsertionTarget);
+        Assert.Equal("Synthetic dictated book request", fixture.Js.InsertedText);
+        Assert.Empty(fixture.Js.Requests); // Insertion is not an assistant send or generation consent.
+        Assert.Contains("Saved chapter prose.", await fixture.Html(root));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BookNarration_AudioDownloadRequiresExplicitPlay_UsesExactChapterAndRetainsTranscriptOnFailure(bool fails)
+    {
+        var api = BookApi();
+        api.NarrationAudioFails = fails;
+        await using var fixture = new Fixture(api);
+        var root = await fixture.Render(ProjectId);
+        await fixture.Call("OpenNarrationAsync", "chapter-two");
+        var narration = fixture.Child<NarrationBar>();
+        await fixture.CallChild(narration, "OnAfterRenderAsync", true);
+        Assert.Equal(0, api.NarrationAudioRequests);
+        Assert.DoesNotContain("maiNarration.play", fixture.Js.Calls);
+        await fixture.CallChild(narration, "ToggleAsync");
+        await fixture.Until(() => api.NarrationAudioRequests == 1);
+        Assert.Contains($"POST /api/projects/{ProjectId:D}/book/chapters/chapter-two/narration/audio", api.Calls);
+        Assert.Equal("Bearer synthetic-download-token", api.NarrationAudioAuthorization);
+        Assert.Equal("synthetic-plan", api.NarrationAudioBody.GetProperty("planHash").GetString());
+        var html = await fixture.Html(root);
+        Assert.Contains("Synthetic saved transcript", html);
+        if (fails)
+        {
+            Assert.Contains("La narration est momentanément indisponible", html);
+            Assert.Null(fixture.Js.NarrationBytes);
+        }
+        else
+        {
+            await fixture.Until(() => fixture.Js.NarrationBytes is not null);
+            Assert.Equal(new byte[] { 1, 2, 3 }, fixture.Js.NarrationBytes);
+            await fixture.OnUi(narration.StopAsync);
+        }
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, "aria-live=\"polite\""));
+    }
+
+    [Fact]
+    public async Task BookProseProposalAndConfirmation_AnnounceRewriteCountTargetAndReplacement_NotCandidateSelection()
+    {
+        var api = BookApi();
+        await using var fixture = new Fixture(api);
+        var root = await fixture.Render(ProjectId);
+        var chapter = api.BookPlan!.Chapters.Single(item => item.Id == "chapter-one");
+        await fixture.Call("ProposeBookProseRewriteAsync", chapter);
+        await fixture.Html(root);
+        Assert.Contains("1 réécriture(s) · chapitres : chapter-one", (string)fixture.Field("announcement")!);
+        Assert.DoesNotContain("image(s)", (string)fixture.Field("announcement")!);
+        await fixture.OnUi(() => fixture.Child<StudioGenerationCard>().Confirm.InvokeAsync());
+        var html = await fixture.Html(root);
+        Assert.Contains("1 réécriture(s) · chapitres : chapter-one", (string)fixture.Field("announcement")!);
+        Assert.Contains("sans sélection de version", (string)fixture.Field("announcement")!);
+        Assert.Contains("1 terminée(s) · 0 échec(s) / 1 réécriture(s)", html);
+        Assert.DoesNotContain("une image candidate n'est pas sélectionnée", html);
+        var confirmed = fixture.Field("announcement");
+        await fixture.Call("VerifyGenerationAsync");
+        Assert.Equal(confirmed, fixture.Field("announcement")); // Unchanged artwork is not a prose image arrival.
+    }
+
+    [Theory]
+    [InlineData("resend", false)]
+    [InlineData("retry", false)]
+    [InlineData("retry", true)]
+    public async Task BookRecovery_CancelEitherConfirmationNeverSends(string action, bool cancelSecond)
+    {
+        var api = BookApi();
+        api.Conversation = BookRecoveryConversation(action);
+        await using var fixture = new Fixture(api);
+        var root = await fixture.Render(ProjectId);
+        Assert.Contains(action == "retry" ? "Autoriser une nouvelle préparation" : "Renvoyer le message enregistré", await fixture.Html(root));
+        Assert.Empty(api.BookRecoveryBodies);
+        var recovery = fixture.Call("RecoverBookAsync", api.Conversation.Turns[0].ClientTurnId, action, BookId);
+        if (cancelSecond) { await fixture.CloseDialog(true); await fixture.Until(() => fixture.DialogMessages.Count == 2); }
+        await fixture.CloseDialog(false);
+        await recovery;
+        Assert.Empty(api.BookRecoveryBodies);
+        if (cancelSecond) Assert.Contains("coût supplémentaire", fixture.DialogMessages[1]);
+        Assert.False((bool)fixture.Field("busy")!);
+    }
+
+    [Theory]
+    [InlineData("resend")]
+    [InlineData("retry")]
+    public async Task BookRecovery_ExactIdsDoubleClickAndLostResponseRemainVerifyOnly(string action)
+    {
+        var api = BookApi();
+        api.Conversation = BookRecoveryConversation(action);
+        api.BookRecoveryFails = true;
+        await using var fixture = new Fixture(api);
+        var root = await fixture.Render(ProjectId);
+        var turnId = api.Conversation.Turns[0].ClientTurnId;
+        var recovery = fixture.Call("RecoverBookAsync", turnId, action, BookId);
+        await fixture.Call("RecoverBookAsync", turnId, action, BookId); // A second click cannot open another dialog.
+        Assert.Single(fixture.DialogMessages);
+        await fixture.CloseDialog(true);
+        if (action == "retry")
+        {
+            await fixture.Until(() => fixture.DialogMessages.Count == 2);
+            Assert.Contains("résultat", fixture.DialogMessages[1]);
+            Assert.Contains("coût supplémentaire", fixture.DialogMessages[1]);
+            await fixture.CloseDialog(true);
+        }
+        await recovery;
+        var body = Assert.Single(api.BookRecoveryBodies);
+        Assert.NotEqual(Guid.Empty, body.GetProperty("commandId").GetGuid());
+        Assert.Equal(BookId.ToString("N"), body.GetProperty("requestId").GetString());
+        Assert.Equal(action, body.GetProperty("action").GetString());
+        Assert.True(body.GetProperty("confirmed").GetBoolean());
+        Assert.Equal(4, body.EnumerateObject().Count());
+        Assert.Contains($"POST /api/projects/{ProjectId:D}/assistant/turns/{turnId:D}/book-recovery", api.Calls);
+        await fixture.Call("RecoverBookAsync", turnId, action, BookId);
+        var html = await fixture.Html(root);
+        Assert.Contains("Synthetic saved failure", html);
+        Assert.Contains("synthetic_failure", html);
+        Assert.Contains("8 chapitre(s) demandé(s)", html);
+        Assert.Single(api.BookRecoveryBodies);
+        Assert.Contains("Vérification uniquement", html);
+        Assert.Contains("Saved chapter prose.", html);
+        await fixture.Call("RefreshAsync");
+        Assert.Single(api.BookRecoveryBodies); // Observational reload never sends a recovery action.
+        var sameCommand = fixture.Call("RecoverBookAsync", turnId, action, BookId);
+        await fixture.CloseDialog(true);
+        if (action == "retry")
+        {
+            await fixture.Until(() => fixture.DialogMessages.Count == 4);
+            await fixture.CloseDialog(true);
+        }
+        await sameCommand;
+        Assert.Equal(2, api.BookRecoveryBodies.Count);
+        Assert.Equal(body.GetProperty("commandId").GetGuid(), api.BookRecoveryBodies[1].GetProperty("commandId").GetGuid());
+    }
+
+    [Fact]
+    public async Task BookRecovery_AuthoritativeFlagsAndExactRetryIdAreRequired()
+    {
+        var api = BookApi();
+        api.Conversation = BookRecoveryConversation("retry", matchingId: false);
+        await using var fixture = new Fixture(api);
+        var root = await fixture.Render(ProjectId);
+        Assert.DoesNotContain("Autoriser une nouvelle préparation", await fixture.Html(root));
+        await fixture.Call("RecoverBookAsync", api.Conversation.Turns[0].ClientTurnId, "retry", BookId);
+        await fixture.Call("RecoverBookAsync", api.Conversation.Turns[0].ClientTurnId, "resend", BookId);
+        Assert.Empty(fixture.DialogMessages);
+        Assert.Empty(api.BookRecoveryBodies);
+        api.Conversation = BookRecoveryConversation("resend", recoveryUnconfirmed: true);
+        await fixture.Call("RefreshAsync");
+        Assert.Contains("Vérification uniquement", await fixture.Html(root));
+        Assert.DoesNotContain("Renvoyer le message enregistré", await fixture.Html(root));
+        Assert.Empty(api.BookRecoveryBodies);
+    }
+
+    [Fact]
+    public async Task BookRecovery_SuccessReloadsAuthoritativeConversationAndPlan_NotResponseCardAsPlan()
+    {
+        var api = BookApi();
+        api.Conversation = BookRecoveryConversation("resend");
+        await using var fixture = new Fixture(api);
+        var root = await fixture.Render(ProjectId);
+        var calls = api.Calls.Count;
+        var recovery = fixture.Call("RecoverBookAsync", api.Conversation.Turns[0].ClientTurnId, "resend", BookId);
+        await fixture.CloseDialog(true);
+        await recovery;
+        Assert.Single(api.BookRecoveryBodies);
+        var after = api.Calls.Skip(calls).ToArray();
+        Assert.Contains($"GET /api/projects/{ProjectId:D}/assistant/conversation", after);
+        Assert.Contains($"GET /api/projects/{ProjectId:D}/book/plan", after);
+        Assert.Contains("Completed · 2 chapitre(s)", await fixture.Html(root));
+        Assert.Contains("Saved chapter prose.", await fixture.Html(root));
+        Assert.DoesNotContain("Renvoyer le message enregistré", await fixture.Html(root));
+    }
+
+    [Fact]
+    public async Task BookRecovery_StaleRequestAndProjectSwitchDuringDialogCannotDispatch()
+    {
+        var api = BookApi();
+        api.RespondWithRoutedProjectId = true;
+        api.Conversation = BookRecoveryConversation("resend");
+        await using var fixture = new Fixture(api);
+        await fixture.Render(ProjectId);
+        var turnId = api.Conversation.Turns[0].ClientTurnId;
+        await fixture.Call("RecoverBookAsync", turnId, "resend", ProjectId);
+        Assert.Empty(fixture.DialogMessages);
+        var recovery = fixture.Call("RecoverBookAsync", turnId, "resend", BookId);
+        await fixture.ChangeProject(BookId);
+        await fixture.CloseDialog(true);
+        await recovery;
+        Assert.Empty(api.BookRecoveryBodies);
+        Assert.False((bool)fixture.Field("busy")!);
+    }
+
+    private static StudioConversation BookRecoveryConversation(string action, bool matchingId = true, bool recoveryUnconfirmed = false) =>
+        new(1, [Turn("Prepare my book", "") with { BookPreparationConsent = true, BookKickoffRequestId = BookId,
+            Events = [new(1, "book.job.updated", JsonSerializer.SerializeToElement(new
+            {
+                requestId = BookId, status = "Failed", chapterCount = 0, requestedChapterCount = 8,
+                canResendKickoff = action == "resend", kickoffOutcomeUnconfirmed = action == "retry",
+                retriableKickoffRequestId = matchingId ? BookId.ToString("N") : ProjectId.ToString("N"),
+                error = "Synthetic saved failure", errorCode = "synthetic_failure", recoveryUnconfirmed
+            }))] }]);
+
+    [Fact]
     public async Task SavedUnreservedIdea_RequiresExplicitClickToResume()
     {
         await using var fixture = new Fixture(new FakeApi { Pristine = true });
@@ -413,6 +850,33 @@ public sealed partial class StudioRenderingTests
         Assert.Contains("aria-expanded=\"true\"", html);
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, "role=\"log\""));
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, "aria-live=\"polite\""));
+        await WritePreviews("studio", html);
+    }
+
+    [Fact]
+    public async Task BookShell_CanProduceSyntheticKeyboardPreviewsWithoutOpeningMicrophoneOrPlayback()
+    {
+        var api = BookApi();
+        api.Conversation = BookRecoveryConversation("retry");
+        await using var fixture = new Fixture(api);
+        var root = await fixture.Render(ProjectId);
+        await fixture.Call("ProposeBookProseRewriteAsync", api.BookPlan!.Chapters.Single(chapter => chapter.Id == "chapter-one"));
+        await fixture.Call("OpenNarrationAsync", "chapter-one");
+        await fixture.Call("OpenExportsAsync");
+        await fixture.CallChild(fixture.Child<DictationButton>(), "OnAfterRenderAsync", true);
+        await fixture.Set("mobileExpanded", false);
+        var html = await fixture.Html(root);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, "role=\"log\""));
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, "aria-live=\"polite\""));
+        Assert.DoesNotContain("maiDictation.start", fixture.Js.Calls);
+        Assert.DoesNotContain("maiNarration.play", fixture.Js.Calls);
+        await WritePreviews("studio-book", html);
+        await fixture.Set("mobileExpanded", true);
+        await WritePreviews("studio-book-expanded", await fixture.Html(root));
+    }
+
+    private static async Task WritePreviews(string prefix, string html)
+    {
         var directory = Environment.GetEnvironmentVariable("STUDIO_PREVIEW_DIRECTORY");
         if (string.IsNullOrWhiteSpace(directory)) return;
         Directory.CreateDirectory(directory);
@@ -427,9 +891,9 @@ public sealed partial class StudioRenderingTests
         string Preview(string theme) =>
             $"""<!doctype html><html lang="fr" data-theme="{theme}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Synthetic Studio rendering - {theme}</title><style>{css}</style></head><body>{html}</body></html>""";
         foreach (var theme in new[] { "light", "dark" })
-            await File.WriteAllTextAsync(Path.Combine(directory, $"studio-{theme}.html"),
+            await File.WriteAllTextAsync(Path.Combine(directory, $"{prefix}-{theme}.html"),
                 Preview(theme));
-        await File.WriteAllTextAsync(Path.Combine(directory, "studio-mobile.html"),
+        await File.WriteAllTextAsync(Path.Combine(directory, $"{prefix}-mobile.html"),
             $"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>390 px synthetic Studio layout</title></head><body><h1>Static Razor preview - 390 px mobile viewport</h1><iframe title="Synthetic mobile Studio" srcdoc="{WebUtility.HtmlEncode(Preview("light"))}" width="390" height="850" style="border:1px solid #777"></iframe></body></html>""");
     }
 
@@ -462,19 +926,31 @@ public sealed partial class StudioRenderingTests
         public FakeJs Js { get; } = new();
         public TestNavigation Navigation { get; } = new();
         public StudioInitialTurn Initial { get; } = new();
+        public List<string> DialogMessages { get; } = [];
         public AssistantStudio? Component => activator.Components.OfType<AssistantStudio>().FirstOrDefault();
         public Fixture(FakeApi api)
         {
             Api = api;
             var http = new HttpClient(api) { BaseAddress = new("https://studio.test/") };
+            http.DefaultRequestHeaders.Authorization = new("Bearer", "synthetic-download-token");
             services = new ServiceCollection().AddLogging()
                 .AddSingleton<IJSRuntime>(Js).AddSingleton<NavigationManager>(Navigation)
                 .AddSingleton<IAccessTokenProvider>(new Tokens())
                 .AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
                 { ["ApiBaseUrl"] = "https://studio.test/", ["AzureAd:DefaultAccessTokenScopes:0"] = "synthetic-scope" }).Build())
                 .AddSingleton(new StudioApiClient(http)).AddSingleton(new GenerationApiClient(http))
+                .AddSingleton(new SpeechApiClient(http)).AddSingleton<DictationSession>()
                 .AddSingleton(Initial).AddSingleton<DialogService>().AddSingleton<NotificationService>()
                 .AddSingleton<IComponentActivator>(activator).BuildServiceProvider();
+            var dialogs = services.GetRequiredService<DialogService>();
+            dialogs.OnOpen += (_, _, parameters, options) =>
+                DialogMessages.Add(string.Join(" ", parameters.Values.Append(options.ChildContent).Select(value => value switch
+                {
+                    RenderFragment<DialogService> template => FragmentText(template(dialogs)),
+                    RenderFragment fragment => FragmentText(fragment),
+                    string text => text,
+                    _ => ""
+                })));
             renderer = new(services, services.GetRequiredService<ILoggerFactory>());
         }
         public Task<HtmlRootComponent> Render(Guid? id) => renderer.Dispatcher.InvokeAsync(() =>
@@ -490,6 +966,14 @@ public sealed partial class StudioRenderingTests
             ((IComponent)Component!).SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?>
             { [nameof(AssistantStudio.ProjectId)] = id })));
         public Task CloseDialog(bool confirmed) => renderer.Dispatcher.InvokeAsync(() => services.GetRequiredService<DialogService>().Close(confirmed));
+        public Task OnUi(Func<Task> action) => renderer.Dispatcher.InvokeAsync(action);
+        public T Child<T>() where T : IComponent => activator.Components.OfType<T>().Last();
+        public Task CallChild(IComponent child, string method, params object?[] args) => renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            var result = child.GetType().GetMethod(method, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(child, args);
+            if (result is Task task) await task;
+            typeof(ComponentBase).GetMethod("StateHasChanged", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(child, null);
+        });
         public Task<string> Html(HtmlRootComponent root) => renderer.Dispatcher.InvokeAsync(() =>
         {
             if (Component is not null) typeof(ComponentBase).GetMethod("StateHasChanged", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(Component, null);
@@ -505,6 +989,11 @@ public sealed partial class StudioRenderingTests
             typeof(ComponentBase).GetMethod("StateHasChanged", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(review, null);
         });
         public async Task WaitForArtwork() { if (Field("artworkTask") is Task task) await task.WaitAsync(TimeSpan.FromSeconds(5)); }
+        public async Task Until(Func<bool> condition)
+        {
+            for (var index = 0; index < 100; index++) { if (condition()) return; await Task.Delay(10); }
+            Assert.True(condition(), "Expected the controlled book download to start.");
+        }
         public Task Set(string name, object value) => renderer.Dispatcher.InvokeAsync(() =>
             typeof(AssistantStudio).GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(Component, value));
         public Task Call(string method, params object?[] args) => renderer.Dispatcher.InvokeAsync(async () =>
@@ -513,6 +1002,23 @@ public sealed partial class StudioRenderingTests
             if (result is Task task) await task;
         });
         public async ValueTask DisposeAsync() { await renderer.DisposeAsync(); await services.DisposeAsync(); }
+
+        // Inspect only synthetic dialog fragments: Radzen Confirm supplies ChildContent rather than a Message parameter.
+#pragma warning disable BL0006
+        private static string FragmentText(RenderFragment fragment)
+        {
+            using var builder = new Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder();
+            fragment(builder);
+            var frames = builder.GetFrames();
+            return string.Join(" ", frames.Array.Take(frames.Count).Select(frame => frame.FrameType switch
+            {
+                Microsoft.AspNetCore.Components.RenderTree.RenderTreeFrameType.Text => frame.TextContent,
+                Microsoft.AspNetCore.Components.RenderTree.RenderTreeFrameType.Markup => frame.MarkupContent,
+                Microsoft.AspNetCore.Components.RenderTree.RenderTreeFrameType.Attribute when frame.AttributeValue is RenderFragment child => FragmentText(child),
+                _ => ""
+            }));
+        }
+#pragma warning restore BL0006
     }
     private sealed class Activator : IComponentActivator
     {
@@ -529,10 +1035,23 @@ public sealed partial class StudioRenderingTests
         public bool CapabilitiesFail, HasBoard, ImageFails, Pristine, EmptyLibrary, IncludeBook;
         public ProjectType ProjectType = ProjectType.Comic;
         public BookPlanResponse? BookPlan;
+        public bool BookImageFails, RespondWithRoutedProjectId;
+        public bool EpubFails, BookRecoveryFails;
+        public bool NarrationAudioFails;
+        public int NarrationAudioRequests;
+        public JsonElement NarrationAudioBody;
+        public string? NarrationAudioAuthorization, TranscriptionProjectId;
+        public List<JsonElement> BookRecoveryBodies { get; } = [];
+        public byte[] BookImageBytes = Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j8n8AAAAASUVORK5CYII=");
+        public TaskCompletionSource<HttpResponseMessage>? BookImageGate;
+        public List<string> BookImageRequests { get; } = [];
+        public List<string?> BookImageAuthorizations { get; } = [];
         public List<string> Calls { get; } = [];
         public CreateProjectRequest? Created;
         public StudioConversation Conversation = new(1, []);
         public List<StudioChange> Changes = [];
+        public List<StudioGenerationStatus> GenerationStatuses = [];
         public bool JournalFails, UploadFails;
         public HttpStatusCode? CommandFailure;
         public TaskCompletionSource? CommandGate;
@@ -550,8 +1069,58 @@ public sealed partial class StudioRenderingTests
             Calls.Add($"{request.Method} {path}");
             if (path == "/api/assistant/capabilities")
                 return CapabilitiesFail ? new(HttpStatusCode.ServiceUnavailable) : Json(new StudioCapabilities(true, false));
-            if (request.Method == HttpMethod.Get && path.EndsWith("/assistant/generation-proposals", StringComparison.Ordinal))
-                return Json(Array.Empty<StudioGenerationStatus>());
+            if (path == "/api/speech/capabilities")
+                return Json(new SpeechCapabilities(new(true, 300), new(true, ["fr-FR"])));
+            if (path == "/api/speech/transcriptions")
+            {
+                var form = Assert.IsType<MultipartFormDataContent>(request.Content);
+                TranscriptionProjectId = await form.Single(part => part.Headers.ContentDisposition!.Name!.Trim('"') == "projectId").ReadAsStringAsync(token);
+                return Json(new TranscriptionResponse("Synthetic dictated book request", "fr", 1000));
+            }
+            if (path.EndsWith("/narration", StringComparison.Ordinal))
+                return Json(new NarrationPlanResponse("fr-FR", "synthetic-plan", [new(1, "Synthetic saved transcript", "unit-one")]));
+            if (path.EndsWith("/narration/audio", StringComparison.Ordinal))
+            {
+                NarrationAudioRequests++;
+                NarrationAudioBody = await request.Content!.ReadFromJsonAsync<JsonElement>(token);
+                NarrationAudioAuthorization = request.Headers.Authorization?.ToString();
+                return NarrationAudioFails ? new(HttpStatusCode.ServiceUnavailable) : new(HttpStatusCode.OK)
+                { Content = new ByteArrayContent([1, 2, 3]) { Headers = { ContentType = new("audio/mpeg") } } };
+            }
+            if (path.EndsWith("/export/epub", StringComparison.Ordinal))
+                return EpubFails ? new(HttpStatusCode.ServiceUnavailable) : new(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent([80, 75, 3, 4]) { Headers =
+                    { ContentType = new("application/epub+zip"), ContentDisposition = new("attachment") { FileNameStar = "synthetic-book.epub" } } }
+                };
+            if (path.EndsWith("/book-recovery", StringComparison.Ordinal))
+            {
+                BookRecoveryBodies.Add(await request.Content!.ReadFromJsonAsync<JsonElement>(token));
+                if (BookRecoveryFails) return new(HttpStatusCode.ServiceUnavailable);
+                var card = JsonSerializer.SerializeToElement(new { requestId = BookId, status = "Completed", chapterCount = 2,
+                    canResendKickoff = false, kickoffOutcomeUnconfirmed = false, recoveryUnconfirmed = false });
+                Conversation = Conversation with { Turns = Conversation.Turns.Select(turn => turn with
+                { Events = [new(1, "book.job.updated", card)] }).ToArray() };
+                return Json(card); // Deliberately a card, never a BookPlanResponse.
+            }
+            if (path.EndsWith("/assistant/generation-proposals", StringComparison.Ordinal))
+            {
+                if (request.Method == HttpMethod.Get) return Json(GenerationStatuses);
+                var body = await request.Content!.ReadFromJsonAsync<StudioGenerationRequest>(token);
+                var proposal = new StudioGenerationProposal(SecondPanelId, ProjectId, StudioChangeRisk.Paid,
+                    body!.Scope, [], 1, body.Reason, new(1, 1, 1, BookPlan: 7), "saved-version", "Proposed",
+                    Guid.Empty, null, [], null, DateTimeOffset.UtcNow, ChapterId: body.ChapterId,
+                    ChapterIds: [body.ChapterId ?? "chapter-two"]);
+                GenerationStatuses.Add(new(proposal, "Proposed", null));
+                return Json(proposal);
+            }
+            if (path.EndsWith("/confirm-generation", StringComparison.Ordinal))
+            {
+                var status = GenerationStatuses.Single();
+                GenerationStatuses[0] = status with { Status = "Completed", Completed = 1,
+                    Proposal = status.Proposal with { State = "Confirmed", ConfirmedAt = DateTimeOffset.UtcNow } };
+                return Json(GenerationStatuses[0]);
+            }
             if (path.EndsWith("/assistant/changes", StringComparison.Ordinal))
                 return JournalFails ? new(HttpStatusCode.ServiceUnavailable) : Json(Changes.Select(change => new
                 {
@@ -620,7 +1189,8 @@ public sealed partial class StudioRenderingTests
                 ? [project, project with { ProjectId = BookId, Title = "Synthetic book", Type = ProjectType.Book }]
                 : new[] { project });
             if (path.StartsWith("/api/projects/", StringComparison.Ordinal) &&
-                path.Count(c => c == '/') == 3) return Json(project);
+                path.Count(c => c == '/') == 3) return Json(RespondWithRoutedProjectId
+                    ? project with { ProjectId = Guid.Parse(path.Split('/')[3]) } : project);
             if (path.EndsWith("/comic-script", StringComparison.Ordinal))
                 return Pristine ? new(HttpStatusCode.NoContent) : Json(new ComicScriptDraft { Revision = ScriptRevision, Scenes = [new() { Id = SceneId, Order = 1, Panels =
                     [new() { Id = PanelId, Order = 1, DepictedInstant = Moment },
@@ -643,10 +1213,16 @@ public sealed partial class StudioRenderingTests
                     new(HttpStatusCode.OK) { Content = new ByteArrayContent(Convert.FromBase64String(
                         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j8n8AAAAASUVORK5CYII="))
                     { Headers = { ContentType = new("image/png") } } };
-            if (path.EndsWith("/book/chapters/chapter-one/image", StringComparison.Ordinal))
-                return new(HttpStatusCode.OK) { Content = new ByteArrayContent(Convert.FromBase64String(
-                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j8n8AAAAASUVORK5CYII="))
-                { Headers = { ContentType = new("image/png") } } };
+            if (path.Contains("/book/chapters/", StringComparison.Ordinal) && path.EndsWith("/image", StringComparison.Ordinal))
+            {
+                var gate = BookImageGate;
+                BookImageGate = null;
+                BookImageRequests.Add(request.RequestUri.ToString());
+                BookImageAuthorizations.Add(request.Headers.Authorization?.ToString());
+                // Deliberately ignore cancellation: late transports must still be rejected by the UI guards.
+                if (gate is not null) return await gate.Task;
+                return BookImageFails ? new(HttpStatusCode.ServiceUnavailable) : ImageResponse(BookImageBytes);
+            }
             throw new InvalidOperationException($"Unexpected synthetic route {request.Method} {path}");
         }
         private static HttpResponseMessage Json<T>(T value) => new(HttpStatusCode.OK) { Content = JsonContent.Create(value) };
@@ -657,20 +1233,55 @@ public sealed partial class StudioRenderingTests
         public Action<StudioTurnRequest>? OnSend;
         public List<StudioTurnRequest> Requests { get; } = [];
         public List<string> Calls { get; } = [];
+        public string? DownloadName;
+        public byte[]? DownloadBytes;
+        public string? InsertionTarget, InsertedText;
+        public byte[]? NarrationBytes;
         public ValueTask<T> InvokeAsync<T>(string name, object?[]? args) => InvokeAsync<T>(name, default, args);
-        public ValueTask<T> InvokeAsync<T>(string name, CancellationToken token, object?[]? args)
+        public async ValueTask<T> InvokeAsync<T>(string name, CancellationToken token, object?[]? args)
         {
             Calls.Add(name);
-            if (name == "import") return ValueTask.FromResult((T)(object)this);
+            if (name == "maiDictation.supported") return (T)(object)true;
+            if (name == "maiDictation.stop") return (T)(object)new SyntheticRecording();
+            if (name == "maiDictation.insertText")
+            {
+                InsertionTarget = (string)args![0]!;
+                InsertedText = (string)args[1]!;
+                return JsonSerializer.Deserialize<T>("""{"inserted":32,"truncated":false,"words":5}""", JsonSerializerOptions.Web)!;
+            }
+            if (name == "maiNarration.register") return (T)(object)1d;
+            if (name == "maiNarration.prepare") return (T)(object)"ready";
+            if (name == "maiNarration.play")
+            {
+                using var buffer = new MemoryStream();
+                await ((DotNetStreamReference)args![2]!).Stream.CopyToAsync(buffer, token);
+                NarrationBytes = buffer.ToArray();
+                return (T)(object)"playing";
+            }
+            if (name == "maiStudio.downloadFile")
+            {
+                DownloadName = (string)args![0]!;
+                using var buffer = new MemoryStream();
+                await ((DotNetStreamReference)args[1]!).Stream.CopyToAsync(buffer, token);
+                DownloadBytes = buffer.ToArray();
+            }
+            if (name == "import") return (T)(object)this;
             if (name == "start")
             {
                 Requests.Add((StudioTurnRequest)args![3]!);
                 if (FailNext) { FailNext = false; throw new JSException("synthetic interruption"); }
                 OnSend?.Invoke((StudioTurnRequest)args![3]!);
-                return ValueTask.FromResult(JsonSerializer.Deserialize<T>("""{"status":200}""", JsonSerializerOptions.Web)!);
+                return JsonSerializer.Deserialize<T>("""{"status":200}""", JsonSerializerOptions.Web)!;
             }
-            return ValueTask.FromResult(default(T)!);
+            return default(T)!;
         }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+    private sealed class SyntheticRecording : IJSStreamReference
+    {
+        public long Length => SpeechTests.Wav().Length;
+        public ValueTask<Stream> OpenReadStreamAsync(long maxAllowedSize = 512000, CancellationToken cancellationToken = default) =>
+            ValueTask.FromResult<Stream>(new MemoryStream(SpeechTests.Wav()));
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
     private sealed class Tokens : IAccessTokenProvider

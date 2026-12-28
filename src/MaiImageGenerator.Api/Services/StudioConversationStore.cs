@@ -15,6 +15,9 @@ public sealed record StudioTurnRequest(
     bool InitialPreparationConsent = false,
     string? UploadId = null);
 
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed record StudioBookRecoveryRequest(Guid CommandId, string RequestId, string Action, bool Confirmed);
+
 public sealed record StudioEvent(int Sequence, string Type, JsonElement Data);
 public sealed record StudioTurn(
     Guid ClientTurnId, string Message, string[] Selections, bool InitialPreparationConsent,

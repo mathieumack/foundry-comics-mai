@@ -1,0 +1,18 @@
+{
+  "moon-garden-book": {
+    "projectType": "Book",
+    "canSeeImages": false,
+    "title": "The moon garden",
+    "sourceIdea": "A child discovers a moonlit garden.",
+    "characters": [{"id":"eli","name":"Eli","missingPhoto":true},{"id":"marc","name":"Marc","missingPhoto":true}],
+    "bookPlan": {
+      "revision": 4,
+      "chapters": [
+        {"id":"chapter-2","number":2,"title":"The gate","summary":"An ordinary garden.","characterEvents":"Eli finds a gate.","continuity":"The seed shines.","prose":"The garden was very, very dark.","characterIds":["eli"]},
+        {"id":"chapter-3","number":3,"title":"Night","summary":"An ordinary garden.","characterEvents":"Eli waits.","continuity":"The gate stays open.","prose":"A quiet shadow crossed the gate.","characterIds":["eli"]},
+        {"id":"chapter-4","number":4,"title":"Arrival","summary":"Someone arrives.","characterEvents":"Eli hears footsteps.","continuity":"The gate stays open.","prose":"A visitor arrived.","characterIds":["eli"]}
+      ]
+    }
+  },
+  "pristine-book": {"projectType":"Book","canSeeImages":false,"sourceIdea":"A child discovers a moonlit garden.","characters":[],"bookPlan":null}
+}

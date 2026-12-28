@@ -79,6 +79,12 @@ public sealed class StudioAssistantController(IHttpContextAccessor httpContext, 
     public Task<IActionResult> ConfirmPreparation(Guid projectId, Guid clientTurnId, CancellationToken token) =>
         ExecuteAsync(projectId, async context => Ok(await turns.ConfirmPreparationAsync(context, clientTurnId, token)));
 
+    [HttpPost("turns/{clientTurnId:guid}/book-recovery")]
+    [RequestSizeLimit(1024)]
+    public Task<IActionResult> RecoverBookPreparation(Guid projectId, Guid clientTurnId, StudioBookRecoveryRequest request,
+        CancellationToken token) =>
+        ExecuteAsync(projectId, async context => Ok(await turns.RecoverBookPreparationAsync(context, clientTurnId, request, token)));
+
     private async Task<IActionResult> ExecuteAsync(Guid projectId, Func<StudioSessionContext, Task<IActionResult>> action)
     {
         var owner = httpContext.GetUserId();

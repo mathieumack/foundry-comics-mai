@@ -12,3 +12,4 @@ public sealed record StudioConversationTurn(
 public sealed record StudioConversationEvent(int Sequence, string Type, JsonElement Data);
 public sealed record StudioTurnRequest(Guid ClientTurnId, string Message, string[] Selections, bool InitialPreparationConsent,
     string? UploadId = null);
+public sealed record StudioBookRecoveryRequest(Guid CommandId, string RequestId, string Action, bool Confirmed);

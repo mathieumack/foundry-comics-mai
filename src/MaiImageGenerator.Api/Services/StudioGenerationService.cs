@@ -92,6 +92,8 @@ public sealed class StudioGenerationService(
         if (proposal.State != "Proposed") throw new StudioConflictException("generation_proposal_stale");
         if (BoardSubmissionLease.IsActive(project, clock.GetUtcNow()))
             throw new StudioConflictException("submission_active");
+        if (project.Type == ProjectType.Book)
+            EnsureBookEligible(project, proposal.Scope, proposal.ChapterIds ?? []);
         if (proposal.Scope == "panels")
         {
             var board = await gateway.ReadAsync(context, proposal.GenerationId, token) ?? throw new StudioNotFoundException();
@@ -170,12 +172,7 @@ public sealed class StudioGenerationService(
         };
         if (request.Scope == "book_remaining" && chapterIds.Length == 0)
             throw new StudioConflictException("book_no_remaining_images");
-        if (request.Scope == "book_prose" &&
-            plan.Chapters.Single(chapter => chapter.Id == chapterIds[0]).ProseStatus == GenerationStatus.Processing)
-            throw new StudioConflictException("chapter_prose_active");
-        if (request.Scope == "book_chapter" &&
-            plan.Chapters.Single(chapter => chapter.Id == chapterIds[0]).ImageStatus == GenerationStatus.Processing)
-            throw new StudioConflictException("chapter_image_active");
+        EnsureBookEligible(project, request.Scope, chapterIds);
 
         var proposal = new StudioGenerationProposal(proposalId, context.ProjectId, ChangeRisk.Paid,
             request.Scope, [], chapterIds.Length, request.Reason.Trim(),
@@ -196,7 +193,7 @@ public sealed class StudioGenerationService(
         try
         {
             if (proposal.Scope == "book_prose")
-                await service.GenerateProseAsync(project, chapterIds[0], token, proposal.Id);
+                await service.GenerateProseAsync(project, chapterIds[0], token, proposal.Id, proposal.Reason);
             else if (proposal.Scope == "book_chapter")
                 await service.GenerateImageAsync(project, chapterIds[0], token, proposal.Id);
             else if (proposal.Scope == "book_remaining")
@@ -257,37 +254,45 @@ public sealed class StudioGenerationService(
         var chapters = ids.Select(id => plan.Chapters.SingleOrDefault(chapter => chapter.Id == id)).ToArray();
         if (chapters.Any(chapter => chapter is null))
             return new(proposal, "Stale", null, "book_chapter_changed");
-        if (proposal.Scope == "book_prose")
-        {
-            var chapter = chapters[0]!;
-            var trace = chapter.ProseTraces.SingleOrDefault(item => item.RequestId == proposal.Id.ToString("N"));
-            if (trace is null) return new(proposal, "DispatchUnconfirmed", null, "No correlated prose operation is confirmed. No operation will be replayed.");
-            return new(proposal, chapter.ProseStatus switch
-            {
-                GenerationStatus.Processing => "Running",
-                GenerationStatus.Completed => "Completed",
-                GenerationStatus.Failed => "Failed",
-                _ => "DispatchUnconfirmed"
-            }, null);
-        }
-        var imageTraces = chapters.Select(chapter => chapter!.ImageTraces
-            .SingleOrDefault(item => item.RequestId == proposal.Id.ToString("N"))).ToArray();
-        if (imageTraces.Any(item => item is null))
-            return new(proposal, "DispatchUnconfirmed", null, "No correlated illustration operation is confirmed. No operation will be replayed.");
-        var active = chapters.Any(chapter => chapter!.ImageStatus is GenerationStatus.Pending or GenerationStatus.Processing);
-        if (active) return new(proposal, "Running", null);
-        var completed = chapters.Count(chapter => chapter!.ImageStatus == GenerationStatus.Completed);
-        return new(proposal, completed == 0 ? "Failed" : completed == chapters.Length ? "Completed" : "PartiallyFailed", null);
+        var traces = chapters.Select(chapter => (proposal.Scope == "book_prose" ? chapter!.ProseTraces : chapter!.ImageTraces)
+            .Where(item => item.RunId == proposal.Id.ToString("N") ||
+                item.RunId is null && item.RequestId == proposal.Id.ToString("N")).ToArray()).ToArray();
+        if (traces.Any(items => items.Length != 1 || items[0].Status is not ("started" or "completed" or "failed" or "canceled")))
+            return new(proposal, "DispatchUnconfirmed", null, "No exact book attempt outcome is confirmed. No operation will be replayed.");
+        var outcomes = traces.Select(items => items[0].Status).ToArray();
+        var completed = outcomes.Count(status => status == "completed");
+        var failed = outcomes.Count(status => status == "failed");
+        var state = outcomes.Contains("started") ? "Running" : completed == outcomes.Length ? "Completed" :
+            completed > 0 ? "PartiallyFailed" : failed > 0 ? "Failed" : "Canceled";
+        return new(proposal, state, null, Completed: completed, Failed: failed);
+    }
+
+    private void EnsureBookEligible(ProjectDocument project, string scope, string[] ids)
+    {
+        if (project.BookPlan is not { Status: GenerationStatus.Completed } plan ||
+            BookImageGenerationLease.IsActive(project, clock.GetUtcNow()))
+            throw new StudioConflictException("book_not_ready");
+        if (plan.Chapters.Any(chapter => chapter.ProseStatus == GenerationStatus.Processing))
+            throw new StudioConflictException("chapter_prose_active");
+        if (ids.Length == 0 || ids.Any(id => plan.Chapters.All(chapter => chapter.Id != id)))
+            throw new StudioConflictException("book_chapter_changed");
+        var selected = plan.Chapters.Where(chapter => ids.Contains(chapter.Id, StringComparer.Ordinal)).ToArray();
+        if (selected.Any(chapter => chapter.ImageStatus == GenerationStatus.Processing))
+            throw new StudioConflictException("chapter_image_active");
+        if (scope == "book_remaining" && selected.Any(chapter => chapter.ImageStatus == GenerationStatus.Completed))
+            throw new StudioConflictException("book_remaining_changed");
     }
 
     public static object JobCard(StudioGenerationStatus status) => new
     {
         generationProposalId = status.Proposal.Id, generationId = status.Proposal.GenerationId,
         status = status.Status, images = status.Proposal.Images,
-        completed = status.Proposal.Scope == "board" ? status.Generation?.CompletedPanelCount ?? 0 :
+        completed = status.Proposal.Scope.StartsWith("book_", StringComparison.Ordinal) ? status.Completed :
+            status.Proposal.Scope == "board" ? status.Generation?.CompletedPanelCount ?? 0 :
             status.Proposal.Commands.Count(command => status.Generation?.Panels.SelectMany(panel => panel.Versions ?? [])
                 .Any(version => version.Id == command.Id.ToString("D") && version.Status == PanelGenerationStatus.Completed) == true),
-        failed = status.Proposal.Scope == "board" ? status.Generation?.FailedPanelCount ?? 0 :
+        failed = status.Proposal.Scope.StartsWith("book_", StringComparison.Ordinal) ? status.Failed :
+            status.Proposal.Scope == "board" ? status.Generation?.FailedPanelCount ?? 0 :
             status.Proposal.Commands.Count(command => status.Generation?.Panels.SelectMany(panel => panel.Versions ?? [])
                 .Any(version => version.Id == command.Id.ToString("D") && version.Status == PanelGenerationStatus.Failed) == true),
         budget = status.Generation?.Budget ?? status.Proposal.Budget

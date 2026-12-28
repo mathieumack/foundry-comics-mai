@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using MaiImageGenerator.Api.Configuration;
 using MaiImageGenerator.Shared.Comics;
 using MaiImageGenerator.Shared.Data.Entities;
@@ -33,8 +34,26 @@ public sealed class StudioTurnModel(ChatClient client, IOptions<StudioOptions> o
     }
 }
 
+public sealed record StudioChapterText(string Id, int Number, int Revision, string? Prose, int ProseLength, bool Truncated);
+
 public static class StudioProjectContext
 {
+    public static IReadOnlyList<StudioChapterText> ChapterText(
+        StudioSessionContext context, ProjectDocument project, string message, IReadOnlyList<string> selections)
+    {
+        context.EnsureProject(project);
+        if (project.Type != ProjectType.Book || project.BookPlan is not { } plan) return [];
+        var numbers = Regex.Matches(message, @"\b(?:chapitre|chapter)\s+([1-9][0-9]?)\b",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)
+            .Select(match => int.Parse(match.Groups[1].Value)).ToHashSet();
+        var chapters = plan.Chapters.Where(chapter => numbers.Contains(chapter.Number) || selections.Contains(chapter.Id))
+            .OrderBy(chapter => chapter.Number).ToArray();
+        if (chapters.Length > 2)
+            throw new StudioConflictException("chapter_context_limit");
+        return chapters.Select(chapter => new StudioChapterText(chapter.Id, chapter.Number, plan.Revision,
+            Clip(chapter.Prose, 1200), chapter.Prose?.Length ?? 0, chapter.Prose?.Length > 1200)).ToArray();
+    }
+
     public static object Overview(StudioSessionContext context, ProjectDocument project)
     {
         context.EnsureProject(project);

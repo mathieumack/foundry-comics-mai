@@ -40,6 +40,12 @@ public partial class AssistantStudio
     private BookPlanResponse? bookPlan;
     private string? selectedChapterId;
     private readonly Dictionary<string, (Uri Uri, string Data)> bookImages = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> bookImageErrors = new(StringComparer.Ordinal);
+    private CancellationTokenSource? bookImageCancellation;
+    private string? loadingBookImageChapterId;
+    private int bookImageVersion;
+    private readonly Dictionary<(Guid Project, Guid Turn, Guid Request), StudioBookRecoveryRequest> bookRecoveryCommands = [];
+    private readonly HashSet<(Guid Project, Guid Turn, Guid Request)> bookRecoveryUnverified = [];
     private StudioConversation? conversation;
     private StudioTurnRequest? pendingTurn;
     private IJSObjectReference? stream;
@@ -88,6 +94,7 @@ public partial class AssistantStudio
         if (loadedProject == ProjectId && !loading) return;
         var target = ProjectId;
         var currentLoad = ++loadVersion;
+        CancelBookImageDownload();
         if (loadedProject != ProjectId)
         {
             runVersion++;
@@ -113,6 +120,7 @@ public partial class AssistantStudio
         bookPlan = null;
         selectedChapterId = null;
         bookImages.Clear();
+        bookImageErrors.Clear();
         conversation = null;
         changes = [];
         generationProposals = [];
@@ -485,6 +493,7 @@ public partial class AssistantStudio
             await ReloadConversationAsync(id);
             await ReloadProjectAsync(id);
             if (version != loadVersion || disposed) return;
+            bookRecoveryUnverified.RemoveWhere(key => key.Project == id);
             StartProgress();
             announcement = "Conversation actualisée.";
         }
@@ -551,6 +560,8 @@ public partial class AssistantStudio
     {
         if (project?.Characters.FirstOrDefault(c => c.CharacterId == id) is { } character) return character.Name;
         if (script?.Scenes.FirstOrDefault(scene => scene.Id.ToString("D") == id) is { } scene) return $"Scène {scene.Order}";
+        if (bookPlan?.Chapters.FirstOrDefault(chapter => chapter.Id == id) is { } chapter)
+            return $"Chapitre {chapter.Number} · {chapter.Title}";
         var panel = CanvasPanels.FirstOrDefault(p => p.Panel.Id.ToString("D") == id);
         return panel.Panel is not null ? $"Case {panel.Slot}" : id;
     }
@@ -713,7 +724,14 @@ public partial class AssistantStudio
             var chapter = bookPlan?.Chapters.SingleOrDefault(item => item.Id == (targetId ?? selectedChapterId));
             if (chapter?.Prose is not { Length: > 0 })
             { error = "La narration sera disponible lorsqu'un chapitre contient du texte enregistré."; return; }
-            selectedChapterId = chapter.Id;
+            var narrationProject = project.ProjectId;
+            var narrationLoad = loadVersion;
+            if (selectedChapterId != chapter.Id)
+            {
+                selectedChapterId = chapter.Id;
+                await ReloadBookChapterImageAsync(chapter);
+            }
+            if (disposed || narrationLoad != loadVersion || project?.ProjectId != narrationProject || selectedChapterId != chapter.Id) return;
             narrationSource = new(project.ProjectId, ChapterId: chapter.Id);
         }
         else
@@ -737,6 +755,9 @@ public partial class AssistantStudio
         var chapter = bookPlan?.Chapters.SingleOrDefault(item => item.Id == chapterId);
         if (chapter is null) return;
         selectedChapterId = chapterId;
+        narrationOpen = false;
+        narrationSource = null;
+        artworkError = null;
         selections.RemoveAll(id => bookPlan!.Chapters.Any(item => item.Id == id));
         ToggleSelection(chapterId);
         await ReloadBookChapterImageAsync(chapter);
@@ -744,28 +765,193 @@ public partial class AssistantStudio
 
     private async Task ReloadBookChapterImageAsync(BookChapterResponse? chapter)
     {
+        CancelBookImageDownload();
         if (chapter?.ImageUri is not { } uri || project is null) return;
-        if (bookImages.TryGetValue(chapter.Id, out var existing) && existing.Uri == uri) return;
+        var id = project.ProjectId;
+        var currentLoad = loadVersion;
+        var version = bookImageVersion;
+        var cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        bookImageCancellation = cancellation;
+        loadingBookImageChapterId = chapter.Id;
+        bookImageErrors.Remove(chapter.Id);
         try
         {
-            var data = await Generation.DownloadDataUrlAsync(uri, lifetime.Token);
-            if (disposed || project?.Type != ProjectType.Book || bookPlan?.Chapters.All(item => item.Id != chapter.Id) != false) return;
+            // Book image URIs are stable across replacements, and older plans have no image-version contract.
+            // Revalidate via the authenticated client on each load/selection/Verify, bypassing browser URI caching.
+            var downloadUri = new Uri($"{uri}{(uri.OriginalString.Contains('?') ? "&" : "?")}studioImageRefresh={Guid.NewGuid():N}",
+                uri.IsAbsoluteUri ? UriKind.Absolute : UriKind.Relative);
+            var data = await Generation.DownloadDataUrlAsync(downloadUri, cancellation.Token);
+            if (!IsCurrent()) return;
+            var changed = !bookImages.TryGetValue(chapter.Id, out var previous) || previous.Data != data;
             bookImages[chapter.Id] = (uri, data);
-            artworkError = null;
+            if (changed) announcement = $"Illustration enregistrée du chapitre {chapter.Number} actualisée.";
         }
-        catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
+        catch (AccessTokenNotAvailableException exception) { if (IsCurrent()) exception.Redirect(); }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or JsonException)
-        { artworkError = "L’illustration du chapitre n’a pas pu être chargée. Actualisez pour réessayer."; }
+        {
+            if (IsCurrent())
+                bookImageErrors[chapter.Id] = "L’illustration du chapitre n’a pas pu être chargée. Actualisez pour réessayer. L’image déjà affichée, si présente, est conservée.";
+        }
+        finally
+        {
+            if (bookImageCancellation == cancellation)
+            {
+                bookImageCancellation = null;
+                loadingBookImageChapterId = null;
+            }
+            cancellation.Dispose();
+        }
+        bool IsCurrent() => !disposed && !cancellation.IsCancellationRequested &&
+            currentLoad == loadVersion && version == bookImageVersion && ProjectId == id &&
+            project?.ProjectId == id && project.Type == ProjectType.Book && selectedChapterId == chapter.Id &&
+            bookPlan?.Chapters.SingleOrDefault(item => item.Id == chapter.Id)?.ImageUri == uri;
+    }
+
+    private void CancelBookImageDownload()
+    {
+        bookImageVersion++;
+        bookImageCancellation?.Cancel();
+        bookImageCancellation = null;
+        loadingBookImageChapterId = null;
     }
 
     private Task ProposeBookChapterImageAsync(BookChapterResponse chapter) =>
-        ProposeGenerationAsync(new("book_chapter", [], "Illustration du chapitre demandée par l’auteur.", ChapterId: chapter.Id));
+        ProposeBookGenerationAsync(new("book_chapter", [], "Illustration du chapitre demandée par l’auteur.", ChapterId: chapter.Id));
 
     private Task ProposeBookProseRewriteAsync(BookChapterResponse chapter) =>
-        ProposeGenerationAsync(new("book_prose", [], "Réécriture complète du chapitre demandée par l’auteur.", ChapterId: chapter.Id));
+        ProposeBookGenerationAsync(new("book_prose", [], "Réécriture complète du chapitre demandée par l’auteur.", ChapterId: chapter.Id));
 
     private Task ProposeBookRemainingImagesAsync() =>
-        ProposeGenerationAsync(new("book_remaining", [], "Illustrations restantes du livre demandées par l’auteur."));
+        ProposeBookGenerationAsync(new("book_remaining", [], "Illustrations restantes du livre demandées par l’auteur."));
+
+    private async Task ProposeBookGenerationAsync(StudioGenerationRequest request)
+    {
+        if (project is null || busy || generationLoading || generationError is not null) return;
+        var version = loadVersion;
+        await ProposeGenerationAsync(request);
+        if (!disposed && version == loadVersion && error is null &&
+            generationProposals.SingleOrDefault(item => item.Proposal.Id == focusGeneration &&
+                item.Proposal.Scope == request.Scope && item.Proposal.ConfirmedAt is null)?.Proposal is { } proposal)
+            announcement = $"Proposition payante : {BookOperationLabel(proposal)}. Rien n’a démarré ; une confirmation séparée est nécessaire.";
+    }
+
+    private async Task ConfirmStudioGenerationAsync(StudioGenerationStatus status)
+    {
+        if (project is null || busy || generationLoading || generationError is not null ||
+            generationProposals.SingleOrDefault(item => item.Proposal.Id == status.Proposal.Id) is not { Status: "Proposed" } current ||
+            current.Proposal.ConfirmedAt is not null || GenerationVerifyOnly(current)) return;
+        var version = loadVersion;
+        await GenerationCommandAsync(status.Proposal.Id, false);
+        if (!disposed && version == loadVersion && error is null && focusGeneration == status.Proposal.Id &&
+            status.Proposal.Scope.StartsWith("book_", StringComparison.Ordinal))
+            announcement = $"Confirmation enregistrée : {BookOperationLabel(status.Proposal)}. En cas de réussite, le contenu enregistré est remplacé, sans sélection de version.";
+    }
+
+    private static string BookOperationLabel(StudioGenerationProposal proposal) =>
+        $"{proposal.Images} {(proposal.Scope == "book_prose" ? "réécriture(s)" : "illustration(s)")} · chapitres : " +
+        string.Join(", ", proposal.ChapterIds ?? (proposal.ChapterId is { } chapterId ? [chapterId] : []));
+
+    private StudioGenerationStatus? BookGenerationJob(JsonElement data)
+    {
+        var id = Text(data, "generationProposalId");
+        if (string.IsNullOrEmpty(id)) id = Text(data, "proposalId");
+        return Guid.TryParse(id, out var proposalId)
+            ? generationProposals.SingleOrDefault(item => item.Proposal.Id == proposalId &&
+                item.Proposal.Scope.StartsWith("book_", StringComparison.Ordinal)) : null;
+    }
+
+    private string StudioGenerationJobLabel(JsonElement data) => BookGenerationJob(data) is { } job
+        ? $"{job.Status} · {BookOperationLabel(job.Proposal)} · {job.Completed} terminée(s) · {job.Failed} échec(s)."
+        : GenerationJobLabel(data);
+
+    private bool BookExportDisabled => busy || bookPlan is null || bookPlan.IsGenerating ||
+        bookPlan.Status != GenerationStatus.Completed || bookPlan.Chapters.Count == 0 ||
+        bookPlan.Chapters.Any(chapter => string.IsNullOrWhiteSpace(chapter.Prose) ||
+            chapter.ProseStatus == GenerationStatus.Processing || chapter.ImageStatus == GenerationStatus.Processing);
+
+    private static bool Flag(JsonElement data, string key) => data.ValueKind == JsonValueKind.Object &&
+        data.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.True;
+
+    private static Guid? BookJobRequestId(JsonElement data) =>
+        Guid.TryParse(Text(data, "requestId"), out var id) && id != Guid.Empty ? id : null;
+
+    private bool BookRecoveryUnconfirmed(Guid turnId, JsonElement data) =>
+        Flag(data, "recoveryUnconfirmed") || ProjectId is { } id && BookJobRequestId(data) is { } requestId &&
+            bookRecoveryUnverified.Contains((id, turnId, requestId));
+
+    private bool CanRecoverBook(Guid turnId, JsonElement data, string action) =>
+        project?.Type == ProjectType.Book && BookJobRequestId(data) is { } requestId &&
+        !BookRecoveryUnconfirmed(turnId, data) && (action switch
+        {
+            "resend" => Flag(data, "canResendKickoff"),
+            "retry" => Flag(data, "kickoffOutcomeUnconfirmed") &&
+                Guid.TryParse(Text(data, "retriableKickoffRequestId"), out var retryId) && retryId == requestId,
+            _ => false
+        });
+
+    private JsonElement? CurrentBookJob(Guid turnId) => conversation?.Turns.SingleOrDefault(turn => turn.ClientTurnId == turnId)?
+        .Events.LastOrDefault(item => item.Type == "book.job.updated")?.Data;
+
+    private async Task RecoverBookAsync(Guid turnId, string action, Guid expectedRequestId)
+    {
+        if (project is null || busy || CurrentBookJob(turnId) is not { } card ||
+            BookJobRequestId(card) != expectedRequestId || !CanRecoverBook(turnId, card, action)) return;
+        var id = project.ProjectId;
+        var version = loadVersion;
+        var key = (Project: id, Turn: turnId, Request: expectedRequestId);
+        busy = true; // Also suppresses repeated clicks while either confirmation dialog is open.
+        error = null;
+        try
+        {
+            if (await Dialogs.Confirm(action == "resend"
+                ? $"Renvoyer le message de préparation enregistré pour {Text(card, "requestedChapterCount")} chapitre(s), demande {expectedRequestId:N} ? Aucun nouvel identifiant de préparation n’est créé."
+                : $"Autoriser une nouvelle préparation pour {Text(card, "requestedChapterCount")} chapitre(s), à partir de la demande {expectedRequestId:N} ?",
+                "Confirmer la reprise du livre", new ConfirmOptions { OkButtonText = "Continuer", CancelButtonText = "Annuler" }) != true) return;
+            if (!IsCurrent()) return;
+            if (action == "retry" && await Dialogs.Confirm(
+                "Le résultat de l’ancien appel au fournisseur est inconnu. Une nouvelle préparation peut entraîner un coût supplémentaire, même si l’ancienne demande a abouti. Autoriser cet appel supplémentaire ?",
+                "Résultat fournisseur inconnu", new ConfirmOptions { OkButtonText = "Autoriser l’appel supplémentaire", CancelButtonText = "Annuler" }) != true) return;
+            if (!IsCurrent() || CurrentBookJob(turnId) is not { } current ||
+                BookJobRequestId(current) != expectedRequestId || !CanRecoverBook(turnId, current, action)) return;
+            if (!bookRecoveryCommands.TryGetValue(key, out var command) || command.Action != action)
+                bookRecoveryCommands[key] = command = new(Guid.NewGuid(), expectedRequestId.ToString("N"), action, true);
+            bookRecoveryUnverified.Add(key);
+            await Studio.BookRecoveryAsync(id, turnId, command, lifetime.Token);
+            if (!IsCurrent()) return;
+            await ReloadConversationAsync(id);
+            if (!IsCurrent()) return;
+            await ReloadProjectAsync(id);
+            if (!IsCurrent()) return;
+            bookRecoveryUnverified.Remove(key);
+            StartProgress();
+            announcement = "État de la préparation du livre actualisé après votre commande. Aucun renvoi automatique.";
+        }
+        catch (AccessTokenNotAvailableException exception) { if (IsCurrent()) exception.Redirect(); }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or JsonException or OperationCanceledException)
+        {
+            if (IsCurrent())
+            {
+                error = "Reprise non confirmée. Vérification uniquement : actualisez les états sauvegardés, sans renvoi automatique. " + exception.Message;
+                if (bookRecoveryUnverified.Contains(key))
+                {
+                    try
+                    {
+                        await ReloadConversationAsync(id);
+                        if (IsCurrent()) await ReloadProjectAsync(id);
+                    }
+                    catch (AccessTokenNotAvailableException unavailable) { if (IsCurrent()) unavailable.Redirect(); }
+                    catch (Exception refreshError) when (refreshError is GenerationApiException or HttpRequestException or JsonException or OperationCanceledException)
+                    {
+                        if (IsCurrent()) error += " Les états sauvegardés n’ont pas pu être vérifiés. " + refreshError.Message;
+                    }
+                }
+            }
+        }
+        finally { if (IsCurrent()) busy = false; }
+        bool IsCurrent() => !disposed && version == loadVersion && ProjectId == id && project?.ProjectId == id;
+    }
     private async Task OpenExportsAsync()
     {
         exportOpen = true;
@@ -780,6 +966,7 @@ public partial class AssistantStudio
         disposed = true;
         runVersion++;
         loadVersion++;
+        CancelBookImageDownload();
         lifetime.Cancel();
         if (progressTask is not null) await progressTask;
         if (artworkTask is not null) await artworkTask;

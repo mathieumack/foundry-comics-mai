@@ -514,7 +514,8 @@ public sealed class StudioAssistantTests
             capabilities.EnsureSuccessStatusCode();
             using var capabilityJson = JsonDocument.Parse(await capabilities.Content.ReadAsStringAsync());
             Assert.False(capabilityJson.RootElement.TryGetProperty("enabled", out _));
-            Assert.True(capabilityJson.RootElement.GetProperty("comicsOnly").GetBoolean());
+            Assert.False(capabilityJson.RootElement.GetProperty("comicsOnly").GetBoolean());
+            Assert.False(capabilityJson.RootElement.GetProperty("canSeeImages").GetBoolean());
             using var forged = await http.PostAsJsonAsync(path + "/turns", new
             {
                 clientTurnId = Guid.NewGuid(),
@@ -663,7 +664,10 @@ public sealed class StudioAssistantTests
         public BookPlanResponse GetPlan(ProjectDocument project) => new(project.BookPlan!.Status, true,
             project.BookPlan.Error, [], GenerationRequestId: project.BookPlan.GenerationRequestId, Revision: project.BookPlan.Revision);
         public Task<BookPlanResponse> GenerateProseAsync(ProjectDocument project, string chapterId, CancellationToken token,
-            Guid? requestId = null) => throw new NotSupportedException();
+            Guid? requestId = null, string? rewriteGuidance = null) => throw new NotSupportedException();
+        public Task<BookPlanResponse> ResendKickoffAsync(ProjectDocument project, CancellationToken token) => throw new NotSupportedException();
+        public Task<BookPlanResponse> RetryUnconfirmedKickoffAsync(ProjectDocument project, RetryUnconfirmedBookKickoffRequest request,
+            CancellationToken token, Guid? reservedRequestId = null) => throw new NotSupportedException();
         public Task<BookPlanResponse> GenerateImageAsync(ProjectDocument project, string chapterId, CancellationToken token,
             Guid? requestId = null) => throw new NotSupportedException();
         public Task<BookPlanResponse> GenerateRemainingImagesAsync(ProjectDocument project, IReadOnlyList<string> chapterIds,

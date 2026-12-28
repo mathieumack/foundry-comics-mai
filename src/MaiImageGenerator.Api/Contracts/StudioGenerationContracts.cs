@@ -21,4 +21,5 @@ public sealed record StudioGenerationProposal(
     string? ChapterId = null, string[]? ChapterIds = null);
 
 public sealed record StudioGenerationStatus(
-    StudioGenerationProposal Proposal, string Status, GenerationResponse? Generation, string? Detail = null);
+    StudioGenerationProposal Proposal, string Status, GenerationResponse? Generation, string? Detail = null,
+    int Completed = 0, int Failed = 0);

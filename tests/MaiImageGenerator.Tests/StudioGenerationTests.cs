@@ -128,6 +128,77 @@ public sealed class StudioGenerationTests
     }
 
     [Fact]
+    public async Task BookOperationOutcomeCannotFollowLaterWorkOnTheSameChapter()
+    {
+        var memory = new Memory();
+        memory.UseBook();
+        var service = memory.Service();
+        var proposal = await service.ProposeAsync(memory.Context,
+            new("book_prose", [], "Rewrite chapter one more darkly.", ChapterId: "chapter-1"), Guid.NewGuid(), default);
+        await service.ConfirmAsync(memory.Context, proposal.Id, default);
+        memory.Edit(project =>
+        {
+            var chapter = project.BookPlan!.Chapters[0];
+            var trace = chapter.ProseTraces.Single();
+            trace.RunId = proposal.Id.ToString("N");
+            trace.RequestId = "provider-request-id";
+            trace.Status = "completed";
+            chapter.ProseStatus = GenerationStatus.Processing;
+            chapter.ProseTraces.Add(new() { Operation = "chapter-prose", RunId = Guid.NewGuid().ToString("N"), Status = "started" });
+        });
+        var first = Assert.Single(await service.ReadAsync(memory.Context, default));
+        Assert.Equal("Completed", first.Status);
+        memory.Edit(project => project.BookPlan!.Chapters[0].ProseStatus = GenerationStatus.Failed);
+        Assert.Equal("Completed", (await service.ConfirmAsync(memory.Context, proposal.Id, default)).Status);
+        Assert.Single(memory.BookService.Calls);
+    }
+
+    [Theory]
+    [InlineData("completed", "Completed")]
+    [InlineData("failed", "Failed")]
+    [InlineData("canceled", "Canceled")]
+    [InlineData("started", "Running")]
+    [InlineData("unknown", "DispatchUnconfirmed")]
+    public async Task BookImageStatusUsesOnlyTheCorrelatedTraceOutcome(string outcome, string expected)
+    {
+        var memory = new Memory();
+        memory.UseBook();
+        var service = memory.Service();
+        var proposal = await service.ProposeAsync(memory.Context,
+            new("book_chapter", [], "Illustrate chapter one.", ChapterId: "chapter-1"), Guid.NewGuid(), default);
+        await service.ConfirmAsync(memory.Context, proposal.Id, default);
+        memory.Edit(project =>
+        {
+            var chapter = project.BookPlan!.Chapters[0];
+            var trace = chapter.ImageTraces.Single();
+            trace.RunId = proposal.Id.ToString("N");
+            trace.RequestId = "provider-image-id";
+            trace.Status = outcome;
+            chapter.ImageStatus = GenerationStatus.Failed;
+            chapter.ImageTraces.Add(new() { RunId = Guid.NewGuid().ToString("N"), Status = "failed" });
+        });
+        Assert.Equal(expected, Assert.Single(await service.ReadAsync(memory.Context, default)).Status);
+        Assert.Single(memory.BookService.Calls);
+    }
+
+    [Theory]
+    [InlineData("book_prose")]
+    [InlineData("book_chapter")]
+    [InlineData("book_remaining")]
+    public async Task BookConfirmationRechecksExecutionEligibilityBeforePersistingConsent(string scope)
+    {
+        var memory = new Memory();
+        memory.UseBook();
+        var service = memory.Service();
+        var proposal = await service.ProposeAsync(memory.Context,
+            new(scope, [], "Author request.", ChapterId: scope == "book_remaining" ? null : "chapter-1"), Guid.NewGuid(), default);
+        memory.Edit(project => project.BookPlan!.Chapters[0].ProseStatus = GenerationStatus.Processing);
+        await Assert.ThrowsAsync<StudioConflictException>(() => service.ConfirmAsync(memory.Context, proposal.Id, default));
+        Assert.Null(Assert.Single(StudioGenerationService.ReadJournal(memory.Project)).ConfirmedAt);
+        Assert.Empty(memory.BookService.Calls);
+    }
+
+    [Fact]
     public async Task BookGenerationProposal_BlocksWhenSavedChapterInputsChangeBeforeConfirmation()
     {
         var memory = new Memory();
@@ -534,8 +605,11 @@ public sealed class StudioGenerationTests
             public Task<BookPlanResponse> UpdatePlanAsync(ProjectDocument project, UpdateBookPlanRequest request,
                 CancellationToken token) => throw new NotSupportedException();
             public BookPlanResponse GetPlan(ProjectDocument project) => throw new NotSupportedException();
+            public Task<BookPlanResponse> ResendKickoffAsync(ProjectDocument project, CancellationToken token) => throw new NotSupportedException();
+            public Task<BookPlanResponse> RetryUnconfirmedKickoffAsync(ProjectDocument project, RetryUnconfirmedBookKickoffRequest request,
+                CancellationToken token, Guid? reservedRequestId = null) => throw new NotSupportedException();
             public Task<BookPlanResponse> GenerateProseAsync(ProjectDocument project, string chapterId, CancellationToken token,
-                Guid? requestId = null) => CompleteAsync(project, "book_prose", [chapterId], requestId, token);
+                Guid? requestId = null, string? rewriteGuidance = null) => CompleteAsync(project, "book_prose", [chapterId], requestId, token);
             public Task<BookPlanResponse> GenerateImageAsync(ProjectDocument project, string chapterId, CancellationToken token,
                 Guid? requestId = null) => CompleteAsync(project, "book_chapter", [chapterId], requestId, token);
             public Task<BookPlanResponse> GenerateRemainingImagesAsync(ProjectDocument project, IReadOnlyList<string> chapterIds,
@@ -556,13 +630,13 @@ public sealed class StudioGenerationTests
                     {
                         chapter.Prose = "Generated chapter prose.";
                         chapter.ProseStatus = GenerationStatus.Completed;
-                        chapter.ProseTraces.Add(new() { Operation = "BookChapterProse", RequestId = requestId?.ToString("N") });
+                        chapter.ProseTraces.Add(new() { Operation = "chapter-prose", RunId = requestId?.ToString("N"), Status = "completed" });
                     }
                     else
                     {
                         chapter.ImageBlobName = $"owners/{project.OwnerId}/books/{project.Id}/{id}.png";
                         chapter.ImageStatus = GenerationStatus.Completed;
-                        chapter.ImageTraces.Add(new() { Operation = "BookChapterImage", RequestId = requestId?.ToString("N") });
+                        chapter.ImageTraces.Add(new() { Operation = "chapter-image", RunId = requestId?.ToString("N"), Status = "completed" });
                     }
                 }
                 await memory.SaveAsync(project, token);

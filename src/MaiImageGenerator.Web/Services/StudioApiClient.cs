@@ -45,6 +45,13 @@ public sealed class StudioApiClient(HttpClient http)
         await EnsureSuccessAsync(response);
     }
 
+    public async Task BookRecoveryAsync(Guid projectId, Guid turnId, StudioBookRecoveryRequest request, CancellationToken token)
+    {
+        using var response = await http.PostAsJsonAsync($"{Path(projectId)}/turns/{turnId:D}/book-recovery", request, token);
+        await EnsureSuccessAsync(response);
+        // The response is a job card, not a plan. The shell reloads the authoritative conversation and plan.
+    }
+
     public async Task<IReadOnlyList<StudioChange>> ChangesAsync(Guid projectId, CancellationToken token)
     {
         using var response = await http.GetAsync(Path(projectId) + "/changes", token);

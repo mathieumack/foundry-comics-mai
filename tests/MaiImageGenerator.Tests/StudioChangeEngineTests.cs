@@ -23,6 +23,50 @@ namespace MaiImageGenerator.Tests;
 public sealed class StudioChangeEngineTests
 {
     [Theory]
+    [InlineData("""{"kind":"intent","name":"propose_character_change","arguments":{"operation":"add","name":"Pixel"}}""", "character.add")]
+    [InlineData("""{"kind":"intent","name":"propose_character_change","arguments":{"operation":"rename","characterId":"eli","name":"Elise"}}""", "character.update")]
+    [InlineData("""{"kind":"intent","name":"propose_character_change","arguments":{"operation":"remove","characterId":"eli"}}""", "character.remove")]
+    [InlineData("""{"kind":"intent","name":"attach_reference","arguments":{"characterId":"eli","uploadId":"upload"}}""", "character.reference.add")]
+    public async Task BookSharedRetouchUsesRealServicesAndPersistsGuardedUndo(string json, string kind)
+    {
+        var memory = new MemoryProject();
+        memory.UseBook();
+        memory.Edit(project => project.ComicScriptJson = null);
+        await using var scope = memory.Open();
+        var before = memory.Read();
+        var context = StudioSessionContext.FromAuthenticatedRequest(MemoryProject.Owner, memory.Id);
+        var envelope = StudioIntentParser.Parse(json);
+        var change = await scope.Retouch.ProposeAsync(context, memory.Read(), envelope, Guid.NewGuid(), "upload", default);
+        Assert.Equal(kind, change.Kind);
+        Assert.Equal(before.BookPlan!.Revision, change.Expected.BookPlan);
+        if (change.State == ChangeState.Proposed)
+            change = await scope.Engine.ApplyAsync(MemoryProject.Owner, memory.Id, change.Id, default);
+        Assert.Equal(ChangeState.Applied, change.State);
+        Assert.Equal(ChangeState.Applied, StudioChangeJournalStore.Read(memory.Read()).Entries.Single().Record.State);
+        var applied = memory.Read();
+        switch (kind)
+        {
+            case "character.add": Assert.Contains(applied.Characters, character => character.Name == "Pixel"); break;
+            case "character.update": Assert.Equal("Elise", applied.Characters.Single(character => character.Id == "eli").Name); break;
+            case "character.remove":
+                Assert.DoesNotContain(applied.Characters, character => character.Id == "eli");
+                Assert.All(applied.BookPlan!.Chapters, chapter => Assert.DoesNotContain("eli", chapter.CharacterIds));
+                break;
+            default: Assert.Single(applied.Characters.Single(character => character.Id == "eli").References); break;
+        }
+        await scope.Engine.UndoAsync(MemoryProject.Owner, memory.Id, change.Id, default);
+        Assert.Equal(JsonSerializer.Serialize(before.Characters), JsonSerializer.Serialize(memory.Read().Characters));
+        Assert.Equal(ChangeState.Undone, StudioChangeJournalStore.Read(memory.Read()).Entries.Single().Record.State);
+
+        var next = await scope.Retouch.ProposeAsync(context, memory.Read(), envelope, Guid.NewGuid(), "upload", default);
+        if (next.State == ChangeState.Proposed)
+            next = await scope.Engine.ApplyAsync(MemoryProject.Owner, memory.Id, next.Id, default);
+        memory.Edit(project => project.BookPlan!.Chapters[0].Summary = "A later independent author edit.");
+        await Assert.ThrowsAsync<StudioChangeConflictException>(() =>
+            scope.Engine.UndoAsync(MemoryProject.Owner, memory.Id, next.Id, default));
+    }
+
+    [Theory]
     [InlineData(160, 160, ChangeRisk.Light)]
     [InlineData(160, 161, ChangeRisk.Large)]
     [InlineData(161, 160, ChangeRisk.Large)]
@@ -967,6 +1011,7 @@ public sealed class StudioChangeEngineTests
             public StudioChangeEngine Engine { get; }
             public IReadOnlyList<IChangeAdapter> Adapters { get; }
             private readonly IReferenceLookup references;
+            public StudioRetouchService Retouch => new(Engine, references, new(Db));
 
             public Scope(MemoryProject memory)
             {
@@ -1062,7 +1107,10 @@ public sealed class StudioChangeEngineTests
                 }
                 public BookPlanResponse GetPlan(ProjectDocument project) => throw new NotSupportedException();
                 public Task<BookPlanResponse> GenerateProseAsync(ProjectDocument project, string chapterId, CancellationToken token,
-                    Guid? requestId = null) => throw new NotSupportedException();
+                    Guid? requestId = null, string? rewriteGuidance = null) => throw new NotSupportedException();
+                public Task<BookPlanResponse> ResendKickoffAsync(ProjectDocument project, CancellationToken token) => throw new NotSupportedException();
+                public Task<BookPlanResponse> RetryUnconfirmedKickoffAsync(ProjectDocument project, RetryUnconfirmedBookKickoffRequest request,
+                    CancellationToken token, Guid? reservedRequestId = null) => throw new NotSupportedException();
                 public Task<BookPlanResponse> GenerateImageAsync(ProjectDocument project, string chapterId, CancellationToken token,
                     Guid? requestId = null) => throw new NotSupportedException();
                 public Task<BookPlanResponse> GenerateRemainingImagesAsync(ProjectDocument project, IReadOnlyList<string> chapterIds,

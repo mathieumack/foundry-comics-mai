@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 2,
+  "status": "offline-contract-only-not-model-evaluated",
+  "rights": "Original synthetic examples only. No real author data.",
+  "instructionsSource": "../../../src/MaiImageGenerator.Api/Services/StudioIntent.cs",
+  "contexts": "contexts.json",
+  "cases": "cases.json",
+  "argumentSchemas": "schemas.json",
+  "execution": "Offline production-parser validation and scripted service fixtures only. No real-model replay is authorized.",
+  "historicalEvidence": "All v1 corpora and the historical NO-GO remain unchanged.",
+  "limits": { "chaptersWithProsePerTurn": 2, "savedProseCharactersPerChapter": 1200, "passageCharacters": 600, "lightPassageCharacters": 160, "rewriteGuidanceCharacters": 480 },
+  "authority": "Owner/project/revisions/request associations and consent are server-owned. Envelopes never dispatch, approve or select versions."
+}

@@ -103,7 +103,25 @@ The Web chapter rail and reading view load the saved `BookPlanResponse`, chapter
 
 Book edits are typed `book.chapter.prose`, `book.chapter.plan` and `book.chapter.cast` changes. Each requires the current `Expected.BookPlan` revision; the existing `IBookStudioService.UpdatePlanAsync` performs the save and increments that revision. Passage replacement is Light only when both the exact saved passage and replacement are at most 160 characters; 161 characters is Large. A full chapter prose rewrite is a Paid request rather than a bounded edit. Plan/cast changes and Light prose edits use the existing journal, change policy and guarded per-change Undo.
 
-Book illustration, prose rewrite and remaining-image generation use a separate durable Paid proposal with exact chapter IDs, proposal ID correlation, reserved-before-dispatch consent and observational GET/repeated-confirmation recovery. Dispatch calls the existing `GenerateProseAsync`, `GenerateImageAsync` or `GenerateRemainingImagesAsync`; `BookStatus` matches the saved trace request ID. Budgets, leases, ownership, traces and foreground API semantics remain those of the book service. No uncertain request is redispatched. The separate [functional guide](functional-guide.md#work-on-a-book-in-studio) documents behavior and capability differences.
+The single-completion router receives authoritative saved prose excerpts for at most two selected or explicitly numbered chapters, at most 1,200 characters per chapter, with saved revision, full length and truncation markers. Existing input/history limits are unchanged. A passage must come from that supplied excerpt and remain unique in the saved chapter; unavailable text and a changed BookPlan revision fail explicitly instead of inventing a passage or silently rebasing. Shared book character/reference changes carry `Expected.BookPlan` too; legacy revision-free character rename remains supported with its captured target-version guard.
+
+Book illustration, prose rewrite and remaining-image generation use a separate durable Paid proposal with exact chapter IDs, proposal ID correlation, reserved-before-dispatch consent and observational GET/repeated-confirmation recovery. Dispatch calls the existing `GenerateProseAsync`, `GenerateImageAsync` or `GenerateRemainingImagesAsync`. Prose `Reason` is bounded actual rewrite guidance (480 characters), displayed for consent and passed into the selected chapter's prompt. Confirmation freshly checks plan readiness, active prose/artwork and remaining-image eligibility before saving consent. `BookStatus` reads the exact trace's outcome/counters, not the chapter's later mutable status: `RunId` retains the proposal ID independently of provider-owned `RequestId`. Completed, failed, canceled and unknown outcomes cannot follow a later attempt. Image success includes storage completion; failed replacements retain the previous artifact. Budgets, leases, ownership and foreground API semantics remain those of the book service; no new prose worker is introduced.
+
+`POST /assistant/turns/{clientTurnId}/book-recovery` accepts an idempotent command ID, the exact associated request ID, `resend` or `retry`, and explicit confirmation. Existing pending resend reuses the saved work; an uncertain provider retry requires a second author confirmation and a newly reserved server request ID. The turn records its command/association before service persistence or queue effects. Repeated commands and GET only observe; an unacknowledged reservation is never replayed, and unrelated latest work is never adopted. Cards retain errors, recovery eligibility and uncertainty. The [functional guide](functional-guide.md#work-on-a-book-in-studio) describes the author controls.
+
+The new [runtime v2 corpus](../evaluations/assistant-retouch/v2/README.md) records current book schemas and synthetic envelopes; parser/schema validation is offline only. Real-service scripted tests execute the actual chapter-2 shortening, chapter-3 darkening and chapter-4 Marc link, revision/refusal/Undo rules, rewrite guidance and the following counterparts. Historical v1 and NO-GO evidence are untouched.
+
+| Comic capability | Book counterpart / intentional difference |
+| --- | --- |
+| Overview and character reads | Same scoped reads |
+| Panel and scene reads | Saved chapter read |
+| Comic preparation | Durable book preparation and explicit recovery |
+| Panel/dialogue/editorial changes | Chapter plan/prose/cast changes with guarded Undo |
+| Character and uploaded-reference changes | Same owner-scoped services; BookPlan revision |
+| Board/panel illustration proposals | Chapter/remaining illustration proposals; full prose rewrite separately Paid |
+| Narration and PNG controls | Chapter narration and EPUB controls; dictation stays draft-only |
+| Appearance guidance | No book consumer; intentionally unavailable |
+| Panel layout, continuity facts and comic script review | No corresponding book operation |
 
 ## Studio deterministic change engine
 

@@ -64,14 +64,11 @@ public sealed class StudioTurnService(
                 if (turn.BookKickoffRequestId is { } bookRequestId && project.Type == ProjectType.Book && books is not null)
                 {
                     var plan = books.GetPlan(project);
-                    if (plan.GenerationRequestId == bookRequestId.ToString("N"))
-                    {
-                        var data = BookJobCard(bookRequestId, plan);
-                        turn = turn with { Events = turn.Events.Any(item => item.Type == "book.job.updated")
-                            ? turn.Events.Select(item => item.Type == "book.job.updated"
-                                ? Event(item.Sequence, item.Type, data) : item).ToArray()
-                            : turn.Events.Append(Event(turn.Events.Count + 1, "book.job.updated", data)).ToArray() };
-                    }
+                    var data = BookJobCard(bookRequestId, plan, HasUnconfirmedBookRecovery(turn));
+                    turn = turn with { Events = turn.Events.Any(item => item.Type == "book.job.updated")
+                        ? turn.Events.Select(item => item.Type == "book.job.updated"
+                            ? Event(item.Sequence, item.Type, data) : item).ToArray()
+                        : turn.Events.Append(Event(turn.Events.Count + 1, "book.job.updated", data)).ToArray() };
                 }
                 return !turn.Terminal && turn.Deadline <= clock.GetUtcNow()
                     ? turn with { Terminal = true, Events = turn.Events.Append(
@@ -150,9 +147,12 @@ public sealed class StudioTurnService(
                     author = turn.Message,
                     replies = turn.Events.Where(item => item.Type is "message.delta" or "turn.error").Select(item => item.Data)
                 }).ToArray();
+            var chapterText = StudioProjectContext.ChapterText(context, project, request.Message, current.Selections);
+            var bookRevision = project.BookPlan?.Revision;
             string Material() => JsonSerializer.Serialize(new
             {
                 untrustedProject = StudioProjectContext.Overview(context, project),
+                untrustedChapterText = chapterText,
                 untrustedHistory = history, selections = current.Selections, authorRequest = request.Message,
                 initialIdea = initialConsent, uploadedReference = current.UploadId
             }, JsonSerializerOptions.Web);
@@ -166,6 +166,14 @@ public sealed class StudioTurnService(
             var result = await model.CompleteAsync(material, linked.Token);
             var envelope = StudioIntentParser.Parse(result.Envelope);
             project = await FindAsync(context, linked.Token);
+            if (project.Type == ProjectType.Book && envelope.Kind == "intent" &&
+                (StudioRetouchService.IsChange(envelope.Name) || envelope.Name == "request_generation") &&
+                project.BookPlan?.Revision != bookRevision)
+                throw new StudioConflictException("chapter_context_stale");
+            if (envelope.Name == "propose_chapter_edit" &&
+                !chapterText.Any(chapter => chapter.Id == envelope.Arguments.GetProperty("chapterId").GetString() &&
+                    chapter.Prose?.Contains(envelope.Arguments.GetProperty("before").GetString()!, StringComparison.Ordinal) == true))
+                throw new StudioConflictException("chapter_passage_unavailable");
             if (envelope.Kind != "intent")
                 await AppendAsync("message.delta", new
                 {
@@ -366,6 +374,89 @@ public sealed class StudioTurnService(
         finally { active.Exit(context); }
     }
 
+    public async Task<object> RecoverBookPreparationAsync(
+        StudioSessionContext context, Guid clientTurnId, StudioBookRecoveryRequest request, CancellationToken token)
+    {
+        if (request.CommandId == Guid.Empty || !Guid.TryParseExact(request.RequestId, "N", out var originalId) ||
+            request.Action is not ("resend" or "retry") || !request.Confirmed)
+            throw new ArgumentException("Explicit confirmation of the exact book recovery action is required.");
+        if (!active.TryEnter(context)) throw new StudioConflictException("turn_active");
+        try
+        {
+            var service = books ?? throw new StudioConflictException("book_studio_unavailable");
+            var project = await FindAsync(context, token);
+            var conversation = StudioConversationStore.Read(project);
+            var turn = conversation.Turns.SingleOrDefault(item => item.ClientTurnId == clientTurnId)
+                ?? throw new StudioNotFoundException();
+            if (project.Type != ProjectType.Book || !(turn.InitialPreparationConsent || turn.BookPreparationConsent))
+                throw new StudioNotFoundException();
+            var duplicate = turn.Events.SingleOrDefault(item => item.Type == "book.recovery.reserved" &&
+                item.Data.GetProperty("commandId").GetGuid() == request.CommandId);
+            if (duplicate is not null)
+            {
+                if (duplicate.Data.GetProperty("originalRequestId").GetGuid() != originalId ||
+                    duplicate.Data.GetProperty("action").GetString() != request.Action)
+                    throw new StudioConflictException("recovery_command_reused");
+                return BookJobCard(turn.BookKickoffRequestId!.Value, service.GetPlan(project), HasUnconfirmedBookRecovery(turn));
+            }
+            if (turn.BookKickoffRequestId != originalId)
+                throw new StudioConflictException("preparation_changed");
+            var plan = service.GetPlan(project);
+            if (plan.GenerationRequestId != request.RequestId)
+                throw new StudioConflictException("preparation_changed");
+            if (HasUnconfirmedBookRecovery(turn) &&
+                !(request.Action == "retry" && plan.RetriableKickoffRequestId == request.RequestId))
+                throw new StudioConflictException("preparation_dispatch_unconfirmed");
+            if (request.Action == "resend" && !plan.CanResendKickoff ||
+                request.Action == "retry" && plan.RetriableKickoffRequestId != request.RequestId)
+                throw new StudioConflictException("preparation_recovery_unavailable");
+            var nextId = request.Action == "retry" ? Guid.NewGuid() : originalId;
+            turn = turn with
+            {
+                BookKickoffRequestId = nextId,
+                Events = turn.Events.Append(Event(turn.Events.Count + 1, "book.recovery.reserved",
+                    new { request.CommandId, request.Action, originalRequestId = originalId, requestId = nextId })).ToArray()
+            };
+            if (!await store.TrySaveAsync(context, project, Replace(conversation, turn), token))
+                throw new StudioConflictException("conversation_changed");
+            // Both the replacement association and explicit consent survive process loss before the service writes/queues.
+            project = await FindAsync(context, token);
+            var fresh = service.GetPlan(project);
+            if (fresh.GenerationRequestId != originalId.ToString("N") ||
+                request.Action == "resend" && !fresh.CanResendKickoff ||
+                request.Action == "retry" && fresh.RetriableKickoffRequestId != request.RequestId)
+                throw new StudioConflictException("preparation_changed");
+            try
+            {
+                if (request.Action == "resend")
+                    await service.ResendKickoffAsync(project, token);
+                else
+                    await service.RetryUnconfirmedKickoffAsync(project, new(request.RequestId, true), token, nextId);
+            }
+            catch (Exception error) when (error is not StudioScopeViolationException)
+            {
+                logger.LogWarning("Studio book recovery dispatch is unconfirmed ({SafeErrorCode}); reserved commands are not replayed.",
+                    error.GetType().Name);
+                throw new StudioConflictException("preparation_dispatch_unconfirmed");
+            }
+            project = await FindAsync(context, token);
+            conversation = StudioConversationStore.Read(project);
+            turn = conversation.Turns.Single(item => item.ClientTurnId == clientTurnId);
+            turn = turn with { Events = turn.Events.Append(Event(turn.Events.Count + 1, "book.recovery.completed",
+                new { request.CommandId })).ToArray() };
+            if (!await store.TrySaveAsync(context, project, Replace(conversation, turn), token))
+                throw new StudioConflictException("preparation_status_unconfirmed");
+            return BookJobCard(nextId, service.GetPlan(project));
+        }
+        finally { active.Exit(context); }
+    }
+
+    private static bool HasUnconfirmedBookRecovery(StudioTurn turn) =>
+        turn.Events.Where(item => item.Type == "book.recovery.reserved" &&
+            item.Data.GetProperty("requestId").GetGuid() == turn.BookKickoffRequestId).Any(reserved =>
+            !turn.Events.Any(item => item.Type == "book.recovery.completed" &&
+                item.Data.GetProperty("commandId").GetGuid() == reserved.Data.GetProperty("commandId").GetGuid()));
+
     private async Task<object> ConfirmBookPreparationAsync(
         StudioSessionContext context, ProjectDocument project, StudioConversation conversation, StudioTurn turn,
         CancellationToken token)
@@ -419,10 +510,21 @@ public sealed class StudioTurnService(
         defaults = new { format = "Page", template = "Standard", panels = 6 }
     };
 
-    private static object BookJobCard(Guid requestId, MaiImageGenerator.Api.Contracts.BookPlanResponse plan) => new
+    private static object BookJobCard(Guid requestId, MaiImageGenerator.Api.Contracts.BookPlanResponse plan,
+        bool recoveryReserved = false) => new
     {
-        requestId, status = plan.Status.ToString(), chapterCount = plan.Chapters.Count,
-        error = plan.Error, errorCode = plan.ErrorCode
+        requestId,
+        status = plan.GenerationRequestId != requestId.ToString("N") ||
+            recoveryReserved && plan.Status == GenerationStatus.Pending ? "DispatchUnconfirmed" : plan.Status.ToString(),
+        chapterCount = plan.GenerationRequestId == requestId.ToString("N") ? plan.Chapters.Count : 0,
+        error = plan.GenerationRequestId == requestId.ToString("N") ? plan.Error : "No exact preparation result is confirmed.",
+        errorCode = plan.GenerationRequestId == requestId.ToString("N") ? plan.ErrorCode : "preparation_status_unconfirmed",
+        canResendKickoff = !recoveryReserved && plan.GenerationRequestId == requestId.ToString("N") && plan.CanResendKickoff,
+        kickoffOutcomeUnconfirmed = plan.GenerationRequestId == requestId.ToString("N") && plan.KickoffOutcomeUnconfirmed,
+        retriableKickoffRequestId = plan.RetriableKickoffRequestId == requestId.ToString("N")
+            ? plan.RetriableKickoffRequestId : null,
+        requestedChapterCount = plan.GenerationRequestId == requestId.ToString("N") ? plan.RequestedChapterCount : null,
+        recoveryUnconfirmed = recoveryReserved
     };
 
     private static bool IsPristine(ProjectDocument project) => project.Type switch
