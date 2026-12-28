@@ -143,7 +143,8 @@ public sealed record GenerationResponse(
     IReadOnlyList<CreativeExecutionResponse>? Executions = null,
     GenerationRunBudget? Budget = null,
     GenerationRunProvenance? Run = null,
-    int LetteringRevision = 0);
+    int LetteringRevision = 0,
+    Guid? ProjectId = null);
 
 public sealed record GenerationRunProvenance(ComicStoryboardApproval? StoryboardApproval, AcceptedVisualBible? VisualBible = null);
 

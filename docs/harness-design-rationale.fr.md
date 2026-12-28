@@ -41,7 +41,7 @@ Le même modèle peut contribuer à plusieurs tâches créatives. Inversement, d
 
 ## Le cheminement technique incrémental
 
-La première décision a été de préserver un parcours vertical fonctionnel. L'application Web garde la responsabilité de l'expérience de création ; l'API authentifie et valide ; les workers réalisent les opérations coûteuses mises en file.
+La première décision a été de préserver un parcours vertical fonctionnel. L'application Web garde la responsabilité de l'expérience de création (depuis #147, le Studio conversationnel) ; l'API authentifie et valide ; les workers réalisent les opérations coûteuses mises en file.
 
 La deuxième a été de réutiliser les entrées figées. Le remplacement d'une image de référence dans la bibliothèque du projet ne doit pas modifier silencieusement une exécution déjà acceptée. L'identité de l'instantané, les empreintes des références conservées et les versions de consignes/mises en page rendent cette frontière observable.
 
@@ -53,9 +53,9 @@ La cinquième a été de borner le contexte créatif. Une case reçoit le contex
 
 La sixième a été de distinguer un candidat du travail accepté. Produire une nouvelle image ne donne pas au générateur le droit de remplacer l'illustration sélectionnée. Une sélection humaine explicite déclenche une recomposition sans modèle.
 
-Enfin, l'interface expose les contrôles. Un opérateur peut examiner les réservations d'appels et les tentatives d'exécution sans les confondre avec l'usage des jetons, des scores de qualité ou une facture.
+Enfin, l'API cloisonnée par propriétaire expose les contrôles. Un opérateur peut examiner les réservations d'appels et les tentatives d'exécution dans la réponse de détail de génération sans les confondre avec l'usage des jetons, des scores de qualité ou une facture. Le volet Web qui les affichait dans l'interface classique a été retiré dans #147 ; l'outil de l'auteur **Détails et traces IA** du Studio, en lecture seule, en montre désormais un résumé replié pour la planche sélectionnée, et la réponse de détail de génération reste la source complète.
 
-L'intégration à l'application actuelle préserve le budget global E05 comme autorité supplémentaire : un registre d'opération ne peut réinitialiser dépenses, reprises ou échéance d'une génération. L'éditeur de scénario typé E06/E07 et ses propositions explicites restent séparés des entrées d'image immuables. E08 ajoute une relecture facultative consultative dans un contexte distinct ; accepter un conseil enregistre une décision humaine, pas une approbation du scénario ou une autorisation de générer des images. SkiaSharp reste la frontière de rendu déterministe et la télémétrie opérationnelle structurée reste distincte du contenu créatif privé.
+L'intégration à l'application actuelle préserve le budget global E05 comme autorité supplémentaire : un registre d'opération ne peut réinitialiser dépenses, reprises ou échéance d'une génération. Les scénarios BD typés E06/E07 et leurs propositions explicites de création restent séparés des entrées d'image immuables (depuis #147, l'éditeur de scénario n'est accessible que dans l'outil de l'auteur **Scénario** du Studio, qui garde disponibles l'édition structurée, les propositions et la relecture consultative ; le Studio travaille aussi sur les scénarios enregistrés via ses intentions bornées et son moteur de changements déterministe). E08 ajoute une relecture facultative consultative dans un contexte distinct ; accepter un conseil enregistre une décision humaine, pas une approbation du scénario ou une autorisation de générer des images. SkiaSharp reste la frontière de rendu déterministe et la télémétrie opérationnelle structurée reste distincte du contenu créatif privé.
 
 ## Un scénario concret d'interruption
 

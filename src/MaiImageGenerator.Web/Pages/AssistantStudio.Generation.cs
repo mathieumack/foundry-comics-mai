@@ -89,6 +89,36 @@ public partial class AssistantStudio
         }
     }
 
+    private async Task SaveVisualSelectionAsync(StudioGenerationStatus status, StudioVisualSelectionRequest request)
+    {
+        if (project is null || busy || generationLoading || generationError is not null ||
+            generationProposals.SingleOrDefault(item => item.Proposal.Id == status.Proposal.Id) is not
+                { Status: "Proposed", Proposal.ConfirmedAt: null, Proposal.Scope: "board" }) return;
+        var id = project.ProjectId;
+        var version = loadVersion;
+        busy = true;
+        error = null;
+        try
+        {
+            // Saving a choice is reversible and generates nothing; consent is still a separate author click.
+            await Studio.SelectVisualEntriesAsync(id, status.Proposal.Id, request, lifetime.Token);
+            if (disposed || version != loadVersion || ProjectId != id) return;
+            focusGeneration = status.Proposal.Id;
+            announcement = "Choix des entrées visuelles enregistré. Rien n'a démarré ; confirmez pour lancer la planche.";
+        }
+        catch (AccessTokenNotAvailableException exception) { if (version == loadVersion) exception.Redirect(); }
+        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or JsonException or OperationCanceledException)
+        { if (!disposed && version == loadVersion) error = "Choix non enregistré. Aucune opération n'a démarré. " + exception.Message; }
+        finally
+        {
+            if (!disposed && version == loadVersion && ProjectId == id)
+            {
+                await ReloadGenerationProposalsAsync(id);
+                busy = false;
+            }
+        }
+    }
+
     private bool GenerationVerifyOnly(StudioGenerationStatus item) =>
         item.Status == "DispatchUnconfirmed" ||
         item.Status == "Proposed" && confirmedHere.Contains(item.Proposal.Id) ||

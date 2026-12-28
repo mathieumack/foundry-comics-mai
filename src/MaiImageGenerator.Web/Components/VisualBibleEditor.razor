@@ -6,7 +6,7 @@
 
 <section class="surface" aria-label="Bible visuelle">
     <h2>Bible visuelle</h2>
-    <p class="hint">Enregistrez des repères réutilisables sans lancer de modèle. Pour ajouter des images existantes, utilisez les références téléversées dans Personnages.</p>
+    <p class="hint">Enregistrez des repères réutilisables sans lancer de modèle. Pour ajouter des images existantes, utilisez les références déjà rattachées à vos personnages (joignez une image dans la conversation pour en ajouter).</p>
     @if (error is not null)
     {
         <p class="error" role="alert">@error</p>
@@ -18,7 +18,7 @@
     @if (saved is not null)
     {
         <p role="status">@(saved.Revision == 0 ? "Aucune bible enregistrée." : $"Bible visuelle v{saved.Revision} enregistrée.")</p>
-        <fieldset disabled="@(busy || needsReload)">
+        <fieldset disabled="@(Frozen || needsReload)">
             @foreach (var entry in entries)
             {
                 <details @key="entry" open="@(entry.Id is null)">
@@ -87,18 +87,20 @@
                 <button class="btn" type="button" disabled="@(entries.Count >= VisualBible.MaxEntries)" @onclick="AddEntryAsync">Ajouter le repère</button>
             </div>
         </fieldset>
-        <button class="btn primary" type="button" disabled="@(busy || needsReload || !dirty || entries.Any(Invalid))"
+        <button class="btn primary" type="button" disabled="@(Frozen || needsReload || !dirty || entries.Any(Invalid))"
                 @onclick="SaveAsync">Enregistrer la bible</button>
     }
     @if (saved is not null || error is not null)
     {
-        <button class="btn quiet" type="button" disabled="@busy" @onclick="ReloadAsync">Recharger la bible</button>
+        <button class="btn quiet" type="button" disabled="@Frozen" @onclick="ReloadAsync">Recharger la bible</button>
     }
 </section>
 
 @code {
     [Parameter, EditorRequired] public Guid ProjectId { get; set; }
     [Parameter] public bool Active { get; set; }
+    [Parameter] public bool Locked { get; set; }
+    [Parameter] public int RefreshVersion { get; set; }
     [Parameter] public IReadOnlyList<CharacterDraft> Characters { get; set; } = [];
     [Parameter] public EventCallback<bool> DirtyChanged { get; set; }
 
@@ -111,30 +113,37 @@
     private string newCharacterId = "";
     private VisualBibleKind newKind = VisualBibleKind.Location;
     private bool wasActive, busy, loading, dirty, needsReload;
+    private int seenRefresh;
+    // The assistant owns the project while it works: nothing here may edit or send until it finishes.
+    private bool Frozen => busy || Locked;
 
     protected override Task OnParametersSetAsync()
     {
         var activating = Active && !wasActive;
         wasActive = Active;
-        return activating && !dirty ? LoadAsync() : Task.CompletedTask;
+        // A newer assistant result refreshes a clean editor; an unsaved draft is kept and its stale save stays refused by revision.
+        var refreshing = RefreshVersion != seenRefresh;
+        seenRefresh = RefreshVersion;
+        return (activating || refreshing && saved is not null) && !dirty ? LoadAsync() : Task.CompletedTask;
     }
 
     private Task LoadAsync() => ReadAsync(token => GenerationClient.GetVisualBibleAsync(ProjectId, token), true);
 
     private async Task ReloadAsync()
     {
+        if (Frozen) return;
         if (!dirty || await JS.InvokeAsync<bool>("confirm", "Abandonner les modifications non enregistrées de la bible ?"))
             await LoadAsync();
     }
 
-    private Task SaveAsync() => saved is { } current && dirty && !needsReload && !entries.Any(Invalid)
+    private Task SaveAsync() => !Frozen && saved is { } current && dirty && !needsReload && !entries.Any(Invalid)
         ? ReadAsync(token => GenerationClient.SaveVisualBibleAsync(ProjectId,
             new(current.SchemaVersion, current.Revision, entries.Select(entry => entry.ToEdit()).ToArray()), token), false)
         : Task.CompletedTask;
 
     private async Task ReadAsync(Func<CancellationToken, Task<VisualBible>> request, bool isLoad)
     {
-        if (busy) return;
+        if (Frozen) return;
         busy = true;
         loading = isLoad;
         error = null;
@@ -179,7 +188,7 @@
 
     private Task AddCharacterAsync()
     {
-        if (entries.Count >= VisualBible.MaxEntries || !Characters.Any(character => character.Id == newCharacterId) ||
+        if (Frozen || entries.Count >= VisualBible.MaxEntries || !Characters.Any(character => character.Id == newCharacterId) ||
             entries.Any(entry => entry.CharacterId == newCharacterId)) return Task.CompletedTask;
         var id = newCharacterId;
         newCharacterId = "";
@@ -189,19 +198,21 @@
     private Task AddEntryAsync() => AddAsync(new(newKind, null));
     private Task AddAsync(EntryDraft entry)
     {
-        if (entries.Count >= VisualBible.MaxEntries) return Task.CompletedTask;
+        if (Frozen || entries.Count >= VisualBible.MaxEntries) return Task.CompletedTask;
         entries.Add(entry);
         return MarkDirtyAsync();
     }
 
     private Task RemoveAsync(EntryDraft entry)
     {
+        if (Frozen) return Task.CompletedTask;
         entries.Remove(entry);
         return MarkDirtyAsync();
     }
 
     private Task SetReferenceAsync(EntryDraft entry, string id, bool included)
     {
+        if (Frozen) return Task.CompletedTask;
         if (!included) entry.ReferenceIds.Remove(id);
         else if (entry.ReferenceIds.Count < VisualBible.MaxReferencesPerEntry) entry.ReferenceIds.Add(id);
         return MarkDirtyAsync();
@@ -209,6 +220,7 @@
 
     private Task MarkDirtyAsync()
     {
+        if (Locked) return Task.CompletedTask;
         dirty = true;
         return DirtyChanged.InvokeAsync(true);
     }

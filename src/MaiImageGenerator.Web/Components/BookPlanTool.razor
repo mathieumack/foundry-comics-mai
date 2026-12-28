@@ -1,0 +1,183 @@
+@using System.Globalization
+@using System.Text.Json
+@using Microsoft.AspNetCore.Components.WebAssembly.Authentication
+@implements IDisposable
+@inject GenerationApiClient GenerationClient
+
+<section class="surface" aria-labelledby="book-plan-tool-heading">
+    <h2 id="book-plan-tool-heading" tabindex="-1">Plan du livre</h2>
+    <p class="hint">Choisissez le nombre de chapitres puis créez un plan de chapitres à partir de votre histoire, sans passer par la préparation guidée :
+        aucun personnage n'est créé ni requis. Ensuite, retouchez les chapitres dans la conversation.</p>
+    @if (error is not null) { <p class="error" role="alert">@error</p> }
+    @if (loading) { <p role="status">Lecture du plan enregistré…</p> }
+    else if (plan is not null)
+    {
+        <p role="status">@PlanSummary</p>
+        @if (plan.Error is not null) { <p class="error" role="alert">@plan.Error</p> }
+        <div class="field chapter-count-field">
+            <label for="book-plan-chapter-count">Nombre de chapitres</label>
+            <input id="book-plan-chapter-count" type="text" inputmode="numeric" pattern="[0-9]+" required value="@countText"
+                   @oninput="UpdateCount" disabled="@(Locked || Planning)"
+                   aria-invalid="@(CountValid ? "false" : "true")" aria-describedby="book-plan-count-hint" />
+            <span id="book-plan-count-hint" class="@(CountValid ? "hint" : "error")">
+                @(CountValid ? $"De 1 à {MaximumChapterCount} chapitres." : $"Saisissez un nombre entier de 1 à {MaximumChapterCount}.")
+            </span>
+        </div>
+        @if (confirmReplacement)
+        {
+            <div role="group" aria-labelledby="book-plan-replace-warning">
+                <p id="book-plan-replace-warning">Recréer le plan remplace le titre, le résumé, les événements et la continuité des @plan.Chapters.Count chapitres par un nouveau plan généré.
+                    Le texte, les illustrations et les consignes déjà enregistrés restent attachés au chapitre de même numéro ; si le nouveau plan est plus court, les chapitres en trop sont supprimés avec leur contenu.
+                    Cette action ne peut pas être annulée ici et utilise le modèle de texte.</p>
+                <button type="button" class="btn primary" disabled="@(Locked || Planning || !CountValid)" @onclick="SubmitAsync">Confirmer la recréation du plan</button>
+                <button type="button" class="btn quiet" disabled="@Planning" @onclick="() => confirmReplacement = false">Annuler</button>
+            </div>
+        }
+        else
+        {
+            <button type="button" class="btn primary" disabled="@(Locked || Planning || !CountValid)" @onclick="RequestAsync">
+                @(plan.Chapters.Count == 0 ? "Créer le plan" : "Recréer le plan")
+            </button>
+        }
+        @if (Planning) { <p role="status">Le plan de chapitres se prépare. Vous pouvez quitter cet outil : le plan se termine côté serveur.</p> }
+        <button type="button" class="btn quiet" disabled="@(loading || Planning)" @onclick="LoadAsync">Actualiser le plan (lecture seule)</button>
+    }
+</section>
+
+@code {
+    private const int MaximumChapterCount = 30;
+
+    [Parameter, EditorRequired] public Guid ProjectId { get; set; }
+    [Parameter] public bool Locked { get; set; }
+    [Parameter] public int RefreshVersion { get; set; }
+    [Parameter] public EventCallback PlanChanged { get; set; }
+
+    private readonly CancellationTokenSource lifetime = new();
+    private BookPlanResponse? plan;
+    private string countText = "8";
+    private string? error;
+    private bool loading, submitting, confirmReplacement, polling;
+    private int seenRefresh;
+    // A book that never had a plan reads as Pending without a request id: only the API's IsGenerating flag means work is running.
+    private bool Planning => submitting || plan is { IsGenerating: true };
+    private bool CountValid => int.TryParse(countText, NumberStyles.None, CultureInfo.InvariantCulture, out var count) &&
+        count is >= 1 and <= MaximumChapterCount;
+    private string PlanSummary => plan!.Chapters.Count == 0
+        ? "Aucun plan enregistré pour ce livre."
+        : $"{plan.Chapters.Count} chapitre(s) enregistré(s). Révision {plan.Revision}.";
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    protected override Task OnParametersSetAsync()
+    {
+        // A newer assistant result may have replaced chapters: re-read the plan and ask for the replacement confirmation again.
+        var refreshing = RefreshVersion != seenRefresh;
+        seenRefresh = RefreshVersion;
+        if (!refreshing || plan is null || loading || Planning) return Task.CompletedTask;
+        confirmReplacement = false;
+        return LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        loading = true;
+        error = null;
+        try
+        {
+            ApplyPlan(await GenerationClient.GetBookPlanAsync(ProjectId, lifetime.Token), first: plan is null);
+            if (Planning) _ = PollAsync();
+        }
+        catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
+        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or JsonException)
+        { error = "Le plan n'a pas pu être lu. " + exception.Message; }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        finally { loading = false; }
+    }
+
+    private void ApplyPlan(BookPlanResponse loaded, bool first)
+    {
+        plan = loaded;
+        if (first && loaded.Chapters.Count > 0)
+            countText = loaded.Chapters.Count.ToString(CultureInfo.InvariantCulture);
+    }
+
+    private void UpdateCount(ChangeEventArgs args)
+    {
+        if (Locked || Planning) return;
+        countText = args.Value?.ToString() ?? "";
+        confirmReplacement = false;
+    }
+
+    private Task RequestAsync()
+    {
+        if (plan is null || Locked || Planning || !CountValid) return Task.CompletedTask;
+        if (plan.Chapters.Count > 0)
+        {
+            confirmReplacement = true;
+            return Task.CompletedTask;
+        }
+        return SubmitAsync();
+    }
+
+    private async Task SubmitAsync()
+    {
+        if (plan is null || Locked || Planning || !CountValid) return;
+        if (plan.Chapters.Count > 0 && !confirmReplacement) return;
+        submitting = true;
+        confirmReplacement = false;
+        error = null;
+        try
+        {
+            var count = int.Parse(countText, NumberStyles.None, CultureInfo.InvariantCulture);
+            ApplyPlan(await GenerationClient.GenerateBookPlanAsync(ProjectId, new(count, false), lifetime.Token), first: false);
+        }
+        catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
+        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or JsonException)
+        {
+            error = "Demande non confirmée : vérifiez le plan enregistré avant de relancer. Aucun renvoi automatique. " + exception.Message;
+            submitting = false;
+            return;
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return; }
+        submitting = false;
+        if (Planning) _ = PollAsync();
+        else await PlanChanged.InvokeAsync();
+    }
+
+    private async Task PollAsync()
+    {
+        if (polling) return;
+        polling = true;
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+            while (Planning && await timer.WaitForNextTickAsync(lifetime.Token))
+            {
+                var loaded = await GenerationClient.GetBookPlanAsync(ProjectId, lifetime.Token);
+                await InvokeAsync(() => { plan = loaded; StateHasChanged(); });
+            }
+            await InvokeAsync(async () =>
+            {
+                StateHasChanged();
+                await PlanChanged.InvokeAsync();
+            });
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
+        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException or JsonException)
+        {
+            await InvokeAsync(() =>
+            {
+                error = "Le suivi du plan a échoué. Actualisez pour vérifier l'état enregistré. " + exception.Message;
+                StateHasChanged();
+            });
+        }
+        finally { polling = false; }
+    }
+
+    public void Dispose()
+    {
+        lifetime.Cancel();
+        lifetime.Dispose();
+    }
+}

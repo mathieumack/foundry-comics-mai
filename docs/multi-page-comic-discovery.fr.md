@@ -2,6 +2,8 @@
 
 Langue : [English](multi-page-comic-discovery.md) | **Français**
 
+**Référence historique (état après #147).** Cette étude a été écrite avant que le Studio devienne la seule surface Web de création et de modification. Ses mentions d'un « éditeur » ou de l'atelier décrivent l'ancienne interface Web et relèvent du vocabulaire de conception ; toute future interface au niveau des pages devrait être spécifiée à partir du Studio. Les énoncés sur l'API, les workers et la persistance ne sont pas modifiés par ce retrait. Le contenu ci-dessous est inchangé.
+
 **Statut : proposition uniquement.** Cette étude répond à [E18 (#78)](https://github.com/mathieumack/foundry-comics-mai/issues/78) ; elle n'autorise ni le développement ni la mise en service d'une génération multipage ou d'une chaîne de publication. Le [lot 5 (#85)](https://github.com/mathieumack/foundry-comics-mai/issues/85) reste ouvert. Les prérequis terminés [#66](https://github.com/mathieumack/foundry-comics-mai/issues/66), [#71](https://github.com/mathieumack/foundry-comics-mai/issues/71), [#72](https://github.com/mathieumack/foundry-comics-mai/issues/72) et [#76](https://github.com/mathieumack/foundry-comics-mai/issues/76) fournissent des briques pour une seule planche ; ils ne prouvent pas que la qualité, la reprise, les coûts ou l'ergonomie sont acceptables à l'échelle d'un récit.
 
 ## Fonctionnement actuel

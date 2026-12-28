@@ -293,6 +293,7 @@
     [Parameter, EditorRequired] public Guid ProjectId { get; set; }
     [Parameter] public bool Active { get; set; }
     [Parameter] public bool Locked { get; set; }
+    [Parameter] public int RefreshVersion { get; set; }
     [Parameter] public int PacingScriptRevision { get; set; }
     [Parameter] public string? Idea { get; set; }
     [Parameter] public BoardTemplate Template { get; set; }
@@ -316,6 +317,7 @@
     private string? error;
     private int proposalInputVersion;
     private int attemptedPacingRevision;
+    private int seenRefresh;
     private bool loading, loaded, attempted, dirty, saving, generating, reloadRequired, editorialBusy;
     private bool DraftLocked => Locked || saving || generating || editorialBusy;
     private int PanelCount => draft?.Scenes.Sum(scene => scene.Panels.Count) ?? 0;
@@ -326,6 +328,10 @@
             ClearProposals();
         var activating = Active && !wasStoryActive;
         wasStoryActive = Active;
+        // A newer assistant result refreshes a clean draft; unsaved edits are kept and a stale save stays refused by revision.
+        var refreshing = RefreshVersion != seenRefresh;
+        seenRefresh = RefreshVersion;
+        if (refreshing && loaded && !dirty) return LoadAsync();
         if (Active && !dirty && PacingScriptRevision > (draft?.Revision ?? 0) &&
             (activating || attemptedPacingRevision != PacingScriptRevision))
         {

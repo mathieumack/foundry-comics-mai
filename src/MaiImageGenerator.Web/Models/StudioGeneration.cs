@@ -20,10 +20,20 @@ public sealed record StudioGenerationProposal(
     string Reason, StudioChangeExpected Expected, string InputVersion, string State,
     Guid GenerationId, long? BoardRevision, IReadOnlyList<StudioGenerationCommand> Commands,
     GenerationRunBudget? Budget, DateTimeOffset CreatedAt, DateTimeOffset? ConfirmedAt = null,
-    string? ChapterId = null, string[]? ChapterIds = null);
+    string? ChapterId = null, string[]? ChapterIds = null, VisualBibleSelection? VisualSelection = null);
+
+public sealed record StudioVisualEntryOption(Guid Id, VisualBibleKind Kind, string Name);
+
+public sealed record StudioVisualSelectionPanel(
+    Guid PanelId, int Number, IReadOnlyList<StudioVisualEntryOption> Options, IReadOnlyList<Guid> Selected);
+
+public sealed record StudioVisualSelectionNeed(
+    int BibleRevision, int MaxEntriesPerPanel, IReadOnlyList<StudioVisualSelectionPanel> Panels);
+
+public sealed record StudioVisualSelectionRequest(int BibleRevision, IReadOnlyList<VisualBiblePanelSelection> Panels);
 
 public sealed record StudioGenerationStatus(
     StudioGenerationProposal Proposal, string Status, GenerationResponse? Generation, string? Detail = null,
-    int Completed = 0, int Failed = 0);
+    int Completed = 0, int Failed = 0, StudioVisualSelectionNeed? VisualSelection = null);
 
 public sealed record StudioPanelIntent(int PanelNumber, bool Retry, string? Prompt = null, Guid? SourceVersionId = null);

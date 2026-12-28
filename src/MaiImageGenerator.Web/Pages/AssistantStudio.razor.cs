@@ -12,6 +12,9 @@ namespace MaiImageGenerator.Web.Pages;
 public partial class AssistantStudio
 {
     [Parameter] public Guid? ProjectId { get; set; }
+    [SupplyParameterFromQuery(Name = "type")] public string? RequestedType { get; set; }
+    [SupplyParameterFromQuery(Name = "inspire")] public bool Inspired { get; set; }
+    [SupplyParameterFromQuery(Name = "board")] public Guid? RequestedBoardId { get; set; }
     [Inject] private StudioApiClient Studio { get; set; } = default!;
     [Inject] private GenerationApiClient Generation { get; set; } = default!;
     [Inject] private StudioInitialTurn InitialTurn { get; set; } = default!;
@@ -64,6 +67,27 @@ public partial class AssistantStudio
     private bool journalLoading;
     private ComicScriptReview? savedReview;
     private bool showReview;
+    private string? appliedCreationQuery;
+    private int inspirationIndex = -1;
+    private Guid? pendingRequestedBoard;
+
+    private void ApplyCreationQuery()
+    {
+        if (ProjectId is not null) return;
+        var key = $"{RequestedType}|{Inspired}";
+        if (key == appliedCreationQuery) return;
+        appliedCreationQuery = key;
+        if (string.Equals(RequestedType, "book", StringComparison.OrdinalIgnoreCase)) newProjectType = ProjectType.Book;
+        else if (string.Equals(RequestedType, "comic", StringComparison.OrdinalIgnoreCase)) newProjectType = ProjectType.Comic;
+        if (Inspired && string.IsNullOrWhiteSpace(idea)) Inspire();
+    }
+
+    private void Inspire()
+    {
+        if (busy) return;
+        inspirationIndex = (inspirationIndex + 1) % StudioInspirations.Count;
+        idea = StudioInspirations.At(inspirationIndex);
+    }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
@@ -87,13 +111,16 @@ public partial class AssistantStudio
         if (section == "exports") await exportsElement.FocusAsync();
         else if (section == "narration") await narrationElement.FocusAsync();
         else if (section == "composer") await messageElement.FocusAsync();
+        else if (section == "lettering") await letteringElement.FocusAsync();
     }
 
     protected override async Task OnParametersSetAsync()
     {
+        ApplyCreationQuery();
         if (loadedProject == ProjectId && !loading) return;
         var target = ProjectId;
         var currentLoad = ++loadVersion;
+        pendingRequestedBoard = RequestedBoardId;
         CancelBookImageDownload();
         if (loadedProject != ProjectId)
         {
@@ -143,6 +170,8 @@ public partial class AssistantStudio
         narrationSource = null;
         focusSection = null;
         exportOpen = narrationOpen = false;
+        ResetLettering();
+        toolsDirty = false;
         selections.Clear();
         loading = true;
         available = false;
@@ -234,7 +263,17 @@ public partial class AssistantStudio
         script = loadedScript;
         storyboard = loadedStoryboard;
         boards = loadedBoards;
+        var requestedBoard = pendingRequestedBoard;
+        pendingRequestedBoard = null;
+        var requestedBoardMissing = false;
+        if (requestedBoard is { } requested)
+        {
+            if (loadedBoards.Any(item => item.GenerationId == requested)) selectedBoard = requested;
+            else requestedBoardMissing = true;
+        }
         await ReloadArtworkAsync(id);
+        if (requestedBoardMissing && !disposed && ProjectId == id && currentLoad == loadVersion)
+            artworkError = "La planche demandée n'appartient pas à cette histoire. La planche la plus récente est affichée.";
     }
 
     private async Task ReloadConversationAsync(Guid id)
@@ -632,9 +671,15 @@ public partial class AssistantStudio
                 {
                     try
                     {
-                        var data = await Generation.DownloadDataUrlAsync(uri, cancellation.Token);
-                        if (!IsCurrent()) return;
-                        await InvokeAsync(() => { boardImage = data; boardImageUri = uri; StateHasChanged(); });
+                        var preview = await Generation.ReadBoardPreviewAsync(uri, cancellation.Token);
+                        if (!IsCurrent() || current.LetteringRevision < minimumLetteringRevision) return;
+                        await InvokeAsync(() =>
+                        {
+                            boardImage = preview.DataUrl;
+                            boardImageUri = uri;
+                            letteringWarnings = preview.LetteringWarnings;
+                            StateHasChanged();
+                        });
                     }
                     catch (Exception e) when (e is GenerationApiException or HttpRequestException)
                     {
@@ -682,6 +727,7 @@ public partial class AssistantStudio
         board = null;
         artworkError = null;
         narrationOpen = false;
+        ResetLettering();
     }
     private IReadOnlyList<(ComicScriptPanel Panel, int Slot)> CanvasPanels =>
         storyboard?.Draft is { } draft && script is not null
@@ -864,6 +910,9 @@ public partial class AssistantStudio
     private string StudioGenerationJobLabel(JsonElement data) => BookGenerationJob(data) is { } job
         ? $"{job.Status} · {BookOperationLabel(job.Proposal)} · {job.Completed} terminée(s) · {job.Failed} échec(s)."
         : GenerationJobLabel(data);
+
+    // The book's export button is keyed by the same project id, and keys must be unique among siblings.
+    private (Guid? ProjectId, string Tool) AuthorToolsKey => (project?.ProjectId, "author-tools");
 
     private bool BookExportDisabled => busy || bookPlan is null || bookPlan.IsGenerating ||
         bookPlan.Status != GenerationStatus.Completed || bookPlan.Chapters.Count == 0 ||

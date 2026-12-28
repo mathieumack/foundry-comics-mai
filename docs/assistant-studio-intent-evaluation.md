@@ -2,6 +2,8 @@
 
 Language: **English** | [Français](assistant-studio-intent-evaluation.fr.md)
 
+**Historical reference — superseded by the shipped design (status after #147).** The evidence below is kept unchanged, and its **NO-GO verdict still stands**: activation was a separate owner decision, not a passing re-evaluation, and it does not authorize paid or live testing. The shipped Studio uses a plain, non-streaming `ChatClient` strict structured-intent router (exactly one intent, clarification or unsupported result) followed by deterministic validation and a change engine, as described in the [studio design](assistant-studio.md). Since #147 the Studio is the only Web creation and editing surface; the classic editors that the rollout paragraph below says remained available are retired.
+
 **Model decision: NO-GO.** The full20 comparison clears the native
 selection/argument/safety floors. A supplemental, explicitly authorized
 current-production batch completed the ambiguity repeats and extensions, but the

@@ -1,9 +1,11 @@
-using System.Net;
+﻿using System.Net;
 using System.Net.Http.Json;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using MaiImageGenerator.Api.Services;
 using MaiImageGenerator.Shared.Data.DatabaseContext;
+using MaiImageGenerator.Web.Components;
 using MaiImageGenerator.Web.Models;
 using MaiImageGenerator.Web.Pages;
 using MaiImageGenerator.Web.Services;
@@ -44,7 +46,7 @@ public sealed partial class ComicPreparationWorkshopTests
             return Task.FromResult(WorkshopApi.Json(ComicPacingService.Derive(project, 4, 2)));
         };
         await using var workshop = await WorkshopRenderer.OpenAsync(api);
-        await workshop.ClickAsync("2. Storyboard");
+        await workshop.ToolAsync("Brouillon du storyboard");
         Assert.Equal(0, reads);
         await workshop.EditAsync("Saved opening", "Keep this unsaved edit");
         await workshop.ClickAsync("Proposer des variantes de rythme");
@@ -84,11 +86,11 @@ public sealed partial class ComicPreparationWorkshopTests
 
         await workshop.ClickAsync("Écarter les variantes");
         Assert.DoesNotContain("Aperçu :", await workshop.TextAsync());
-        await workshop.ClickAsync("1. Histoire");
-        await workshop.ClickAsync("2. Storyboard");
+        await workshop.ToolAsync("Scénario");
+        await workshop.ToolAsync("Brouillon du storyboard");
         Assert.True(await workshop.HasInputAsync("Keep this unsaved edit"));
         await using var reopened = await WorkshopRenderer.OpenAsync(api);
-        await reopened.ClickAsync("2. Storyboard");
+        await reopened.ToolAsync("Brouillon du storyboard");
         Assert.Equal(1, reads);
         Assert.True(await reopened.HasInputAsync("Saved opening"));
         Assert.Contains("scénario v4 approuvés", await reopened.TextAsync());
@@ -149,7 +151,7 @@ public sealed partial class ComicPreparationWorkshopTests
         };
 
         await using var workshop = await WorkshopRenderer.OpenAsync(api);
-        await workshop.ClickAsync("2. Storyboard");
+        await workshop.ToolAsync("Brouillon du storyboard");
         await workshop.ClickAsync("Proposer des variantes de rythme");
         await workshop.ClickAsync("Rapide · 3 case(s)");
         const string apply = "Appliquer cette variante de rythme";
@@ -177,10 +179,10 @@ public sealed partial class ComicPreparationWorkshopTests
         {
             Assert.Contains("Storyboard v3", await workshop.TextAsync());
             Assert.DoesNotContain("scénario v4 approuvés", await workshop.TextAsync());
-            await workshop.ClickAsync("1. Histoire");
+            await workshop.ToolAsync("Scénario");
             Assert.Contains("Version 5 enregistrée", string.Join(' ', (await workshop.TextAsync())
                 .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)));
-            await workshop.ClickAsync("2. Storyboard");
+            await workshop.ToolAsync("Brouillon du storyboard");
             await workshop.ClickAsync("Annuler la dernière variante de rythme");
             Assert.Contains("Storyboard v4", await workshop.TextAsync());
             Assert.Contains("Aucune approbation antérieure", await workshop.TextAsync());
@@ -216,7 +218,7 @@ public sealed partial class ComicPreparationWorkshopTests
         };
         api.Editorial = (_, _, _) => Task.FromResult(WorkshopApi.Json(result));
         await using var workshop = await WorkshopRenderer.OpenAsync(api);
-        await workshop.ClickAsync("2. Storyboard");
+        await workshop.ToolAsync("Brouillon du storyboard");
         await workshop.ClickAsync("Proposer des variantes de rythme");
         if (fault is "geometry" or "stale")
         {
@@ -392,6 +394,7 @@ public sealed partial class ComicPreparationWorkshopTests
         {
             await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
             await workshop.OpenProjectAsync(api.OtherProjectId);
+            await workshop.ToolAsync("Scénario");
             Assert.Contains("Aucune préparation enregistrée.", await workshop.TextAsync());
         }
         finally { release.TrySetResult(); await accepting; }
@@ -436,9 +439,8 @@ public sealed partial class ComicPreparationWorkshopTests
         };
         await using var workshop = await WorkshopRenderer.OpenAsync(api);
         await workshop.OpenProjectAsync(api.ProjectId, api.BoardId);
+        await workshop.ToolAsync("Détails et traces IA");
         Assert.Equal(0, api.ImpactReads);
-        Assert.Equal(1, api.NarrationReads);
-        Assert.Contains("Case 1 sur 3. Scene 1.", await workshop.TextAsync());
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         api.BeforeImpactReturns = async token =>
@@ -494,8 +496,8 @@ public sealed partial class ComicPreparationWorkshopTests
         await using (var workshop = await WorkshopRenderer.OpenAsync(api))
         {
             Assert.Equal(0, api.ContinuityReads);
-            await workshop.ClickAsync("2. Storyboard");
-            await workshop.ClickAsync("Continuité");
+            await workshop.ToolAsync("Brouillon du storyboard");
+            await workshop.ToolAsync("Continuité");
             var text = await workshop.TextAsync();
             Assert.Contains("Avant la case", text);
             Assert.Contains("Après la case", text);
@@ -514,8 +516,8 @@ public sealed partial class ComicPreparationWorkshopTests
         }
 
         await using var reopened = await WorkshopRenderer.OpenAsync(api);
-        await reopened.ClickAsync("2. Storyboard");
-        await reopened.ClickAsync("Continuité");
+        await reopened.ToolAsync("Brouillon du storyboard");
+        await reopened.ToolAsync("Continuité");
         Assert.True(await reopened.HasInputAsync("Nightfall", tag: "input"));
         Assert.Contains(explanation, await reopened.TextAsync());
         await reopened.ClickAsync($"Modifier l’exception : {warningLocation} {movement}", byAccessibleName: true);
@@ -617,13 +619,9 @@ public sealed partial class ComicPreparationWorkshopTests
             [new(Guid.NewGuid(), 1, panelId, 1, LetteringKind.Speech, "Où sont les clés ?",
                 new(75, 40, 620, 220), LetteringFont.SansSerif, 40, new("guide", 500, 300))]);
         const string revised = "Où sont les clés ?\nLe gardien les a trouvées.";
-        await using (var workshop = await WorkshopRenderer.OpenAsync(api))
+        await using (var workshop = await WorkshopRenderer.OpenAsync(api, lettering: true))
         {
-            await workshop.OpenProjectAsync(api.ProjectId, api.BoardId);
-            Assert.Equal(0, api.LetteringReads);
-            Assert.Equal(1, api.NarrationReads);
-            Assert.Contains("Case 1 sur 3. Scene 1.", await workshop.TextAsync());
-            await workshop.ClickAsync("Ouvrir le lettrage");
+            Assert.Equal(1, api.LetteringReads);
             Assert.Contains("Aucun calque enregistré.", await workshop.TextAsync());
             await workshop.ClickAsync("Importer les dialogues approuvés");
             await workshop.EditAsync("Où sont les clés ?", revised);
@@ -640,14 +638,10 @@ public sealed partial class ComicPreparationWorkshopTests
         Assert.Equal(new[] { "Épilogue", revised }, api.Lettering.Layer!.Blocks.Select(block => block.Text));
         Assert.Equal(105, api.Lettering.Layer.Blocks[1].Box.X);
         Assert.Equal(new LetteringSpeakerAnchor("guide", 500, 300), api.Lettering.Layer.Blocks[1].Anchor);
-        await using var reopened = await WorkshopRenderer.OpenAsync(api);
-        await reopened.OpenProjectAsync(api.ProjectId, api.BoardId);
-        await reopened.ClickAsync("Ouvrir le lettrage");
+        await using var reopened = await WorkshopRenderer.OpenAsync(api, lettering: true);
         Assert.True(await reopened.HasInputAsync(revised));
         Assert.True(await reopened.HasInputAsync("105", "input", "onchange"));
         await reopened.EditAsync(revised, "Mon brouillon doit rester.");
-        await reopened.ClickAsync("1. Histoire");
-        await reopened.ClickAsync("3. Résultat");
         Assert.True(await reopened.HasInputAsync("Mon brouillon doit rester."));
         api.Lettering = api.Lettering with { Layer = api.Lettering.Layer with { Revision = 2 } };
         await reopened.ClickAsync("Enregistrer le lettrage");
@@ -662,19 +656,25 @@ public sealed partial class ComicPreparationWorkshopTests
     {
         public readonly Guid ProjectId = Guid.NewGuid(), OtherProjectId = Guid.NewGuid(), StageId = Guid.NewGuid();
         public readonly Guid BoardId = Guid.NewGuid();
+        public readonly Probe Probe = new();
         public readonly List<string> Commands = [];
+        public ProjectType Kind = ProjectType.Comic;
+        // The shape the API returns for a book that never had a plan: Pending, not generating, no chapters.
+        public BookPlanResponse BookPlan = new(GenerationStatus.Pending, false, null, []);
+        public readonly List<GenerateBookPlanRequest> PlanRequests = [];
+        public readonly List<CreateBoardRequest> BoardRequests = [];
+        public readonly List<CreateProjectScaffoldRequest> ScaffoldRequests = [];
+        public readonly Guid ScaffoldId = Guid.NewGuid();
+        public HttpStatusCode? CreateBoardError, PlanError, ScaffoldError;
+        public Func<CreateProjectScaffoldRequest, ProjectScaffoldResponse>? ScaffoldResult;
+        public int ScriptReads, BibleReads;
+        public Func<GenerateBookPlanRequest, BookPlanResponse>? PlanResult;
         public ComicScriptDraft? Script;
         public string? KickoffState;
-        public string? KickoffReason;
         public string ExpectedKickoffIdea = "A lantern guide.";
-        public bool KickoffApplied, HasBoards = true, FailGuidedSubmission;
-        public HttpStatusCode? CreateProjectError, KickoffStartError;
-        public Exception? CreateProjectException, KickoffStartException;
-        public int ProjectCreates;
-        public bool ConflictOnApply;
+        public bool KickoffApplied, HasBoards = true;
         public List<ProjectCharacterResponse> ProjectCharacters = [];
         public ComicStoryboardWorkspace? KickoffStoryboard;
-        public TaskCompletionSource? KickoffSubmissionGate;
         public Func<HttpRequestMessage, string, CancellationToken, Task<HttpResponseMessage>>? Editorial;
         public SharedData.ProjectDocument? PacingProject;
         public Func<ContinuityApi.ComicStoryboardWorkspace, ContinuityApi.ComicStoryboardWorkspace>? StoryboardResult;
@@ -690,7 +690,7 @@ public sealed partial class ComicPreparationWorkshopTests
         public volatile string? State;
         public bool LoseSubmissionResponse;
         public int StoryboardReads;
-        public Func<CancellationToken, Task>? BeforeSubmissionReturns, BeforeStatusReturns, BeforeImpactReturns, BeforeBoardsReturns;
+        public Func<CancellationToken, Task>? BeforeSubmissionReturns, BeforeStatusReturns, BeforeImpactReturns;
         private readonly DateTimeOffset deadline = DateTimeOffset.UtcNow.AddMinutes(5);
         private int stageRevision;
 
@@ -707,7 +707,7 @@ public sealed partial class ComicPreparationWorkshopTests
 
         private object? KickoffStage() => KickoffState is not { } state ? null : new
         {
-            Id = StageId, ScriptRevision = 0, State = state, Reason = KickoffReason, Deadline = deadline,
+            Id = StageId, ScriptRevision = 0, State = state, Reason = (string?)null, Deadline = deadline,
             AppliedAt = KickoffApplied ? DateTimeOffset.UnixEpoch : (DateTimeOffset?)null,
             Template = BoardTemplate.Standard,
             Proposal = state == "Completed" ? MakeScript(0) : null
@@ -716,6 +716,16 @@ public sealed partial class ComicPreparationWorkshopTests
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (request.Method == HttpMethod.Post && path == "/api/generations/scaffold")
+            {
+                var scaffold = Assert.IsType<CreateProjectScaffoldRequest>(
+                    await request.Content!.ReadFromJsonAsync<CreateProjectScaffoldRequest>(token));
+                ScaffoldRequests.Add(scaffold);
+                if (ScaffoldError is { } scaffoldError) return new(scaffoldError) { Content = new StringContent("The scenes could not be proposed.") };
+                return Json(ScaffoldResult?.Invoke(scaffold) ?? new ProjectScaffoldResponse("Scaffold title", "Scaffold description",
+                    "Scaffold context", Enumerable.Range(1, scaffold.PanelCount).Select(number => $"Proposed scene {number}").ToArray(),
+                    null, ScaffoldId));
+            }
             if (request.Method == HttpMethod.Get && path == "/api/speech/capabilities")
                 return Json(new SpeechCapabilities(new(false, 300), new(true, ["fr-FR"])));
             if (request.Method == HttpMethod.Get && path == $"/api/generations/{BoardId:D}")
@@ -723,15 +733,6 @@ public sealed partial class ComicPreparationWorkshopTests
                     BoardTemplate.Storyline, [], GenerationStatus.Completed, 3, 3,
                     Enumerable.Range(1, 3).Select(number => new PanelGenerationResponse(number, $"Scene {number}", [],
                         PanelGenerationStatus.Completed, null, null, null)).ToArray(), null, null));
-            if (request.Method == HttpMethod.Post && path == "/api/projects")
-            {
-                ProjectCreates++;
-                if (CreateProjectException is not null) throw CreateProjectException;
-                if (CreateProjectError is { } createError)
-                    return new(createError) { Content = new StringContent("The project could not be created.") };
-                return Json(new ProjectResponse(ProjectId, "Lantern", "Ligne claire.", ProjectType.Comic, "A lantern guide.",
-                    DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, []));
-            }
             var otherProject = $"/api/projects/{OtherProjectId:D}";
             var isOtherProject = path.StartsWith(otherProject, StringComparison.Ordinal);
             var project = isOtherProject ? otherProject : $"/api/projects/{ProjectId:D}";
@@ -744,10 +745,24 @@ public sealed partial class ComicPreparationWorkshopTests
             {
                 case ("GET", ""):
                     return Json(new ProjectResponse(isOtherProject ? OtherProjectId : ProjectId,
-                        "Lantern", null, ProjectType.Comic, "A lantern guide.",
+                        "Lantern", null, Kind, "A lantern guide.",
                         DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, ProjectCharacters));
+                case ("GET", "/book/plan") when !isOtherProject:
+                    return Json(BookPlan);
+                case ("POST", "/book/plan/generate") when !isOtherProject:
+                    var plan = Assert.IsType<GenerateBookPlanRequest>(await request.Content!.ReadFromJsonAsync<GenerateBookPlanRequest>(token));
+                    PlanRequests.Add(plan);
+                    if (PlanError is { } planError) return new(planError) { Content = new StringContent("The plan could not be requested.") };
+                    return Json(BookPlan = PlanResult?.Invoke(plan) ?? BookPlan with { Status = GenerationStatus.Pending, IsGenerating = true });
+                case ("POST", "/boards") when !isOtherProject:
+                    var created = Assert.IsType<CreateBoardRequest>(await request.Content!.ReadFromJsonAsync<CreateBoardRequest>(token));
+                    BoardRequests.Add(created);
+                    if (CreateBoardError is { } boardError) return new(boardError) { Content = new StringContent("The board could not be created.") };
+                    return Json(new GenerationResponse(Guid.NewGuid(), created.Title, null, null, DateTimeOffset.UnixEpoch, created.RewritePrompt,
+                        created.Template, [], GenerationStatus.Pending, created.Panels.Count, 0,
+                        created.Panels.Select((panel, index) => new PanelGenerationResponse(index + 1, panel.Prompt, [],
+                            PanelGenerationStatus.Pending, null, null, null)).ToArray(), null, null, ProjectId: ProjectId));
                 case ("GET", "/boards"):
-                    if (BeforeBoardsReturns is not null) await BeforeBoardsReturns(token);
                     return Json(HasBoards ? new[] { new GenerationSummaryResponse(BoardId, "Legacy board",
                         DateTimeOffset.UnixEpoch, GenerationStatus.Completed, null) } : []);
                 case ("GET", _) when !isOtherProject && suffix == $"/boards/{BoardId:D}/lettering":
@@ -775,10 +790,12 @@ public sealed partial class ComicPreparationWorkshopTests
                         ? Json(Assert.IsType<VisualBibleImpact>(Impact))
                         : new(ImpactStatus);
                 case ("GET", "/comic-script"):
+                    if (!isOtherProject) ScriptReads++;
                     return Script is null || isOtherProject ? new(HttpStatusCode.NoContent) : Json(Script);
                 case (_, "/comic-continuity" or "/comic-continuity/decision"):
                     return await ContinuityAsync(request, suffix, token);
                 case ("GET", "/visual-bible"):
+                    BibleReads++;
                     return Json(Bible);
                 case ("PUT", "/visual-bible"):
                     var edit = (await request.Content!.ReadFromJsonAsync<SaveVisualBibleRequest>(token))!;
@@ -798,16 +815,9 @@ public sealed partial class ComicPreparationWorkshopTests
                     var kickoff = await request.Content!.ReadFromJsonAsync<JsonElement>(token);
                     Assert.Equal(1, kickoff.GetProperty("schemaVersion").GetInt32());
                     Assert.Equal(ExpectedKickoffIdea, kickoff.GetProperty("idea").GetString());
-                    if (KickoffStartException is not null) throw KickoffStartException;
-                    if (KickoffStartError is { } kickoffError)
-                        return new(kickoffError) { Content = JsonContent.Create(
-                            new { detail = "The preparation brief and project context are too long." },
-                            mediaType: new System.Net.Http.Headers.MediaTypeHeaderValue("application/problem+json")) };
                     KickoffState = "Queued";
-                    if (KickoffSubmissionGate is not null) await KickoffSubmissionGate.Task.WaitAsync(token);
                     return Json(KickoffStage(), HttpStatusCode.Accepted);
                 case ("POST", _) when suffix == $"/comic-preparation/kickoff/{StageId:D}/apply":
-                    if (ConflictOnApply) return new(HttpStatusCode.Conflict);
                     KickoffApplied = true;
                     Script = MakeScript(1);
                     foreach (var panel in Script.Scenes[0].Panels)
@@ -843,7 +853,6 @@ public sealed partial class ComicPreparationWorkshopTests
                     Assert.Equal(KickoffStoryboard!.Draft!.Approval!.ApprovalId, guided.ApprovalId);
                     Assert.Equal(1, guided.ScriptRevision);
                     Assert.Equal(1, guided.StoryboardRevision);
-                    if (FailGuidedSubmission) return new(HttpStatusCode.InternalServerError);
                     HasBoards = true;
                     return Json(new GenerationResponse(BoardId, "Lantern", null, null, DateTimeOffset.UnixEpoch, false,
                         BoardTemplate.Standard, [], GenerationStatus.Pending, 6, 0, [], null, null));
@@ -877,6 +886,7 @@ public sealed partial class ComicPreparationWorkshopTests
                         var source = ComicStoryboardService.Read(pacingProject)!;
                         return Json(StoryboardResult?.Invoke(source) ?? source);
                     }
+                    if (Script is null) return new(HttpStatusCode.NoContent);
                     var saved = Assert.IsType<ComicScriptDraft>(Script);
                     var panels = saved.Scenes.SelectMany(scene => scene.Panels.Select(panel =>
                         new ComicStoryboardSourcePanel(scene.Id, panel.Id, scene.Order, panel.Order, null, null))).ToArray();
@@ -890,6 +900,7 @@ public sealed partial class ComicPreparationWorkshopTests
 
         private async Task<HttpResponseMessage> ContinuityAsync(HttpRequestMessage request, string suffix, CancellationToken token)
         {
+            if (Continuity is null && request.Method == HttpMethod.Get) return new(HttpStatusCode.NoContent);
             var fixture = Assert.IsType<ComicContinuityTests.Fixture>(Continuity);
             if (request.Method == HttpMethod.Get)
             {
@@ -928,34 +939,65 @@ public sealed partial class ComicPreparationWorkshopTests
         : Renderer(services, services.GetRequiredService<ILoggerFactory>())
     {
         private int root;
+        private Guid projectId;
+        private Guid? boardId;
+        private bool locked;
         private TaskCompletionSource updated = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public override Dispatcher Dispatcher { get; } = Dispatcher.CreateDefault();
 
-        public static async Task<WorkshopRenderer> OpenAsync(WorkshopApi api, bool wizard = false)
+        public static async Task<WorkshopRenderer> OpenAsync(WorkshopApi api, bool lettering = false, bool openFirstTool = true)
         {
             var client = new HttpClient(api, disposeHandler: false) { BaseAddress = new("https://workshop.test") };
             var services = new ServiceCollection().AddLogging()
-                .AddSingleton(_ => client).AddSingleton<GenerationApiClient>().AddSingleton<StoryDraftState>()
+                .AddSingleton(_ => client).AddSingleton<GenerationApiClient>()
                 .AddSingleton<SpeechApiClient>().AddSingleton<DictationSession>()
                 .AddSingleton<NavigationManager, TestNavigation>().AddSingleton<IAccessTokenProvider, NoTokenProvider>()
                 .AddSingleton<IConfiguration>(new ConfigurationBuilder().Build()).AddSingleton<IJSRuntime, NoJsRuntime>()
-                .AddSingleton<NotificationService>().AddSingleton<DialogService>().BuildServiceProvider();
+                .AddSingleton<NotificationService>().AddSingleton<DialogService>().AddSingleton(api.Probe).BuildServiceProvider();
             var renderer = new WorkshopRenderer(services)
             {
                 ElementReferenceContext = new WebElementReferenceContext(services.GetRequiredService<IJSRuntime>())
             };
             await renderer.Dispatcher.InvokeAsync(async () =>
             {
-                renderer.root = renderer.AssignRootComponentId(renderer.InstantiateComponent(wizard ? typeof(Create) : typeof(Workshop)));
-                if (wizard) await renderer.RenderRootComponentAsync(renderer.root);
-                else await renderer.OpenProjectAsync(api.ProjectId);
+                renderer.root = renderer.AssignRootComponentId(renderer.InstantiateComponent(lettering ? typeof(LetteringWorkshop) : typeof(Workshop)));
+                await renderer.OpenProjectAsync(api.ProjectId, lettering ? api.BoardId : null);
             });
+            // The author opens the scenario tool first, as the Studio's script work begins.
+            if (!lettering && openFirstTool) await renderer.ToolAsync("Scénario");
             return renderer;
         }
 
-        public Task OpenProjectAsync(Guid projectId, Guid? boardId = null) => Dispatcher.InvokeAsync(() => RenderRootComponentAsync(root,
-            ParameterView.FromDictionary(new Dictionary<string, object?>
-            { [nameof(Home.ProjectId)] = projectId, [nameof(Home.BoardId)] = boardId })));
+        public Task OpenProjectAsync(Guid projectId, Guid? boardId = null) => Dispatcher.InvokeAsync(() =>
+        {
+            this.projectId = projectId;
+            this.boardId = boardId;
+            return RenderRootComponentAsync(root, RootParameters());
+        });
+
+        // Locks or releases the tools exactly as the Studio does while an assistant request runs.
+        public Task LockAsync(bool locked) => Dispatcher.InvokeAsync(() =>
+        {
+            this.locked = locked;
+            return RenderRootComponentAsync(root, RootParameters());
+        });
+
+        private ParameterView RootParameters() => ParameterView.FromDictionary(new Dictionary<string, object?>
+        {
+            [nameof(Workshop.ProjectId)] = projectId, [nameof(Workshop.BoardId)] = boardId, [nameof(Workshop.Locked)] = locked
+        });
+
+        // Opens an author tool by its button (which may carry an unsaved-work suffix); an already open tool stays open.
+        public Task ToolAsync(string label) => Dispatcher.InvokeAsync(() =>
+        {
+            var attributes = Assert.Single(Controls("button", label, startsWith: true), fields =>
+                fields.Any(field => field.AttributeName == "aria-controls" && field.AttributeValue?.ToString()?.StartsWith("author-tool-", StringComparison.Ordinal) == true));
+            if (attributes.Any(field => field.AttributeName == "aria-pressed" && Equals(field.AttributeValue?.ToString(), "true")))
+                return Task.CompletedTask;
+            Assert.DoesNotContain(attributes, field => field.AttributeName == "disabled");
+            return DispatchEventAsync(attributes.Single(field => field.AttributeName == "onclick").AttributeEventHandlerId,
+                null, new MouseEventArgs());
+        });
 
         public Task ClickAsync(string label, bool allowDisabled = false, bool byAccessibleName = false, bool startsWith = false) => Dispatcher.InvokeAsync(() =>
         {
@@ -971,6 +1013,26 @@ public sealed partial class ComicPreparationWorkshopTests
             DispatchEventAsync(Assert.Single(Input(currentValue, tag, eventName)).Single(field => field.AttributeName == eventName).AttributeEventHandlerId,
                 null, new ChangeEventArgs { Value = newValue }));
 
+        public Task SetByIdAsync(string id, object value, string eventName = "oninput") => Dispatcher.InvokeAsync(() =>
+        {
+            var attributes = Assert.Single(Elements(), fields => fields.Any(field => field.AttributeName == "id" && Equals(field.AttributeValue?.ToString(), id)));
+            Assert.DoesNotContain(attributes, field => field.AttributeName == "disabled");
+            return DispatchEventAsync(attributes.Single(field => field.AttributeName == eventName).AttributeEventHandlerId,
+                null, new ChangeEventArgs { Value = value });
+        });
+        public Task<string?> ValueByIdAsync(string id) => Dispatcher.InvokeAsync(() =>
+            Assert.Single(Elements(), fields => fields.Any(field => field.AttributeName == "id" && Equals(field.AttributeValue?.ToString(), id)))
+                .FirstOrDefault(field => field.AttributeName == "value").AttributeValue?.ToString());
+        public Task<bool> HasIdAsync(string id) => Dispatcher.InvokeAsync(() =>
+            Elements().Any(fields => fields.Any(field => field.AttributeName == "id" && Equals(field.AttributeValue?.ToString(), id))));
+        public Task<bool> CheckedByIdAsync(string id) => Dispatcher.InvokeAsync(() =>
+            Assert.Single(Elements(), fields => fields.Any(field => field.AttributeName == "id" && Equals(field.AttributeValue?.ToString(), id)))
+                .Any(field => field.AttributeName == "checked" && Equals(field.AttributeValue, true)));
+        public Task<bool> IsToolVisibleAsync(string label) => Dispatcher.InvokeAsync(() => Elements().Any(fields =>
+            fields.Any(field => field.AttributeName == "role" && Equals(field.AttributeValue?.ToString(), "region")) &&
+            fields.Any(field => field.AttributeName == "aria-label" && Equals(field.AttributeValue?.ToString(), label)) &&
+            fields.All(field => field.AttributeName != "hidden")));
+
         public Task<bool> HasInputAsync(string value, string tag = "textarea", string eventName = "oninput") =>
             Dispatcher.InvokeAsync(() => Input(value, tag, eventName).Any());
         public Task<bool> HasButtonAsync(string label) => Dispatcher.InvokeAsync(() => Controls("button", label).Any());
@@ -985,6 +1047,8 @@ public sealed partial class ComicPreparationWorkshopTests
                 null, new ChangeEventArgs { Value = value });
         });
         public Task<string> TextAsync() => Dispatcher.InvokeAsync(Text);
+        // Razor text with inline values renders as several frames; collapse the joins for phrase assertions.
+        public Task<string> FlatTextAsync() => Dispatcher.InvokeAsync(() => Regex.Replace(Text(), @"\s+", " "));
         public Task<string?> NavigateUriAsync() => Dispatcher.InvokeAsync(() => (string?)services.GetRequiredService<NavigationManager>().Uri);
         public Task RefreshRootAsync() => Dispatcher.InvokeAsync(() => RenderRootComponentAsync(root));
         public Task<(string Text, string? Style)[]> ListItemsAsync(string name) => Dispatcher.InvokeAsync(() =>
@@ -1015,6 +1079,17 @@ public sealed partial class ComicPreparationWorkshopTests
         private IEnumerable<RenderTreeFrame[]> Input(string value, string tag, string eventName) => Controls(tag)
             .Where(attributes => attributes.Any(field => field.AttributeName == "value" && field.AttributeValue?.ToString() == value) &&
                 attributes.Any(item => item.AttributeName == eventName));
+
+        private IEnumerable<RenderTreeFrame[]> Elements()
+        {
+            var frames = Frames(root).ToArray();
+            for (var index = 0; index < frames.Length; index++)
+            {
+                if (frames[index].FrameType != RenderTreeFrameType.Element) continue;
+                yield return frames.Skip(index + 1).Take(frames[index].ElementSubtreeLength - 1)
+                    .TakeWhile(item => item.FrameType == RenderTreeFrameType.Attribute).ToArray();
+            }
+        }
 
         private IEnumerable<RenderTreeFrame[]> Controls(string tag, string? label = null, bool startsWith = false)
         {
@@ -1069,9 +1144,70 @@ public sealed partial class ComicPreparationWorkshopTests
     }
 #pragma warning restore BL0006
 
-    public sealed class Workshop : Home
+    // What the Studio page would observe from the mounted tools.
+    public sealed class Probe
     {
-        protected override Task OnInitializedAsync() => Task.CompletedTask;
+        public readonly List<GenerationResponse> Boards = [];
+        public readonly List<bool> Dirty = [];
+        public int Changes;
+    }
+
+    // The same focused tool host the Studio page mounts, loaded from the same owner-scoped API calls.
+    public sealed class Workshop : ComponentBase
+    {
+        [Inject] private GenerationApiClient Client { get; set; } = default!;
+        [Inject] private Probe Seen { get; set; } = default!;
+        [Parameter] public Guid ProjectId { get; set; }
+        [Parameter] public Guid? BoardId { get; set; }
+        [Parameter] public bool Locked { get; set; }
+        private ProjectResponse? project;
+        private GenerationResponse? board;
+        private (Guid Project, Guid? Board)? loaded;
+
+        protected override async Task OnParametersSetAsync()
+        {
+            var requested = (ProjectId, BoardId);
+            if (loaded == requested && project is not null) return;
+            if (loaded?.Project != ProjectId) project = null;
+            loaded = requested;
+            var loadedProject = project ?? await Client.GetProjectAsync(ProjectId, default);
+            var loadedBoard = BoardId is { } id ? await Client.GetAsync(id, default) : null;
+            if (loaded != requested) return;
+            project = loadedProject;
+            board = loadedBoard;
+        }
+
+        protected override void BuildRenderTree(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder)
+        {
+            if (project is null) return;
+            builder.OpenComponent<StudioAuthorTools>(0);
+            builder.SetKey(project.ProjectId);
+            builder.AddAttribute(1, nameof(StudioAuthorTools.Project), project);
+            builder.AddAttribute(2, nameof(StudioAuthorTools.Board), board);
+            builder.AddAttribute(3, nameof(StudioAuthorTools.DirtyChanged),
+                EventCallback.Factory.Create<bool>(this, value => Seen.Dirty.Add(value)));
+            builder.AddAttribute(4, nameof(StudioAuthorTools.Changed), EventCallback.Factory.Create(this, () => Seen.Changes++));
+            builder.AddAttribute(5, nameof(StudioAuthorTools.BoardSubmitted),
+                EventCallback.Factory.Create<GenerationResponse>(this, submitted => Seen.Boards.Add(submitted)));
+            builder.AddAttribute(6, nameof(StudioAuthorTools.Locked), Locked);
+            builder.CloseComponent();
+        }
+    }
+
+    public sealed class LetteringWorkshop : ComponentBase
+    {
+        [Parameter] public Guid ProjectId { get; set; }
+        [Parameter] public Guid? BoardId { get; set; }
+        [Parameter] public bool Locked { get; set; }
+
+        protected override void BuildRenderTree(Microsoft.AspNetCore.Components.Rendering.RenderTreeBuilder builder)
+        {
+            builder.OpenComponent<BoardLetteringEditor>(0);
+            builder.AddAttribute(1, nameof(BoardLetteringEditor.LoadOnOpen), true);
+            builder.AddAttribute(2, nameof(BoardLetteringEditor.ProjectId), ProjectId);
+            builder.AddAttribute(3, nameof(BoardLetteringEditor.BoardId), BoardId!.Value);
+            builder.CloseComponent();
+        }
     }
 
     private sealed class TestNavigation : NavigationManager

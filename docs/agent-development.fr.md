@@ -65,7 +65,7 @@ Les étiquettes ne sélectionnent pas automatiquement les spécialistes. Ce dép
 
 Exemple de tâche, volontairement en anglais :
 
-> Preserve the selected scene when a different scene's generated image arrives. Cover partial progress while another image download is pending, preserve explicit API error handling, update the functional guide if behavior changes, and report focused rendering tests. Do not deploy or call live models.
+> Preserve the selected panel in the Studio when a different panel's generated image arrives. Cover partial progress while another image download is pending, preserve explicit API error handling, update the functional guide if behavior changes, and report focused rendering tests. Do not deploy or call live models.
 
 ## Personnalisation GitHub et locale
 

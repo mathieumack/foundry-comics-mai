@@ -1,0 +1,25 @@
+@using MaiImageGenerator.Web.Models
+
+<section class="surface" aria-labelledby="book-traces-heading">
+    <h2 id="book-traces-heading" tabindex="-1">Détails et traces IA</h2>
+    <p class="hint">Lecture seule : provenance des requêtes du plan, du texte et des illustrations. Cette zone ne relance et ne modifie rien.</p>
+    @if (Plan is null || Plan.Chapters.Count == 0 && Plan.Traces is not { Count: > 0 })
+    {
+        <p>Aucune requête enregistrée pour ce livre.</p>
+    }
+    else
+    {
+        <AiTraceMetadata Traces="Plan.Traces" Label="Requêtes du plan du livre" />
+        @foreach (var chapter in Plan.Chapters.OrderBy(item => item.Number))
+        {
+            <h3>Chapitre @chapter.Number · @chapter.Title</h3>
+            <AiTraceMetadata Traces="chapter.ProseTraces" Label="@($"Requêtes du récit du chapitre {chapter.Number}")" />
+            <AiTraceMetadata Traces="chapter.ImageTraces" Label="@($"Requêtes de l’illustration du chapitre {chapter.Number}")" />
+        }
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public ProjectResponse Project { get; set; } = default!;
+    [Parameter] public BookPlanResponse? Plan { get; set; }
+}

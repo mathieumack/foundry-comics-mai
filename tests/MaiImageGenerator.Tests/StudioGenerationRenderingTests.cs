@@ -84,6 +84,79 @@ public sealed class StudioGenerationRenderingTests
     }
 
     [Fact]
+    public async Task OverLimitVisualEntries_AreChosenAndSavedByTheAuthor_BeforeConfirmationCanStartAnything()
+    {
+        await using var fixture = new Fixture();
+        var need = OverLimitNeed();
+        fixture.Api.Statuses.Add(Status() with { VisualSelection = need });
+        var root = await fixture.Render();
+        var html = await fixture.Html(root);
+        Assert.Contains("Choisir les entrées visuelles (1 case(s) concernée(s))", html);
+        Assert.Contains("Plus de 4 entrées de la bible visuelle", html);
+        Assert.Equal(6, Count(html, "type=\"checkbox\""));
+        Assert.Matches(@"disabled[^>]*>Confirmer et lancer</button>", html);
+        Assert.Matches(@"disabled[^>]*>Enregistrer le choix des entrées visuelles</button>", html);
+        Assert.Empty(fixture.Api.Writes);
+
+        foreach (var option in need.Panels[0].Options)
+            await fixture.OnUi(() => fixture.ToggleVisualEntry(need.Panels[0], option.Id));
+        html = await fixture.Html(root);
+        Assert.Contains("Case 1 · 4 / 4 entrée(s) choisie(s)", html);
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(html, @"<input type=""checkbox""[^>]*disabled").Count); // The two unchosen entries lock at four.
+        Assert.Matches(@"disabled[^>]*>Confirmer et lancer</button>", html);
+        Assert.Empty(fixture.Api.Writes);
+
+        await fixture.OnUi(() => fixture.SaveVisualSelection(need));
+        var write = Assert.Single(fixture.Api.Writes);
+        Assert.Equal(HttpMethod.Put, write.Method);
+        Assert.EndsWith("/visual-selection", write.Path);
+        Assert.Equal(3, write.Body!.Value.GetProperty("bibleRevision").GetInt32());
+        var saved = write.Body.Value.GetProperty("panels")[0].GetProperty("entryIds").EnumerateArray().Select(id => id.GetGuid()).ToArray();
+        Assert.Equal(need.Panels[0].Options.Take(4).Select(option => option.Id), saved);
+        html = await fixture.Html(root);
+        Assert.Contains("Choix enregistré : vous pouvez confirmer.", html);
+        Assert.DoesNotMatch(@"disabled[^>]*>Confirmer et lancer</button>", html);
+        Assert.DoesNotContain(fixture.Api.Writes, item => item.Path.EndsWith("/confirm-generation"));
+
+        await fixture.OnUi(() => fixture.Card.Confirm.InvokeAsync());
+        Assert.EndsWith("/confirm-generation", fixture.Api.Writes[^1].Path);
+        Assert.Equal(2, fixture.Api.Writes.Count);
+    }
+
+    [Fact]
+    public async Task RejectedVisualSelection_ShowsAnHonestErrorAndStillBlocksConfirmation()
+    {
+        await using var fixture = new Fixture { Api = { SelectionRejected = true } };
+        var need = OverLimitNeed();
+        fixture.Api.Statuses.Add(Status() with { VisualSelection = need });
+        var root = await fixture.Render();
+        foreach (var option in need.Panels[0].Options.Take(2))
+            await fixture.OnUi(() => fixture.ToggleVisualEntry(need.Panels[0], option.Id));
+        await fixture.OnUi(() => fixture.SaveVisualSelection(need));
+
+        var html = await fixture.Html(root);
+        Assert.Contains("Choix non enregistré. Aucune opération n'a démarré.", html);
+        Assert.Contains("choisissez et enregistrez les entrées visuelles", html);
+        Assert.Matches(@"disabled[^>]*>Confirmer et lancer</button>", html);
+        Assert.DoesNotContain(fixture.Api.Writes, item => item.Path.EndsWith("/confirm-generation"));
+    }
+
+    [Fact]
+    public async Task PanelsWithinTheLimit_ShowNoVisualSelectionAndConfirmDirectly()
+    {
+        await using var fixture = new Fixture();
+        fixture.Api.Statuses.Add(Status());
+        var html = await fixture.Html(await fixture.Render());
+        Assert.DoesNotContain("Choisir les entrées visuelles", html);
+        Assert.DoesNotMatch(@"disabled[^>]*>Confirmer et lancer</button>", html);
+    }
+
+    private static StudioVisualSelectionNeed OverLimitNeed() => new(3, 4,
+        [new(PanelId, 1, Enumerable.Range(1, 6).Select(number => new StudioVisualEntryOption(
+            Guid.Parse($"b0000000-0000-0000-0000-00000000000{number}"), number % 2 == 0 ? VisualBibleKind.Location : VisualBibleKind.Prop,
+            $"Entry {number}")).ToArray(), [])]);
+
+    [Fact]
     public async Task PersistedProposal_IsOnlyIntent_UntilNativeAuthorConfirmation()
     {
         await using var fixture = new Fixture();
@@ -515,6 +588,47 @@ public sealed class StudioGenerationRenderingTests
         Assert.Empty(fixture.Api.Writes);
     }
 
+    [Fact]
+    public async Task AuthorTools_AreMountedUnderTheConversation_AndTheirDraftsUseTheNavigationGuard()
+    {
+        await using var fixture = new Fixture();
+        var root = await fixture.Render();
+        var html = await fixture.Html(root);
+        Assert.Contains("Outils de l'auteur", html);
+        foreach (var label in new[] { "Scénario", "Brouillon du storyboard", "Continuité", "Bible visuelle", "Planche libre", "Détails et traces IA" })
+            Assert.Contains($">{label}</button>", html);
+        Assert.False((bool)fixture.Property("HasUnsavedWork")!);
+
+        await fixture.Call("ToolsDirtyChanged", true);
+        Assert.True((bool)fixture.Property("HasUnsavedWork")!);
+        var blocked = NavigationContext();
+        var navigation = fixture.Call("BeforeNavigationAsync", blocked);
+        await fixture.CloseDialog(false);
+        await navigation;
+        Assert.True(NavigationPrevented(blocked));
+
+        await fixture.ChangeProject(Guid.NewGuid());
+        Assert.False((bool)fixture.Property("HasUnsavedWork")!);
+        Assert.Empty(fixture.Api.Writes);
+    }
+
+    [Fact]
+    public async Task BoardSubmittedFromAFocusedTool_IsTrackedOnlyForItsOwnProject()
+    {
+        await using var fixture = new Fixture();
+        await fixture.Render();
+        var fresh = FreshBoard() with { ProjectId = ProjectId };
+        fixture.Api.OtherBoards.Add(fresh);
+        await fixture.Call("ToolBoardSubmittedAsync", fresh);
+        Assert.Equal(fresh.GenerationId, ((GenerationResponse)fixture.Field("board")!).GenerationId);
+
+        var foreign = FreshBoard() with { ProjectId = Guid.NewGuid() };
+        await fixture.Call("ToolBoardSubmittedAsync", foreign);
+        Assert.Equal(fresh.GenerationId, ((GenerationResponse)fixture.Field("board")!).GenerationId);
+        Assert.DoesNotContain(fixture.Api.Reads, path => path.Contains(foreign.GenerationId.ToString("D")));
+        Assert.Empty(fixture.Api.Writes);
+    }
+
     private static LocationChangingContext NavigationContext() => new()
     {
         TargetLocation = "https://studio.test/projects", HistoryEntryState = null,
@@ -600,6 +714,14 @@ public sealed class StudioGenerationRenderingTests
             { [nameof(StudioGenerationCard.Status)] = status })));
         public Task<HtmlRootComponent> BeginRender() => renderer.Dispatcher.InvokeAsync(() => renderer.BeginRenderingComponent<AssistantStudio>(Parameters));
         public Task OnUi(Func<Task> action) => renderer.Dispatcher.InvokeAsync(action);
+        public Task ToggleVisualEntry(StudioVisualSelectionPanel panel, Guid entryId)
+        {
+            typeof(StudioGenerationCard).GetMethod("Toggle", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(Card, [panel, entryId, true]);
+            typeof(ComponentBase).GetMethod("StateHasChanged", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(Card, null);
+            return Task.CompletedTask;
+        }
+        public Task SaveVisualSelection(StudioVisualSelectionNeed need) =>
+            (Task)typeof(StudioGenerationCard).GetMethod("SaveSelection", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(Card, [need])!;
         public Task CloseDialog(bool value) => renderer.Dispatcher.InvokeAsync(() => services.GetRequiredService<DialogService>().Close(value));
         public Task ChangeProject(Guid id) => renderer.Dispatcher.InvokeAsync(() =>
             ((IComponent)Component).SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?>
@@ -650,7 +772,7 @@ public sealed class StudioGenerationRenderingTests
         public GenerationResponse? ConfirmationBoard;
         public List<GenerationResponse> OtherBoards { get; } = [];
         public bool HideOtherBoardSummaries;
-        public bool CommandFails, SelectionFails, CommitLostSelection, JournalFails, ApplyFails;
+        public bool CommandFails, SelectionFails, CommitLostSelection, JournalFails, ApplyFails, SelectionRejected;
         public StudioConversation? Conversation;
         public TaskCompletionSource? BlockOriginal;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
@@ -668,6 +790,19 @@ public sealed class StudioGenerationRenderingTests
                 if (panels) status = status with { Proposal = status.Proposal with { Images = 1, PanelIds = [PanelId], Commands = status.Proposal.Commands.Take(1).ToArray() } };
                 Statuses.Add(status);
                 return Json(status.Proposal);
+            }
+            if (path.EndsWith("/visual-selection"))
+            {
+                if (SelectionRejected) return new(HttpStatusCode.Conflict) { Content = JsonContent.Create(new { code = "visual_selection_invalid" }) };
+                var proposalId = Guid.Parse(path.Split('/')[^2]);
+                var at = Statuses.FindIndex(item => item.Proposal.Id == proposalId);
+                var picks = body!.Value.GetProperty("panels").EnumerateArray().ToDictionary(
+                    panel => panel.GetProperty("panelId").GetGuid(),
+                    panel => panel.GetProperty("entryIds").EnumerateArray().Select(id => id.GetGuid()).ToArray());
+                var need = Statuses[at].VisualSelection!;
+                Statuses[at] = Statuses[at] with { VisualSelection = need with { Panels = need.Panels
+                    .Select(panel => panel with { Selected = picks[panel.PanelId] }).ToArray() } };
+                return Json(Statuses[at]);
             }
             if (path.EndsWith("/confirm-generation") || path.EndsWith("/advance-generation"))
             {

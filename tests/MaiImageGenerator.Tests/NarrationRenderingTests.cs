@@ -2,19 +2,14 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Reflection;
 using System.Text.Json;
-using System.Collections;
 using MaiImageGenerator.Web.Components;
 using MaiImageGenerator.Web.Models;
-using MaiImageGenerator.Web.Pages;
 using MaiImageGenerator.Web.Services;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Web;
-using Microsoft.AspNetCore.Components.WebAssembly.Authentication;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.JSInterop;
-using Radzen;
 
 namespace MaiImageGenerator.Tests;
 
@@ -379,135 +374,6 @@ public sealed class NarrationRenderingTests
         Assert.Contains("Lecture de la case 2 sur 3.", await fixture.Html(root));
     }
 
-    [Theory]
-    [InlineData("empty", "Ce chapitre n'a pas encore de texte à lire.")]
-    [InlineData("unsaved", "Enregistrez vos modifications pour écouter la dernière version.")]
-    [InlineData("busy", "Une génération ou un enregistrement est en cours.")]
-    [InlineData("processing", "Une génération ou un enregistrement est en cours.")]
-    public async Task Book_RealEditorGatesNarrationAndOnlyTranscribesSavedProse(string scenario, string reason)
-    {
-        var narrationGets = 0;
-        var chapter = Chapter("one", 1) with
-        {
-            Prose = scenario == "empty" ? null : "Le texte enregistré.",
-            ProseStatus = scenario == "processing" ? GenerationStatus.Processing : GenerationStatus.Completed
-        };
-        var transcript = new NarrationPlanResponse("fr-FR", "saved-plan", [new(1, "Chapitre 1 sur 2. Le phare. Le texte enregistré.", "saved-unit")]);
-        using var http = Client((request, _) =>
-        {
-            Assert.Equal(HttpMethod.Get, request.Method); // No synthesis, including for unsaved/busy chapters.
-            var route = request.RequestUri!.AbsolutePath;
-            if (route.EndsWith("/capabilities")) return Task.FromResult(Capabilities());
-            if (route.EndsWith("/narration")) { narrationGets++; return Task.FromResult(Json(transcript)); }
-            if (route.EndsWith("/book/plan")) return Task.FromResult(Json(new BookPlanResponse(GenerationStatus.Completed, false, null, [chapter, Chapter("two", 2)])));
-            return Task.FromResult(Json(Project(ProjectType.Book)));
-        });
-        await using var fixture = new WorkshopFixture(http);
-        var root = await fixture.Render<Book>(new() { [nameof(Book.ProjectId)] = ProjectId });
-        var book = fixture.Components.OfType<Book>().Single();
-        if (scenario == "unsaved")
-        {
-            var draft = ((IEnumerable)PrivateField(book, "chapters")!).Cast<object>().First();
-            draft.GetType().GetProperty("Prose")!.SetValue(draft, "This unsaved text must not be narrated.");
-        }
-        if (scenario == "busy") SetPrivate(book, "isSaving", true);
-        await fixture.Rerender(book);
-        var html = await fixture.Html(root);
-        Assert.Contains("Écouter le chapitre", html);
-        Assert.Contains(reason, html);
-        var bar = html[html.IndexOf("<section class=\"narration\"", StringComparison.Ordinal)..];
-        bar = bar[..bar.IndexOf("</section>", StringComparison.Ordinal)];
-        Assert.Contains("disabled", bar);
-        Assert.DoesNotContain("illustration metadata must not be spoken", bar);
-        Assert.DoesNotContain("This unsaved text", bar);
-        Assert.Equal(scenario == "empty" ? 0 : 1, narrationGets);
-        if (scenario != "empty") Assert.Contains(transcript.Units[0].Text, bar);
-    }
-
-    [Fact]
-    public async Task Book_ChapterSwitchDisposesKeyedPlayerAndStopsLateAudio()
-    {
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var http = Client(async (request, _) =>
-        {
-            var route = request.RequestUri!.AbsolutePath;
-            if (request.Method == HttpMethod.Post) { entered.SetResult(); await release.Task; return Audio(); }
-            if (route.EndsWith("/capabilities")) return Capabilities();
-            if (route.EndsWith("/narration")) return Json(Plan);
-            if (route.EndsWith("/book/plan")) return Json(new BookPlanResponse(GenerationStatus.Completed, false, null, [Chapter("one", 1), Chapter("two", 2)]));
-            return Json(Project(ProjectType.Book));
-        });
-        await using var fixture = new WorkshopFixture(http);
-        var root = await fixture.Render<Book>(new() { [nameof(Book.ProjectId)] = ProjectId });
-        var oldBar = fixture.Components.OfType<NarrationBar>().Single();
-        await fixture.Call(oldBar, "OnAfterRenderAsync", false);
-        await fixture.Call(oldBar, "ToggleAsync");
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        var book = fixture.Components.OfType<Book>().Single();
-        await fixture.Call(book, "SelectChapter", "two");
-        await fixture.Rerender(book);
-        Assert.Contains("id=\"chapter-narration-two-transcript\"", await fixture.Html(root));
-        Assert.Contains("maiNarration.dispose", fixture.Js.Calls);
-        release.SetResult();
-        Assert.Equal(0, fixture.Js.PlayCount);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Home_RealResultPanelAndViewerImagesReferenceTheirOwnTranscript(bool legacy)
-    {
-        var board = new GenerationResponse(BoardId, "La porte", null, null, DateTimeOffset.UnixEpoch, false,
-            BoardTemplate.Standard, [], GenerationStatus.Completed, 2, 2,
-            [
-                new(1, "Author prompt.", [], PanelGenerationStatus.Completed, null, new($"api/generations/{BoardId}/panels/1", UriKind.Relative), null),
-                new(2, "Other author prompt.", [], PanelGenerationStatus.Completed, null, new($"api/generations/{BoardId}/panels/2", UriKind.Relative), null)
-            ], new($"api/generations/{BoardId}/board", UriKind.Relative), null);
-        using var http = Client((request, _) =>
-        {
-            var route = request.RequestUri!.AbsolutePath;
-            if (route.EndsWith("/capabilities")) return Task.FromResult(Capabilities());
-            if (route.EndsWith("/narration")) return Task.FromResult(Json(Plan));
-            if (route.Contains("/panels/") || route.EndsWith("/board"))
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([1]) { Headers = { ContentType = new("image/png") } } });
-            if (route.EndsWith("/boards")) return Task.FromResult(Json(new[] { new GenerationSummaryResponse(BoardId, board.Title, board.CreatedAt, board.Status, null) }));
-            if (route.EndsWith("/" + BoardId)) return Task.FromResult(Json(board));
-            if (route.EndsWith("/" + ProjectId)) return Task.FromResult(Json(Project(ProjectType.Comic)));
-            if (route == "/api/projects") return Task.FromResult(Json(new[] { Project(ProjectType.Comic) }));
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
-        });
-        await using var fixture = new WorkshopFixture(http);
-        var root = await fixture.Render<ProbeHome>(new()
-        {
-            [nameof(Home.ProjectId)] = legacy ? null : ProjectId,
-            [nameof(Home.BoardId)] = legacy ? null : BoardId,
-            [nameof(ProbeHome.LegacyBoardId)] = legacy ? BoardId : null
-        });
-        await fixture.WaitForBar();
-        var home = fixture.Components.OfType<Home>().Single();
-        Assert.Contains($"aria-describedby=\"result-narration-{BoardId:N}-transcript\"", await fixture.Html(root));
-        await fixture.Call(home, "SelectPanel", 1);
-        await fixture.Rerender(home);
-        var html = await fixture.Html(root);
-        Assert.Contains("Écouter la case 2", html);
-        Assert.Contains($"aria-describedby=\"panel-narration-{BoardId:N}-unit-2\"", html);
-        await fixture.Call(home, "OpenPanelImageViewer", 1);
-        await fixture.Rerender(home);
-        html = await fixture.Html(root);
-        Assert.Contains($"aria-describedby=\"viewer-narration-{BoardId:N}-unit-2\"", html);
-        Assert.Contains("Fermer l'image en plein écran", html);
-        await fixture.Call(home, "CloseImageViewer");
-        Assert.Contains("maiNarration.closeViewer", fixture.Js.Calls);
-    }
-
-    private static ProjectResponse Project(ProjectType type) => new(ProjectId, "Le phare", null, type, null, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, []);
-    private static BookChapterResponse Chapter(string id, int number) => new(id, number, "Le phare", "Summary metadata.", "Character metadata.",
-        "Continuity metadata.", "Prose prompt metadata.", "Le texte enregistré.", GenerationStatus.Completed, null,
-        "illustration metadata must not be spoken", null, GenerationStatus.Pending, null);
-    private static object? PrivateField(object component, string name) => component.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(component);
-    private static void SetPrivate(object component, string name, object? value) => component.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.SetValue(component, value);
-
     private static HttpResponseMessage Capabilities() => Json(new SpeechCapabilities(new(true, 300), new(true, ["fr-FR", "en-US"])));
     private static HttpResponseMessage Json<T>(T value, int status = 200) => new((HttpStatusCode)status) { Content = JsonContent.Create(value) };
     private static HttpResponseMessage Audio() => new(HttpStatusCode.OK)
@@ -603,73 +469,6 @@ public sealed class NarrationRenderingTests
             };
             return ValueTask.FromResult((TValue)result!);
         }
-    }
-    public sealed class ProbeHome : Home
-    {
-        [Parameter] public Guid? LegacyBoardId { get; set; }
-        protected override Task OnInitializedAsync() => Task.CompletedTask; // No real SignalR connection in a rendering regression.
-        protected override Task OnParametersSetAsync()
-        {
-            GenerationId = LegacyBoardId;
-            return base.OnParametersSetAsync();
-        }
-    }
-    private sealed class WorkshopFixture : IAsyncDisposable
-    {
-        private readonly ServiceProvider services;
-        private readonly HtmlRenderer renderer;
-        public readonly FakeJs Js = new();
-        public IReadOnlyList<IComponent> Components => activator.Components;
-        private readonly CaptureActivator activator = new();
-        public WorkshopFixture(HttpClient http)
-        {
-            services = new ServiceCollection().AddLogging().AddSingleton<IJSRuntime>(Js)
-                .AddSingleton<NavigationManager>(new TestNavigation())
-                .AddSingleton<IConfiguration>(new ConfigurationBuilder().Build())
-                .AddSingleton<IAccessTokenProvider>(new NoToken())
-                .AddSingleton(new SpeechApiClient(http)).AddScoped<DictationSession>()
-                .AddSingleton(new GenerationApiClient(http)).AddSingleton<StoryDraftState>()
-                .AddSingleton<DialogService>().AddSingleton<NotificationService>()
-                .AddSingleton<IComponentActivator>(activator).BuildServiceProvider();
-            renderer = new(services, services.GetRequiredService<ILoggerFactory>());
-        }
-        public Task<Microsoft.AspNetCore.Components.Web.HtmlRendering.HtmlRootComponent> Render<T>(Dictionary<string, object?> parameters) where T : IComponent =>
-            renderer.Dispatcher.InvokeAsync(() => renderer.RenderComponentAsync<T>(ParameterView.FromDictionary(parameters)));
-        public async Task<string> Html(Microsoft.AspNetCore.Components.Web.HtmlRendering.HtmlRootComponent root) =>
-            WebUtility.HtmlDecode(await renderer.Dispatcher.InvokeAsync(root.ToHtmlString));
-        public Task Rerender(object component) => renderer.Dispatcher.InvokeAsync(() =>
-            typeof(ComponentBase).GetMethod("StateHasChanged", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(component, null));
-        public async Task WaitForBar()
-        {
-            for (var index = 0; index < 100; index++)
-            {
-                if (await renderer.Dispatcher.InvokeAsync(() => Components.OfType<NarrationBar>().Any())) return;
-                await Task.Delay(10);
-            }
-            Assert.Fail("Narration source was not resolved from the authenticated project library.");
-        }
-        public Task Call(object component, string method, params object[] args) => renderer.Dispatcher.InvokeAsync(async () =>
-        {
-            var type = component is Home ? typeof(Home) : component.GetType();
-            var result = type.GetMethod(method, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(component, args);
-            if (result is Task task) await task;
-        });
-        public async ValueTask DisposeAsync() { await renderer.DisposeAsync(); await services.DisposeAsync(); }
-    }
-    private sealed class CaptureActivator : IComponentActivator
-    {
-        public List<IComponent> Components { get; } = [];
-        public IComponent CreateInstance(Type componentType)
-        {
-            var component = (IComponent)Activator.CreateInstance(componentType)!;
-            Components.Add(component);
-            return component;
-        }
-    }
-    private sealed class NoToken : IAccessTokenProvider
-    {
-        public ValueTask<AccessTokenResult> RequestAccessToken() => throw new NotSupportedException();
-        public ValueTask<AccessTokenResult> RequestAccessToken(AccessTokenRequestOptions options) => throw new NotSupportedException();
     }
     private sealed class TestNavigation : NavigationManager
     {

@@ -9,7 +9,7 @@ The [design rationale](harness-design-rationale.md) explains the engineering dec
 
 An **agent** produces a creative result. A **workflow** orders work. The **harness** decides whether work may start, what context it receives, how much it may spend in requests, what survives interruption, and whether a result may replace accepted work. None of those decisions should depend on an agent declaring itself successful.
 
-The application already had substantial harness ingredients: owner-scoped Cosmos persistence, Service Bus workers, immutable comic inputs, trace capture, bounded image concurrency/retries, recoverable panel versions, and explicit selection. This increment adds a common persisted execution policy, cumulative limits across recovery, a bounded context contract, initial-board claims/deadlines, and an inspectable UI/API execution ledger. It does not replace those existing mechanisms.
+The application already had substantial harness ingredients: owner-scoped Cosmos persistence, Service Bus workers, immutable comic inputs, trace capture, bounded image concurrency/retries, recoverable panel versions, and explicit selection. This increment adds a common persisted execution policy, cumulative limits across recovery, a bounded context contract, initial-board claims/deadlines, and an inspectable execution ledger returned by the owner-scoped API. The Web disclosure that displayed that ledger in the classic UI was retired in #147; the Studio's read-only **Détails et traces IA** author tool now shows a compact, collapsed **Exécution du harnais créatif** summary (reserved and maximum invocations, started and maximum attempts, state and stop messages) for the selected board. It relaunches nothing and does not replace those existing mechanisms.
 
 | Layer | Implemented responsibility | Owning code |
 | --- | --- | --- |
@@ -17,7 +17,7 @@ The application already had substantial harness ingredients: owner-scoped Cosmos
 | Domain context | Select relevant accepted panel/identity/reference inputs and enforce shape/size constraints. | Shared `BoardContextBuilder`; API request validation. |
 | Creative execution | Rewrite one scene, call the image adapter, prepare references. Agents have no persistence/approval tools. | Board job `FoundryImageClient`; existing Agent Framework agents. |
 | Durable coordination | Owner/relationship checks, ETag claims, deadlines, checkpoints, immutable artifacts, queue settlement and recovery. | API, board job, Cosmos, Blob Storage, Service Bus. |
-| Quality and intervention | Structural checks, safe failure diagnosis, explicit candidate selection, deterministic recomposition. | Worker, `PanelVersionCommands`, API and Web. |
+| Quality and intervention | Structural checks, safe failure diagnosis, explicit candidate selection, deterministic recomposition. | Worker, `PanelVersionCommands`, API and the Studio. |
 
 This separation is intentionally smaller than a new workflow framework. Agent Framework remains the chat-agent boundary. The deployed workers remain the durable execution boundary. Shared policy is reusable C#, but its first integrated domain is comic generation, not every operation in the application.
 
@@ -25,7 +25,7 @@ This separation is intentionally smaller than a new workflow framework. Agent Fr
 
 The Studio's phase-4 boundary is **the model proposes; the author confirms**. For comics, a plain non-streaming `ChatClient` routes `request_generation` to a separate durable Paid proposal, not to an Agent Framework tool or the change engine's atomic mutation callback. Only author confirmation approves the storyboard and starts the existing guided-board/per-panel Service Bus path. Revisions and exact request/job IDs are persisted before side effects; duplicate confirmation and GET recovery never replay an uncertain paid operation. Multi-panel work uses consent-bound, ETag-fenced continuation for each next never-reserved attempt, preserving existing budgets/leases and successful results. Book generation also uses author-confirmed, exact-chapter proposals through existing foreground book services, with no redispatch after uncertain acknowledgement. Version selection and restoration remain separate author clicks through `SelectPanelVersion`; a generated candidate is not accepted automatically. Apply-and-regenerate opens the same explicit confirmation, not a retouch-triggered generation. Unknown/stale inputs and budgets block, and image counts are not prices or timing guarantees. These flows do not clear the historical NO-GO model evaluation.
 
-1. **Keep the working vertical slice.** Preserve Web authentication/editor state, API validation/submission, worker ownership of expensive queued work, and Shared contracts. Do not migrate to another language, database, or graph engine simply to resemble an architecture example.
+1. **Keep the working vertical slice.** Preserve Web authentication and Studio state, API validation/submission, worker ownership of expensive queued work, and Shared contracts. Do not migrate to another language, database, or graph engine simply to resemble an architecture example.
 2. **Freeze the accepted creative inputs.** Reuse the versioned comic snapshot: ordered panels, story context, selected identities, retained reference bytes/content hashes, prompt/layout implementation versions, deployment names, optional model-version labels, and generation settings.
 3. **Make control a typed contract.** Add a version-1 `CreativeExecution` for each initial board, panel candidate, or composition command. Its identity is the board ID for initial work and the command ID for targeted work. Persist it inside the same owner-partitioned generation aggregate.
 4. **Fence execution before side effects.** Persist the execution start, recovery count, unique claim, and 30-minute lease with an ETag before generation. A 25-minute linked deadline ends execution before lease expiry. Busy deliveries schedule a deduplicated wake-up after expiry rather than consuming immediate failure retries.
@@ -33,7 +33,7 @@ The Studio's phase-4 boundary is **the model proposes; the author confirms**. Fo
 6. **Build bounded task context.** Use the accepted panel, its selected character identities/references, and any frozen visual guidance and authored continuity for that panel. Validate membership, uniqueness, text limits and supported snapshot shape; reject rather than silently truncate creative meaning. Do not accumulate a conversation across recovery or infer a dependency between images.
 7. **Checkpoint and evaluate structural outcomes.** Decode generated images before saving them as usable artifacts, preserve effective prompts and successful outputs, and distinguish processing completion from completeness and editorial decisions.
 8. **Separate production from acceptance.** A successful targeted image becomes `AwaitingReview`. Only the authenticated user's explicit version selection marks it `Accepted` and queues model-free composition. No agent can select itself.
-9. **Expose the controls.** Generation detail responses and the **Exécution du harnais créatif** disclosure under **Result → Aller plus loin → Détails de génération** show states, reserved calls, execution attempts, and sanitized stop reasons.
+9. **Expose the controls.** Owner-authenticated generation detail responses return states, reserved calls, execution attempts, and sanitized stop reasons. The earlier **Exécution du harnais créatif** disclosure in the classic Web UI was retired in #147; the Studio's **Détails et traces IA** author tool shows a read-only, collapsed summary of the same fields (without the former per-stage detail), and it does not display pricing or relaunch anything.
 10. **Prove control flow before measuring creativity.** Use deterministic failure/recovery tests first. Live quality comparison still requires approved generation and independent evidence; it is not inferred from passing unit tests.
 
 ## Execution contract and transitions
@@ -99,9 +99,9 @@ These are domain responsibilities, **not six new deployed autonomous agents**. T
 
 | Proposed creative role | Actual implemented path | Boundary / missing capability |
 | --- | --- | --- |
-| Story Architect | API `ProjectScaffolder` (`ProjectScaffolder` Agent Framework agent); queued `BookPlanGenerationJob`. | Structured comic scaffold or book outline. No unified world/story/character bible output. |
+| Story Architect | API `ProjectScaffolder` (`ProjectScaffolder` Agent Framework agent); queued `BookPlanGenerationJob`. | Structured comic scaffold or book outline. In the Web only the **Planche libre** author tool's explicit **Proposer mes scènes** action calls the scaffold route (one foreground text-model request, per-panel prompts the author edits, nothing saved). No unified world/story/character bible output. |
 | Script Writer | API `BookService` (`BookWriter` agent), versioned editable comic scripts and explicit creator proposals. | Typed scenes/panels/dialogue and project-owned character validation are delivered by E06/E07. Saving a script is separate from accepting immutable board inputs; no automatic script-to-image pipeline. |
-| Storyboard Director | Typed script panel membership/order, scaffold panel order, saved scene prompts, and an owner-scoped editorial draft with deterministic template slots and framing notes. [Explicit approval](architecture.md#frontend-workshop) binds a saved script and storyboard revision to guided submission. | Not an independent runtime director; an unapproved draft does not feed guided generation. Free-form submission remains separate. |
+| Storyboard Director | Typed script panel membership/order, scaffold panel order, saved scene prompts, and an owner-scoped editorial draft with deterministic template slots and framing notes. [Explicit approval](architecture.md#frontend-workshop) binds a saved script and storyboard revision to guided submission; in the Studio it is the author's click on a Paid generation proposal. | Not an independent runtime director; an unapproved draft does not feed guided generation. Free-form submission remains separate. |
 | Visual Director | Board `PromptRewriter`, accepted context, selected identity/reference guidance. | A constrained prompt-rewrite role, not a style-bible authority; literal revised panel prompts are not rewritten. |
 | Image Generator | Worker `FoundryImageClient` and API `FoundryImageGenerator`. | Provider adapters, not workflow agents. The worker persists private asset paths and returns authenticated artifact IDs/URIs; adapters currently return bytes. No fully provider-neutral interface is claimed. |
 | Quality Evaluator | Domain/shape validation, image decoding, completeness, explicit human selection, and E08 optional saved-script reviewer in a separate context. | Reviewer findings and decisions are persisted but advisory and uncalibrated. They neither approve scripts, gate navigation nor generate images. No automatic critique/repair or approval. |
@@ -150,7 +150,7 @@ There is no transaction spanning Cosmos, Blob Storage, Service Bus and the model
 
 | Capability | Delivered / existing | Not yet delivered |
 | --- | --- | --- |
-| Persisted controls | Comic execution state, attempt/call ceilings, deadlines, initial and targeted leases, owner-scoped API/UI view. | Shared adoption in book planning/prose/images; cross-stage run coordinator. |
+| Persisted controls | Comic execution state, attempt/call ceilings, deadlines, initial and targeted leases, owner-scoped API view and a read-only summary in the Studio's **Détails et traces IA** author tool (since #147). | Shared adoption in book planning/prose/images; cross-stage run coordinator. |
 | Typed contracts | Scaffold/plan validation; E06/E07 versioned comic scripts and proposals; snapshots/messages; bounded panel context; policy validation; decoded images. | Unified versioned story/visual bibles and explicit accepted script-to-board dependencies. |
 | Recovery/idempotency | ETags, completed-panel reuse, candidate command IDs, immutable candidate artifacts, bounded queue recovery. | Transactional outbox, exactly-once provider acceptance, unattended initial-dispatch repair. |
 | Memory | Project context/identities/references, frozen run versions. | Locked visual-attribute and style bibles, semantic retrieval, cross-project memory. |
@@ -164,7 +164,7 @@ The fixed [evaluation pack and procedure](functional-guide.md#editorial-and-reli
 
 ## Operate and extend
 
-Use the existing comic UI to generate a board, revise only one panel, inspect the candidate, then select it. On the Result tab, expand **Aller plus loin → Détails de génération → Exécution du harnais créatif** to inspect reserved calls and recovery attempts; reopen the same saved generation to recover the view. Owner-authenticated `GET /api/generations/{id}` also returns `Executions`. It contains no pricing or private blob locators.
+In the Studio, confirm a paid generation proposal for a board or one panel (for example **Proposer cette reformulation payante** or **Proposer une reprise payante de la case en échec** in the panel's versions list), inspect the candidate, then keep it or restore an earlier version with the separate **Conserver cette version** / **Restaurer cette version** buttons. Since #147 the Studio's read-only **Détails et traces IA** author tool shows a collapsed **Exécution du harnais créatif** summary; the full fields are in owner-authenticated `GET /api/generations/{id}`, which returns `Executions`. It contains no pricing or private blob locators.
 
 For intervention, inspect the panel issue and saved versions first. Revise safety-rejected inputs appropriately; do not retry unchanged. Creating another model attempt does not reset either an exhausted execution or the accepted run budget; run-wide terminal limits remain binding. A successful candidate is not selected automatically. Explicit selection and model-free composition remain available after run-budget exhaustion. A composition failure can be retried by selecting the desired successful version again, without an illustration request and within that composition execution's own limits.
 
@@ -172,16 +172,16 @@ Use these credential-free checks from the repository root:
 
 ```powershell
 dotnet test .\src\MaiImageGenerator.Tests\MaiImageGenerator.Tests.csproj --filter "FullyQualifiedName~CreativeExecutionControlTests|FullyQualifiedName~PanelVersionCommandsTests"
-dotnet test .\tests\MaiImageGenerator.Tests\MaiImageGenerator.Main.Tests.csproj --filter "FullyQualifiedName~PanelAttemptWorkerTests|FullyQualifiedName~GenerationSnapshotTests|FullyQualifiedName~PanelVersionEditorTests"
+dotnet test .\tests\MaiImageGenerator.Tests\MaiImageGenerator.Main.Tests.csproj --filter "FullyQualifiedName~PanelAttemptWorkerTests|FullyQualifiedName~GenerationSnapshotTests|FullyQualifiedName~StudioGenerationRenderingTests"
 dotnet build .\src\MaiImageGenerator.slnx
 dotnet test .\src\MaiImageGenerator.slnx --no-build
 az bicep build --file .\infra\main.bicep --stdout > $null
 pwsh -File .\scripts\validate-doc-links.ps1
 ```
 
-The symlink-evidence test requires permission to create symbolic links on Windows. EPUBCheck integration is optional and requires `EPUBCHECK_JAR`. Neither a missing permission nor an optional skip is proof that those checks passed. Mocked Razor rendering verifies the disclosure and existing editor flow, not a live authenticated browser session.
+The symlink-evidence test requires permission to create symbolic links on Windows. EPUBCheck integration is optional and requires `EPUBCHECK_JAR`. Neither a missing permission nor an optional skip is proof that those checks passed. Mocked Razor rendering verifies the Studio's version and confirmation controls, not a live authenticated browser session.
 
-No Azure resource/configuration is added. Roll out the new board worker before enabling the new API/UI, with no older worker executions left active; an old worker does not enforce the new ledger. Do not downgrade workers for documents already using the new controls. This change is source-compatible with existing JSON, not a mixed-version enforcement guarantee.
+No Azure resource/configuration is added. Roll out the new board worker before enabling the new API behavior, with no older worker executions left active; an old worker does not enforce the new ledger. Do not downgrade workers for documents already using the new controls. This change is source-compatible with existing JSON, not a mixed-version enforcement guarantee.
 
 ### Progressive roadmap
 

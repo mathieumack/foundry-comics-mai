@@ -5,8 +5,6 @@
 @inject GenerationApiClient GenerationClient
 @inject NavigationManager Navigation
 @inject DialogService Dialogs
-@inject StudioApiClient Studio
-@inject ILogger<Projects> Logger
 
 <PageTitle>Mon atelier · MAI Studio</PageTitle>
 
@@ -22,9 +20,8 @@
                 <span class="eyebrow">Petite idée, grande aventure</span>
                 <h2>Et si votre prochaine<br />histoire commençait<br />par <em>« et si… »</em> ?</h2>
                 <p>Une BD qui pétille ou un livre qui transporte.<br />Imaginez l'histoire. Créez la suite avec MAI.</p>
-                <a class="btn primary" href="@CreationUri">@(studioAvailable ? "Créer ma BD avec l'assistant" : "Donner vie à mon idée")<RadzenIcon Icon="arrow_forward" /></a>
-                <a class="btn" href="/new/book">Créer un livre illustré</a>
-                @if (studioAvailable) { <a class="link-btn" href="/new">Créer dans l'atelier classique</a> }
+                <a class="btn primary" href="/studio">Créer ma BD avec l'assistant<RadzenIcon Icon="arrow_forward" /></a>
+                <a class="btn" href="/studio?type=book">Créer un livre illustré</a>
                 <span class="hero-footnote">Vous gardez la main, à chaque étape.</span>
             </div>
             <div class="hero-art">
@@ -33,8 +30,7 @@
             </div>
         </section>
     }
-    @if (studioUnavailable) { <p role="status">Le Studio est indisponible pour le moment. L'atelier classique et les livres restent accessibles.</p> }
-    <div class="section-heading"><h2>Vos histoires <span class="small muted">/ @FilteredProjects.Count()</span></h2><div class="row-actions"><a class="link-btn" href="@CreationUri">+ Une nouvelle BD</a><a class="link-btn" href="/new/book">+ Un livre illustré</a></div></div>
+    <div class="section-heading"><h2>Vos histoires <span class="small muted">/ @FilteredProjects.Count()</span></h2><div class="row-actions"><a class="link-btn" href="/studio">+ Une nouvelle BD</a><a class="link-btn" href="/studio?type=book">+ Un livre illustré</a></div></div>
     <div class="filters">
         <div class="segments" role="group" aria-label="Filtrer les histoires">
             <button class="segment" aria-pressed="@(filter is null ? "true" : "false")" @onclick="() => filter = null">Tout</button>
@@ -53,7 +49,7 @@
     }
     else if (projects.Count == 0)
     {
-        <section class="empty-state"><RadzenIcon Icon="auto_stories" /><h2>Votre première aventure vous attend.</h2><p>Une idée suffit pour commencer une BD ou un livre illustré.</p><a class="btn primary" href="@CreationUri">Créer ma première BD</a><a class="btn" href="/new/book">Créer un livre illustré</a><a class="btn" href="/boards/new">Composer une planche libre</a></section>
+        <section class="empty-state"><RadzenIcon Icon="auto_stories" /><h2>Votre première aventure vous attend.</h2><p>Une idée suffit pour commencer une BD ou un livre illustré.</p><a class="btn primary" href="/studio">Créer ma première BD</a><a class="btn" href="/studio?type=book">Créer un livre illustré</a></section>
     }
     else if (!FilteredProjects.Any())
     {
@@ -70,10 +66,6 @@
                         <div class="project-card-copy"><span class="eyebrow">Votre univers</span><h3>@project.Title</h3><div class="card-meta"><span>@project.Characters.Count personnage(s)</span><time datetime="@project.UpdatedAt.ToString("O")">Modifié le @project.UpdatedAt.ToLocalTime().ToString("d MMM yyyy", System.Globalization.CultureInfo.GetCultureInfo("fr-FR"))</time></div></div>
                     </a>
                     <div class="project-card-actions">
-                        @if (studioAvailable && project.Type == ProjectType.Comic)
-                        {
-                            <a class="link-btn" href="@($"/projects/{project.ProjectId:D}")">Atelier classique</a>
-                        }
                         <button class="link-btn danger"
                                 disabled="@(deletingProjectId is not null)"
                                 aria-label="@($"Supprimer définitivement {project.Title}")"
@@ -85,8 +77,7 @@
             }
         </section>
     }
-    <section class="idea-strip"><div><strong>La page blanche ? Même pas peur.</strong><p class="hint">Un facteur sur Mars, une porte entre les saisons… piochez un début d'aventure dans l'atelier classique.</p></div><a class="btn quiet" href="/new?inspire=true"><RadzenIcon Icon="auto_awesome" />Surprenez-moi</a></section>
-    <p class="hint"><a href="/boards/new">Composer une planche libre sans projet</a></p>
+    <section class="idea-strip"><div><strong>La page blanche ? Même pas peur.</strong><p class="hint">Un facteur sur Mars, une porte entre les saisons… piochez un début d'aventure dans le Studio.</p></div><a class="btn quiet" href="/studio?inspire=true"><RadzenIcon Icon="auto_awesome" />Surprenez-moi</a></section>
 </main>
 
 @code {
@@ -96,27 +87,13 @@
     private string search = string.Empty;
     private ProjectType? filter;
     private bool isLoading = true;
-    private bool studioAvailable;
-    private bool studioUnavailable;
     private string? error;
     private Guid? deletingProjectId;
     private bool IsLibrary => new Uri(Navigation.Uri).AbsolutePath.TrimEnd('/').Equals("/projects", StringComparison.OrdinalIgnoreCase);
-    private string CreationUri => studioAvailable ? "/studio" : "/new";
     private IEnumerable<ProjectResponse> FilteredProjects => projects.Where(p =>
         (filter is null || p.Type == filter) && p.Title.Contains(search.Trim(), StringComparison.CurrentCultureIgnoreCase));
 
-    protected override async Task OnInitializedAsync()
-    {
-        await LoadAsync();
-        try { await Studio.CapabilitiesAsync(cancellation.Token); studioAvailable = true; }
-        catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
-        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException)
-        {
-            studioUnavailable = true;
-            Logger.LogWarning("Studio capability lookup failed; legacy library remains available.");
-        }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-    }
+    protected override Task OnInitializedAsync() => LoadAsync();
 
     protected override void OnParametersSet()
     {
@@ -178,9 +155,8 @@
         }
     }
 
-    private string ProjectUri(ProjectResponse project) => project.Type == ProjectType.Book
-        ? $"/projects/{project.ProjectId:D}/book"
-        : studioAvailable ? $"/studio/{project.ProjectId:D}" : $"/projects/{project.ProjectId:D}";
+    private static string ProjectUri(ProjectResponse project) => $"/studio/{project.ProjectId:D}";
+
 
     public void Dispose() { cancellation.Cancel(); cancellation.Dispose(); }
 }

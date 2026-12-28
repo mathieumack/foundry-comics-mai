@@ -29,32 +29,36 @@ public sealed partial class StudioRenderingTests
     private static readonly Guid BookId = Guid.Parse("77777777-7777-7777-7777-777777777777");
 
     [Fact]
-    public async Task UnavailableStudio_DoesNotReadProjectOrOpenStream()
+    public async Task UnavailableStudio_DoesNotReadProjectOrOpenStream_AndOffersNoClassicEditor()
     {
         await using var fixture = new Fixture(new FakeApi { CapabilitiesFail = true });
         var root = await fixture.Render(ProjectId);
         var html = await fixture.Html(root);
         Assert.Contains("Studio indisponible", html);
-        Assert.Matches($"href=\"/projects/{ProjectId:D}\"[^>]*>Atelier classique", html);
-        Assert.Contains("href=\"/new/book\"", html);
+        Assert.Contains("Aucun éditeur de secours n'est proposé", html);
+        Assert.Matches("href=\"/projects\"[^>]*>Retour à mes histoires", html);
+        Assert.DoesNotContain("Atelier classique", html);
+        Assert.DoesNotContain("href=\"/new", html);
+        Assert.DoesNotContain($"href=\"/projects/{ProjectId:D}", html);
         Assert.Single(fixture.Api.Calls);
         Assert.Empty(fixture.Js.Requests);
     }
 
     [Fact]
-    public async Task FailedCapability_KeepsClassicLibraryAndCreation()
+    public async Task FailedCapability_KeepsLibraryAndStudioCreationLinks_WithoutClassicEntries()
     {
         await using var fixture = new Fixture(new FakeApi { CapabilitiesFail = true });
         var root = await fixture.RenderProjects();
         var html = await fixture.Html(root);
         Assert.Contains("Synthetic story", html);
-        Assert.Contains($"class=\"project-card-link\" href=\"/projects/{ProjectId:D}\"", html);
-        Assert.Contains("href=\"/new\"", html);
-        Assert.Contains("href=\"/new/book\"", html);
-        Assert.DoesNotContain("href=\"/studio", html);
+        Assert.Contains($"class=\"project-card-link\" href=\"/studio/{ProjectId:D}\"", html);
+        Assert.Contains("href=\"/studio\"", html);
+        Assert.Contains("href=\"/studio?type=book\"", html);
+        Assert.DoesNotContain("href=\"/new", html);
+        Assert.DoesNotContain("Atelier classique", html);
         Assert.DoesNotContain("role=\"alert\"", html);
-        Assert.Contains("Le Studio est indisponible", html);
         Assert.All(fixture.Api.Calls, c => Assert.StartsWith("GET ", c));
+        Assert.DoesNotContain(fixture.Api.Calls, call => call.Contains("/assistant/capabilities", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -62,26 +66,29 @@ public sealed partial class StudioRenderingTests
     [InlineData("/projects", false)]
     [InlineData("/", true)]
     [InlineData("/projects", true)]
-    public async Task AvailableStudio_PrefersStudioForComics_AndPreservesBookAndClassicEntries(string route, bool empty)
+    public async Task Library_OpensEveryComicAndBookInStudio_AndOffersStudioCreationOnly(string route, bool empty)
     {
         await using var fixture = new Fixture(new FakeApi { EmptyLibrary = empty, IncludeBook = true });
         var root = await fixture.RenderProjects(route);
         var html = await fixture.Html(root);
         Assert.Contains("href=\"/studio\"", html);
-        Assert.Contains("href=\"/new/book\"", html);
+        Assert.Contains("href=\"/studio?type=book\"", html);
+        Assert.Contains("href=\"/studio?inspire=true\"", html);
+        Assert.DoesNotContain("href=\"/new", html);
+        Assert.DoesNotContain("href=\"/boards/new", html);
+        Assert.DoesNotContain("Atelier classique", html);
         if (!empty)
         {
             Assert.Contains($"class=\"project-card-link\" href=\"/studio/{ProjectId:D}\"", html);
-            Assert.Contains($"href=\"/projects/{ProjectId:D}\">Atelier classique", html);
-            Assert.Contains($"class=\"project-card-link\" href=\"/projects/{BookId:D}/book\"", html);
-            Assert.DoesNotContain($"href=\"/studio/{BookId:D}\"", html);
+            Assert.Contains($"class=\"project-card-link\" href=\"/studio/{BookId:D}\"", html);
+            Assert.DoesNotContain($"/projects/{BookId:D}/book", html);
         }
         Assert.All(fixture.Api.Calls, c => Assert.StartsWith("GET ", c));
         Assert.Empty(fixture.Js.Requests);
     }
 
     [Fact]
-    public async Task CapabilityFailureAfterProjectSwitch_ShowsUnavailableWithClassicFallback()
+    public async Task CapabilityFailureAfterProjectSwitch_ShowsUnavailableWithoutFallbackEditor()
     {
         var api = new FakeApi();
         await using var fixture = new Fixture(api);
@@ -91,7 +98,9 @@ public sealed partial class StudioRenderingTests
         await fixture.ChangeProject(next);
         var html = await fixture.Html(root);
         Assert.Contains("Studio indisponible", html);
-        Assert.Matches($"href=\"/projects/{next:D}\"[^>]*>Atelier classique", html);
+        Assert.Matches("href=\"/projects\"[^>]*>Retour à mes histoires", html);
+        Assert.DoesNotContain("Atelier classique", html);
+        Assert.DoesNotContain($"href=\"/projects/{next:D}", html);
         Assert.DoesNotContain("Synthetic moment", html);
         Assert.Empty(fixture.Js.Requests);
     }
@@ -956,6 +965,13 @@ public sealed partial class StudioRenderingTests
         public Task<HtmlRootComponent> Render(Guid? id) => renderer.Dispatcher.InvokeAsync(() =>
             renderer.RenderComponentAsync<AssistantStudio>(ParameterView.FromDictionary(new Dictionary<string, object?>
             { [nameof(AssistantStudio.ProjectId)] = id })));
+        public Task<HtmlRootComponent> RenderRouted(Guid? id, string? type = null, bool inspire = false, Guid? board = null) =>
+            renderer.Dispatcher.InvokeAsync(() =>
+                renderer.RenderComponentAsync<ProbeStudio>(ParameterView.FromDictionary(new Dictionary<string, object?>
+                {
+                    [nameof(AssistantStudio.ProjectId)] = id, [nameof(ProbeStudio.Type)] = type,
+                    [nameof(ProbeStudio.Inspiration)] = inspire, [nameof(ProbeStudio.Board)] = board
+                })));
         public Task<HtmlRootComponent> RenderProjects(string route = "/projects") =>
             renderer.Dispatcher.InvokeAsync(() =>
             {
@@ -968,6 +984,7 @@ public sealed partial class StudioRenderingTests
         public Task CloseDialog(bool confirmed) => renderer.Dispatcher.InvokeAsync(() => services.GetRequiredService<DialogService>().Close(confirmed));
         public Task OnUi(Func<Task> action) => renderer.Dispatcher.InvokeAsync(action);
         public T Child<T>() where T : IComponent => activator.Components.OfType<T>().Last();
+        public IReadOnlyList<T> Children<T>() where T : IComponent => activator.Components.OfType<T>().ToArray();
         public Task CallChild(IComponent child, string method, params object?[] args) => renderer.Dispatcher.InvokeAsync(async () =>
         {
             var result = child.GetType().GetMethod(method, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(child, args);
@@ -1038,6 +1055,10 @@ public sealed partial class StudioRenderingTests
         public bool BookImageFails, RespondWithRoutedProjectId;
         public bool EpubFails, BookRecoveryFails;
         public bool NarrationAudioFails;
+        public TaskCompletionSource? NarrationAudioGate;
+        public List<JsonElement> BookPlanRequests { get; } = [];
+        public Func<JsonElement, BookPlanResponse>? BookPlanResult;
+        public int BookPlanReads;
         public int NarrationAudioRequests;
         public JsonElement NarrationAudioBody;
         public string? NarrationAudioAuthorization, TranscriptionProjectId;
@@ -1063,6 +1084,10 @@ public sealed partial class StudioRenderingTests
         public bool HasPanelImage = true;
         public DateTimeOffset BoardCreatedAt = DateTimeOffset.Parse("2026-12-28T07:00:00Z");
         public string Moment = "Synthetic moment";
+        public BoardLetteringWorkspace? Lettering;
+        public int LetteringReads;
+        public string? LetteringWarningsHeader;
+        public List<string> LetteringWrites { get; } = [];
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             var path = request.RequestUri!.AbsolutePath;
@@ -1084,6 +1109,7 @@ public sealed partial class StudioRenderingTests
                 NarrationAudioRequests++;
                 NarrationAudioBody = await request.Content!.ReadFromJsonAsync<JsonElement>(token);
                 NarrationAudioAuthorization = request.Headers.Authorization?.ToString();
+                if (NarrationAudioGate is { } audioGate) await audioGate.Task.WaitAsync(token);
                 return NarrationAudioFails ? new(HttpStatusCode.ServiceUnavailable) : new(HttpStatusCode.OK)
                 { Content = new ByteArrayContent([1, 2, 3]) { Headers = { ContentType = new("audio/mpeg") } } };
             }
@@ -1149,8 +1175,18 @@ public sealed partial class StudioRenderingTests
             }
             if (path == "/api/references")
                 return UploadFails ? new(HttpStatusCode.BadRequest) : Json(new ReferenceUploadResponse("owner-upload-id", "private-photo.jpg"));
+            if (path.EndsWith("/book/plan/generate", StringComparison.Ordinal) && request.Method == HttpMethod.Post)
+            {
+                var body = await request.Content!.ReadFromJsonAsync<JsonElement>(token);
+                BookPlanRequests.Add(body);
+                BookPlan = BookPlanResult?.Invoke(body) ?? BookPlan;
+                return new(HttpStatusCode.Accepted) { Content = JsonContent.Create(BookPlan) };
+            }
             if (path.EndsWith("/book/plan", StringComparison.Ordinal))
+            {
+                BookPlanReads++;
                 return BookPlan is null ? new(HttpStatusCode.NoContent) : Json(BookPlan);
+            }
             if (path.EndsWith("/comic-script/review", StringComparison.Ordinal))
             {
                 if (request.Method == HttpMethod.Post)
@@ -1196,6 +1232,17 @@ public sealed partial class StudioRenderingTests
                     [new() { Id = PanelId, Order = 1, DepictedInstant = Moment },
                      new() { Id = SecondPanelId, Order = 2 }] }] });
             if (path.EndsWith("/comic-storyboard", StringComparison.Ordinal)) return new(HttpStatusCode.NoContent);
+            if (path == $"/api/projects/{ProjectId:D}/boards/{BoardId:D}/lettering")
+            {
+                var workspace = Assert.IsType<BoardLetteringWorkspace>(Lettering);
+                if (request.Method == HttpMethod.Get) { LetteringReads++; return Json(workspace); }
+                var saved = Assert.IsType<SaveBoardLetteringRequest>(
+                    await request.Content!.ReadFromJsonAsync<SaveBoardLetteringRequest>(token));
+                LetteringWrites.Add($"{request.Method} {path}");
+                if (saved.ExpectedRevision != (workspace.Layer?.Revision ?? 0)) return new(HttpStatusCode.Conflict);
+                Lettering = workspace with { Layer = new(saved.SchemaVersion, saved.ExpectedRevision + 1, saved.Blocks) };
+                return Json(Lettering.Layer);
+            }
             if (path.EndsWith("/boards", StringComparison.Ordinal))
                 return Json(HasBoard ? new[] { new GenerationSummaryResponse(BoardId, "Saved board", BoardCreatedAt,
                     GenerationStatus.Completed, null, 2, 1) } : []);
@@ -1207,12 +1254,18 @@ public sealed partial class StudioRenderingTests
                      new(2, "Pending", [], PanelGenerationStatus.Pending, null, null, null)],
                     new("/api/artifact/board", UriKind.Relative), null,
                     Run: new(BoardScriptRevision is { } sourceRevision ? new(Guid.NewGuid(), sourceRevision, 1, BoardTemplate.Standard, ComicReadingDirection.LeftToRight, 2, 1,
-                        [new(SceneId, PanelId, 1, 0, 0, 1, 1), new(SceneId, SecondPanelId, 2, 0, 1, 1, 1)]) : null)));
+                        [new(SceneId, PanelId, 1, 0, 0, 1, 1), new(SceneId, SecondPanelId, 2, 0, 1, 1, 1)]) : null),
+                    LetteringRevision: Lettering?.Layer?.Revision ?? 0));
             if (path.StartsWith("/api/artifact/", StringComparison.Ordinal))
-                return ImageFails && path.EndsWith("/panel", StringComparison.Ordinal) ? new(HttpStatusCode.ServiceUnavailable) :
-                    new(HttpStatusCode.OK) { Content = new ByteArrayContent(Convert.FromBase64String(
-                        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j8n8AAAAASUVORK5CYII="))
+            {
+                if (ImageFails && path.EndsWith("/panel", StringComparison.Ordinal)) return new(HttpStatusCode.ServiceUnavailable);
+                var image = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(Convert.FromBase64String(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j8n8AAAAASUVORK5CYII="))
                     { Headers = { ContentType = new("image/png") } } };
+                if (LetteringWarningsHeader is { } warnings && path.EndsWith("/board", StringComparison.Ordinal))
+                    image.Headers.Add("X-Lettering-Warnings", warnings);
+                return image;
+            }
             if (path.Contains("/book/chapters/", StringComparison.Ordinal) && path.EndsWith("/image", StringComparison.Ordinal))
             {
                 var gate = BookImageGate;

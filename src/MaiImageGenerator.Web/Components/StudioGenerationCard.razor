@@ -59,6 +59,31 @@
     @if (Status.Status == "Proposed" && Proposal.ConfirmedAt is null && !VerifyOnly)
     {
         <p>Proposition uniquement : aucune opération payante n’a démarré.</p>
+        @if (Need is { } need)
+        {
+            <section class="assistant-visual-selection" aria-labelledby="@SelectionHeadingId">
+                <h4 id="@SelectionHeadingId" tabindex="-1">Choisir les entrées visuelles (@need.Panels.Count case(s) concernée(s))</h4>
+                <p>Plus de @need.MaxEntriesPerPanel entrées de la bible visuelle s’appliquent à ces cases, et une case en accepte au plus @need.MaxEntriesPerPanel.
+                    Choisissez-les vous-même : rien n’est envoyé au fournisseur d’images avant votre confirmation. Les autres cases gardent toutes leurs entrées.</p>
+                @foreach (var panel in need.Panels)
+                {
+                    <fieldset>
+                        <legend>Case @panel.Number · @Picked(panel).Count / @need.MaxEntriesPerPanel entrée(s) choisie(s)</legend>
+                        @foreach (var option in panel.Options)
+                        {
+                            <label>
+                                <input type="checkbox" checked="@Picked(panel).Contains(option.Id)"
+                                    disabled="@(Busy || !Picked(panel).Contains(option.Id) && Picked(panel).Count >= need.MaxEntriesPerPanel)"
+                                    @onchange="args => Toggle(panel, option.Id, args.Value is true)" />
+                                @VisualBible.KindLabel(option.Kind) · @option.Name
+                            </label>
+                        }
+                    </fieldset>
+                }
+                <p role="status">@(SelectionSaved(need) ? "Choix enregistré : vous pouvez confirmer." : "Enregistrez votre choix (1 à " + need.MaxEntriesPerPanel + " entrées par case) pour pouvoir confirmer.")</p>
+                <button type="button" class="btn" disabled="@(Busy || !SelectionComplete(need))" @onclick="() => SaveSelection(need)">Enregistrer le choix des entrées visuelles</button>
+            </section>
+        }
         @if (Proposal.Scope == "board")
         {
             <p>Confirmer approuve le storyboard et le scénario aux révisions prévues ci-dessus, puis lance une nouvelle planche entière de @Proposal.Images image(s).
@@ -73,7 +98,7 @@
             <p>Confirmer autorise @Proposal.Images @(Proposal.Scope == "book_prose" ? "réécriture(s) complète(s)" : "illustration(s)")
                 pour les chapitres indiqués ci-dessus, après vérification de la révision du plan. Ce consentement n’approuve pas un storyboard de BD.</p>
         }
-        <button type="button" class="btn primary" disabled="@Busy" @onclick="Confirm">Confirmer et lancer</button>
+        <button type="button" class="btn primary" disabled="@(Busy || Need is { } pending && !SelectionSaved(pending))" @onclick="Confirm">Confirmer et lancer</button>
     }
     else if (Status.Status == "Stale")
     { <p>Proposition obsolète. Actualisez le projet puis demandez une nouvelle proposition ; ne confirmez pas celle-ci.</p> }
@@ -94,7 +119,40 @@
     [Parameter] public EventCallback Confirm { get; set; }
     [Parameter] public EventCallback Continue { get; set; }
     [Parameter] public EventCallback Verify { get; set; }
+    [Parameter] public EventCallback<StudioVisualSelectionRequest> SaveVisualSelection { get; set; }
+    private readonly Dictionary<Guid, HashSet<Guid>> picks = [];
     private StudioGenerationProposal Proposal => Status.Proposal;
+    private StudioVisualSelectionNeed? Need => Status.Status == "Proposed" && Proposal.ConfirmedAt is null ? Status.VisualSelection : null;
+    private string SelectionHeadingId => $"studio-visual-selection-{Proposal.Id:N}";
+
+    protected override void OnParametersSet()
+    {
+        if (Need is not { } need) return;
+        foreach (var panel in need.Panels)
+            if (!picks.ContainsKey(panel.PanelId)) picks[panel.PanelId] = [.. panel.Selected];
+    }
+
+    private HashSet<Guid> Picked(StudioVisualSelectionPanel panel) =>
+        picks.TryGetValue(panel.PanelId, out var chosen) ? chosen : [];
+
+    private void Toggle(StudioVisualSelectionPanel panel, Guid entryId, bool selected)
+    {
+        if (Need is not { } need || !picks.TryGetValue(panel.PanelId, out var chosen)) return;
+        if (!selected) chosen.Remove(entryId);
+        else if (chosen.Count < need.MaxEntriesPerPanel) chosen.Add(entryId);
+    }
+
+    private bool SelectionComplete(StudioVisualSelectionNeed need) =>
+        need.Panels.All(panel => Picked(panel).Count >= 1 && Picked(panel).Count <= need.MaxEntriesPerPanel);
+
+    // Confirm is possible only for the exact choice the API has saved, not for unsaved local checkboxes.
+    private bool SelectionSaved(StudioVisualSelectionNeed need) => need.Panels.All(panel =>
+        panel.Selected.Count > 0 && Picked(panel).SetEquals(panel.Selected));
+
+    private Task SaveSelection(StudioVisualSelectionNeed need) => !SelectionComplete(need) ? Task.CompletedTask :
+        SaveVisualSelection.InvokeAsync(new(need.BibleRevision,
+            need.Panels.Select(panel => new VisualBiblePanelSelection(panel.PanelId, Picked(panel).Order().ToArray())).ToArray()));
+
     private bool IsBook => Proposal.Scope.StartsWith("book_", StringComparison.Ordinal);
     private IEnumerable<string> ChapterIds => Proposal.ChapterIds ?? (Proposal.ChapterId is { } chapterId ? [chapterId] : []);
     private string Title => Proposal.Scope switch

@@ -120,23 +120,17 @@ public sealed class AiTraceFormattingTests
     }
 
     [Fact]
-    public void ScaffoldProvenanceSurvivesDraftTransferAndRequestSerialization()
+    public void ScaffoldProvenanceSurvivesRequestSerialization()
     {
         AiGenerationTrace[] traces = [Trace() with { Operation = "scaffold" }];
         var scaffoldId = Guid.NewGuid();
-        var scaffold = new ProjectScaffoldResponse("Title", "Description", "Context", ["Scene"], traces, scaffoldId);
-        var projectId = Guid.NewGuid();
-        var drafts = new StoryDraftState();
-        drafts.Store(projectId, new PreparedComic(BoardTemplate.Standard, scaffold));
-        var restored = drafts.Take(projectId)!;
-        var request = new CreateProjectRequest("Title", null, ScaffoldId: restored.Scaffold.ScaffoldId);
+        var request = new CreateProjectRequest("Title", null, ScaffoldId: scaffoldId);
         var serialized = JsonSerializer.Serialize(request);
         var roundTrip = JsonSerializer.Deserialize<CreateProjectRequest>(serialized)!;
 
-        Assert.Equal(traces, restored.Scaffold.Traces);
         Assert.Equal(scaffoldId, roundTrip.ScaffoldId);
         Assert.DoesNotContain("ScaffoldTraces", serialized);
-        Assert.Null(drafts.Take(projectId));
+        Assert.Single(traces);
     }
 
     [Fact]
@@ -149,6 +143,32 @@ public sealed class AiTraceFormattingTests
 
         Assert.Equal(scaffoldId, roundTrip.ScaffoldId);
         Assert.DoesNotContain("ScaffoldTraces", serialized);
+    }
+
+    [Fact]
+    public async Task BookTraces_ShowPlanProseAndImageRequestsSeparately_AndExplainAnEmptyBook()
+    {
+        var project = new ProjectResponse(Guid.NewGuid(), "Book", null, ProjectType.Book, null,
+            DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, []);
+        var chapter = new BookChapterResponse("c1", 1, "Arrival", "Summary", "Events", "Continuity", null, "Prose",
+            GenerationStatus.Completed, null, null, null, GenerationStatus.Completed, null,
+            ProseTraces: [Trace() with { Operation = "chapter-prose", RequestId = "prose-1" }],
+            ImageTraces: [Trace() with { Operation = "chapter-image", RequestId = "image-1" }]);
+        var plan = new BookPlanResponse(GenerationStatus.Completed, false, null, [chapter],
+            [Trace() with { Operation = "book-plan", RequestId = "plan-1" }]);
+
+        var html = await RenderComponentAsync<StudioBookTraces>(new() { ["Project"] = project, ["Plan"] = plan });
+        Assert.Contains("Arrival", html);
+        Assert.Equal(3, Regex.Matches(html, "<button").Count);
+        Assert.DoesNotContain("Aucune requête enregistrée", html);
+
+        var empty = await RenderComponentAsync<StudioBookTraces>(new()
+        {
+            ["Project"] = project,
+            ["Plan"] = new BookPlanResponse(GenerationStatus.Completed, false, null, [])
+        });
+        Assert.Contains("Aucune requête enregistrée pour ce livre.", empty);
+        Assert.DoesNotContain("<button", empty);
     }
 
     [Fact]

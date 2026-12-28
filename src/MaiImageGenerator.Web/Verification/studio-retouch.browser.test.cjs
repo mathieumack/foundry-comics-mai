@@ -97,10 +97,29 @@ test("local Razor preview: journal keyboard/focus, accessible names, light/dark 
 
             const tree = (await cdp.send("Accessibility.getFullAXTree")).nodes;
             assert.ok(tree.some(node => node.role?.value === "button" && node.name?.value === "Appliquer"));
+            assert.ok(tree.some(node => node.role?.value === "button" && node.name?.value === "Modifier le lettrage de la planche"),
+                "The retained spatial lettering editor stays reachable from the Studio");
+            const authorTools = await evaluate(`(() => {
+                const buttons = [...document.querySelectorAll(".assistant-author-tools button[aria-controls]")];
+                return {
+                    labels: buttons.map(button => button.textContent.trim()),
+                    unresolved: buttons.filter(button => !document.getElementById(button.getAttribute("aria-controls"))).length,
+                    pressed: buttons.filter(button => button.getAttribute("aria-pressed") !== "false").length
+                };
+            })()`);
+            assert.deepEqual(authorTools.labels, ["Scénario", "Brouillon du storyboard", "Continuité", "Bible visuelle", "Planche libre", "Détails et traces IA"],
+                "Every focused author tool stays reachable under the conversation");
+            assert.equal(authorTools.unresolved, 0, "Each tool button controls an existing region");
+            assert.equal(authorTools.pressed, 0, "No tool is open until the author opens it");
+            for (const label of ["Scénario", "Planche libre", "Détails et traces IA"])
+                assert.ok(tree.some(node => node.role?.value === "button" && node.name?.value === label), `${label} has an accessible name`);
             const regenerate = tree.find(node => node.role?.value === "button" && node.name?.value === "Appliquer et régénérer");
-            assert.ok(regenerate?.properties.some(property => property.name === "disabled" && property.value.value === true));
+            // Since the generation phase the Studio wires this action: it only prepares a separate paid confirmation.
+            assert.ok(regenerate, "Apply and regenerate is a distinct action");
+            assert.ok(!regenerate.properties.some(property => property.name === "disabled" && property.value.value === true));
+            assert.match(regenerate.description?.value ?? "", /aucune génération automatique/);
             assert.ok(tree.some(node => node.name?.value.includes("Votre message")));
-            await evaluate(`document.querySelector(".assistant-history summary").focus()`);
+            await evaluate(`document.getElementById("studio-history").focus()`);
             await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
             await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 });
             const keyboard = await evaluate(`({
@@ -111,7 +130,7 @@ test("local Razor preview: journal keyboard/focus, accessible names, light/dark 
             assert.notEqual(keyboard.outline, "none");
 
             const focused = await evaluate(`(async () => {
-                const card = document.querySelector(".assistant-change");
+                const card = document.querySelector("article.assistant-change");
                 const heading = card.querySelector("h3");
                 card.querySelector("button").remove();
                 card.closest("details").open = false;
@@ -125,7 +144,8 @@ test("local Razor preview: journal keyboard/focus, accessible names, light/dark 
         assert.notEqual(colors[0], colors[1], "Light and dark use different theme backgrounds");
     } finally {
         if (cdp) {
-            await cdp.send("Browser.close").catch(() => {});
+            // Browser.close can drop the socket before answering; never let that hide the real result.
+            await Promise.race([cdp.send("Browser.close").catch(() => {}), delay(2000)]);
             cdp.close();
         }
         for (let attempt = 0; attempt < 30 && browser.exitCode === null; attempt++) await delay(100);

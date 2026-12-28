@@ -409,6 +409,246 @@ public sealed class StudioGenerationTests
         Assert.Equal("generation_visual_inputs_changed_create_board", error.Message);
     }
 
+    private static readonly Guid[] EntryIds = Enumerable.Range(1, 7)
+        .Select(index => new Guid(index, 0, 0, [0, 0, 0, 0, 0, 0, 0, 0])).ToArray();
+
+    // Panel 1 has "eli": three global entries plus three "eli" entries apply (6 > 4). Panel 2 has only the three global ones.
+    private static void UseOverLimitBible(Memory memory, int revision = 1) => memory.Edit(project =>
+    {
+        var script = ComicScriptStorage.Read(project)!;
+        if (script.Scenes[0].Panels[0].Characters.Count == 0)
+            script.Scenes[0].Panels[0].Characters.Add(new() { CharacterId = "eli" });
+        project.ComicScriptJson = JsonSerializer.Serialize(script, JsonSerializerOptions.Web);
+        VisualBibleEntry Entry(int number, VisualBibleKind kind, string? character) =>
+            new(EntryIds[number - 1], 1, kind, character, $"Entry {number}", "Saved guidance.", null, null, []);
+        project.VisualBibleJson = JsonSerializer.Serialize(new VisualBible(1, revision,
+        [
+            Entry(1, VisualBibleKind.Palette, null), Entry(2, VisualBibleKind.Location, null), Entry(3, VisualBibleKind.Style, null),
+            Entry(4, VisualBibleKind.Character, "eli"), Entry(5, VisualBibleKind.Prop, "eli"), Entry(6, VisualBibleKind.Character, "eli"),
+            Entry(7, VisualBibleKind.Character, "zed")
+        ]), JsonSerializerOptions.Web);
+    });
+
+    private static StudioVisualSelectionRequest Pick(Memory memory, int revision, params Guid[] entries) =>
+        new(revision, [new(memory.PanelIds[0], entries)]);
+
+    [Fact]
+    public async Task MoreThanFourApplicableEntries_AreResolvableByTheAuthorBeforeAnyConsent()
+    {
+        var memory = new Memory();
+        UseOverLimitBible(memory);
+        var proposal = await ProposeBoard(memory);
+        var pending = Assert.Single(await memory.Service().ReadAsync(memory.Context, default));
+        var need = pending.VisualSelection!;
+        Assert.Equal(1, need.BibleRevision);
+        Assert.Equal(4, need.MaxEntriesPerPanel);
+        var panel = Assert.Single(need.Panels);
+        Assert.Equal((memory.PanelIds[0], 1), (panel.PanelId, panel.Number));
+        Assert.Equal(EntryIds.Take(6).Order(), panel.Options.Select(option => option.Id).Order());
+        Assert.Empty(panel.Selected);
+
+        var writes = memory.Writes;
+        var error = await Assert.ThrowsAsync<StudioConflictException>(() => memory.Service().ConfirmAsync(memory.Context, proposal.Id, default));
+        Assert.Equal("visual_selection_required", error.Message);
+        Assert.Equal(writes, memory.Writes);
+        Assert.Null(StudioGenerationService.ReadJournal(memory.Project).Single().ConfirmedAt);
+        Assert.Equal(0, memory.Gateway.Starts);
+
+        var chosen = new[] { EntryIds[0], EntryIds[3], EntryIds[4], EntryIds[5] };
+        var saved = await memory.Service().SelectVisualEntriesAsync(memory.Context, proposal.Id, Pick(memory, 1, chosen), default);
+        Assert.Equal("Proposed", saved.Status);
+        Assert.Equal(chosen.Order(), saved.VisualSelection!.Panels.Single().Selected.Order());
+        Assert.Equal(0, memory.Gateway.Starts);
+        Assert.Null(StudioGenerationService.ReadJournal(memory.Project).Single().ConfirmedAt);
+
+        var confirmed = await memory.Service().ConfirmAsync(memory.Context, proposal.Id, default);
+        Assert.Equal("Queued", confirmed.Status);
+        Assert.Equal(1, memory.Gateway.Starts);
+        var sent = memory.Gateway.Selections.Single()!;
+        Assert.Equal(1, sent.Revision);
+        Assert.Equal(chosen.Order(), sent.Panels.Single(item => item.PanelId == memory.PanelIds[0]).EntryIds.Order());
+        // The panel under the limit keeps every applicable entry without a choice.
+        Assert.Equal(EntryIds.Take(3).Order(), sent.Panels.Single(item => item.PanelId == memory.PanelIds[1]).EntryIds.Order());
+
+        // Consent is final: a late or duplicate save can no longer change the confirmed entries.
+        var late = await Assert.ThrowsAsync<StudioConflictException>(() => memory.Service().SelectVisualEntriesAsync(
+            memory.Context, proposal.Id, Pick(memory, 1, EntryIds[0]), default));
+        Assert.Equal("generation_consent_already_recorded", late.Message);
+        Assert.Equal(chosen.Order(), StudioGenerationService.ReadJournal(memory.Project).Single().VisualSelection!.Panels.Single().EntryIds.Order());
+        await memory.Service().ConfirmAsync(memory.Context, proposal.Id, default);
+        Assert.Equal(1, memory.Gateway.Starts);
+    }
+
+    [Fact]
+    public async Task PanelsWithinTheLimitNeedNoChoiceAndKeepEveryApplicableEntry()
+    {
+        var memory = new Memory();
+        UseOverLimitBible(memory);
+        memory.Edit(project =>
+        {
+            var script = ComicScriptStorage.Read(project)!;
+            script.Scenes[0].Panels[0].Characters.Clear();
+            project.ComicScriptJson = JsonSerializer.Serialize(script, JsonSerializerOptions.Web);
+        });
+        var proposal = await ProposeBoard(memory);
+        Assert.Null(Assert.Single(await memory.Service().ReadAsync(memory.Context, default)).VisualSelection);
+        await memory.Service().ConfirmAsync(memory.Context, proposal.Id, default);
+        Assert.All(memory.Gateway.Selections.Single()!.Panels, panel => Assert.Equal(3, panel.EntryIds.Count));
+    }
+
+    [Theory]
+    [InlineData("too-many")]
+    [InlineData("empty")]
+    [InlineData("duplicate")]
+    [InlineData("unavailable-for-panel")]
+    [InlineData("unknown-entry")]
+    [InlineData("panel-within-limit")]
+    [InlineData("unknown-panel")]
+    [InlineData("missing-panel")]
+    [InlineData("repeated-panel")]
+    public async Task InvalidVisualSelectionsAreRejectedWithoutChangingTheProposal(string invalid)
+    {
+        var memory = new Memory();
+        UseOverLimitBible(memory);
+        var proposal = await ProposeBoard(memory);
+        var panel = memory.PanelIds[0];
+        var request = invalid switch
+        {
+            "too-many" => Pick(memory, 1, EntryIds.Take(5).ToArray()),
+            "empty" => Pick(memory, 1),
+            "duplicate" => Pick(memory, 1, EntryIds[0], EntryIds[0]),
+            "unavailable-for-panel" => Pick(memory, 1, EntryIds[0], EntryIds[6]),
+            "unknown-entry" => Pick(memory, 1, EntryIds[0], Guid.NewGuid()),
+            "panel-within-limit" => new(1, [new(panel, [EntryIds[0]]), new(memory.PanelIds[1], [EntryIds[0]])]),
+            "unknown-panel" => new(1, [new(Guid.NewGuid(), [EntryIds[0]])]),
+            "missing-panel" => new(1, []),
+            _ => new(1, [new(panel, [EntryIds[0]]), new(panel, [EntryIds[1]])])
+        };
+        var before = memory.Writes;
+        await Assert.ThrowsAsync<ArgumentException>(() => memory.Service().SelectVisualEntriesAsync(memory.Context, proposal.Id, request, default));
+        Assert.Equal(before, memory.Writes);
+        Assert.Null(StudioGenerationService.ReadJournal(memory.Project).Single().VisualSelection);
+        Assert.Equal(0, memory.Gateway.Starts);
+    }
+
+    [Fact]
+    public async Task VisualSelectionIsOwnerScopedBoundToTheBibleRevisionAndBoardOnly()
+    {
+        var memory = new Memory();
+        UseOverLimitBible(memory);
+        var proposal = await ProposeBoard(memory);
+        var request = Pick(memory, 1, EntryIds[0], EntryIds[3]);
+        await Assert.ThrowsAsync<StudioNotFoundException>(() => memory.Service().SelectVisualEntriesAsync(
+            StudioSessionContext.FromAuthenticatedRequest("foreign", memory.Context.ProjectId), proposal.Id, request, default));
+        await Assert.ThrowsAsync<StudioNotFoundException>(() => memory.Service().SelectVisualEntriesAsync(
+            StudioSessionContext.FromAuthenticatedRequest("owner", Guid.NewGuid()), proposal.Id, request, default));
+        await Assert.ThrowsAsync<StudioNotFoundException>(() => memory.Service().SelectVisualEntriesAsync(
+            memory.Context, Guid.NewGuid(), request, default));
+        var stale = await Assert.ThrowsAsync<StudioConflictException>(() => memory.Service().SelectVisualEntriesAsync(
+            memory.Context, proposal.Id, Pick(memory, 9, EntryIds[0]), default));
+        Assert.Equal("generation_proposal_stale", stale.Message);
+        Assert.Null(StudioGenerationService.ReadJournal(memory.Project).Single().VisualSelection);
+
+        // Changing the bible after the choice invalidates the whole proposal; it can neither be confirmed nor dispatched.
+        await memory.Service().SelectVisualEntriesAsync(memory.Context, proposal.Id, request, default);
+        UseOverLimitBible(memory, 2);
+        Assert.Equal("Stale", Assert.Single(await memory.Service().ReadAsync(memory.Context, default)).Status);
+        var changed = await Assert.ThrowsAsync<StudioConflictException>(() => memory.Service().ConfirmAsync(memory.Context, proposal.Id, default));
+        Assert.Equal("generation_proposal_stale", changed.Message);
+        Assert.Equal(0, memory.Gateway.Starts);
+    }
+
+    [Fact]
+    public async Task VisualSelectionIsNotAvailableForPanelAttemptsOrBooks()
+    {
+        var memory = new Memory();
+        memory.Gateway.AddBoard();
+        var panels = await memory.Service().ProposeAsync(memory.Context, new("panels", [memory.PanelIds[0]], "Again"), Guid.NewGuid(), default);
+        var error = await Assert.ThrowsAsync<StudioConflictException>(() => memory.Service().SelectVisualEntriesAsync(
+            memory.Context, panels.Id, Pick(memory, 1, EntryIds[0]), default));
+        Assert.Equal("visual_selection_not_applicable", error.Message);
+
+        var book = new Memory();
+        book.UseBook();
+        var chapter = await book.Service().ProposeAsync(book.Context, new("book_chapter", [], "Illustrate", ChapterId: "chapter-1"), Guid.NewGuid(), default);
+        await Assert.ThrowsAsync<StudioConflictException>(() => book.Service().SelectVisualEntriesAsync(
+            book.Context, chapter.Id, new(1, []), default));
+    }
+
+    [Fact]
+    public async Task UnavailableVisualReferencesBlockBeforeConsentInsteadOfStrandingTheProposal()
+    {
+        var memory = new Memory();
+        memory.Edit(project =>
+        {
+            project.ComicScriptJson = JsonSerializer.Serialize(ComicScriptStorage.Read(project)!, JsonSerializerOptions.Web);
+            project.VisualBibleJson = JsonSerializer.Serialize(new VisualBible(1, 1,
+                [new(EntryIds[0], 1, VisualBibleKind.Prop, null, "Lantern", "Saved guidance.", null, null, [new("unlinked-upload", "etag")])]),
+                JsonSerializerOptions.Web);
+        });
+        var proposal = await ProposeBoard(memory);
+        var error = await Assert.ThrowsAsync<StudioConflictException>(() => memory.Service().ConfirmAsync(memory.Context, proposal.Id, default));
+        Assert.Equal("visual_reference_unavailable", error.Message);
+        Assert.Null(StudioGenerationService.ReadJournal(memory.Project).Single().ConfirmedAt);
+        Assert.Equal(0, memory.Gateway.Starts);
+    }
+
+    [Fact]
+    public async Task JournalsSavedBeforeVisualSelectionExistedStillLoadAndConfirm()
+    {
+        var memory = new Memory();
+        var proposal = await ProposeBoard(memory);
+        memory.Edit(project =>
+        {
+            var journal = JsonNode.Parse(project.StudioGenerationJournalJson!)!;
+            foreach (var item in journal["proposals"]!.AsArray()) item!.AsObject().Remove("visualSelection");
+            project.StudioGenerationJournalJson = journal.ToJsonString();
+        });
+        Assert.Null(Assert.Single(await memory.Service().ReadAsync(memory.Context, default)).Proposal.VisualSelection);
+        Assert.Equal("Queued", (await memory.Service().ConfirmAsync(memory.Context, proposal.Id, default)).Status);
+    }
+
+    [Fact]
+    public async Task VisualSelectionHttpBoundaryRequiresAuthenticationAndRejectsUnknownFields()
+    {
+        var memory = new Memory();
+        UseOverLimitBible(memory);
+        var proposal = await ProposeBoard(memory);
+        var builder = WebApplication.CreateBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddControllers().AddApplicationPart(typeof(StudioGenerationController).Assembly);
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.AddScoped(_ => memory.Service());
+        await using var app = builder.Build();
+        app.MapControllers();
+        await app.StartAsync();
+        try
+        {
+            using var http = new HttpClient { BaseAddress = new(app.Urls.Single()) };
+            var path = $"/api/projects/{memory.Context.ProjectId}/assistant/generation-proposals/{proposal.Id}/visual-selection";
+            var request = Pick(memory, 1, EntryIds[0], EntryIds[3]);
+            using var anonymous = await http.PutAsJsonAsync(path, request);
+            Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+            http.DefaultRequestHeaders.Add("X-MS-CLIENT-PRINCIPAL-ID", "owner");
+            using var forged = await http.PutAsJsonAsync(path, new { bibleRevision = 1, panels = request.Panels, ownerId = "foreign" });
+            Assert.Equal(HttpStatusCode.BadRequest, forged.StatusCode);
+            using var invalid = await http.PutAsJsonAsync(path, Pick(memory, 1, EntryIds.Take(5).ToArray()));
+            Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+            using var saved = await http.PutAsJsonAsync(path, request);
+            saved.EnsureSuccessStatusCode();
+            Assert.Contains("no-store", saved.Headers.CacheControl!.ToString());
+            var status = (await saved.Content.ReadFromJsonAsync<StudioGenerationStatus>())!;
+            Assert.Equal([EntryIds[0], EntryIds[3]], status.VisualSelection!.Panels.Single().Selected.Order());
+            http.DefaultRequestHeaders.Remove("X-MS-CLIENT-PRINCIPAL-ID");
+            http.DefaultRequestHeaders.Add("X-MS-CLIENT-PRINCIPAL-ID", "foreign");
+            using var foreign = await http.PutAsJsonAsync(path, request);
+            Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
+            Assert.Equal(0, memory.Gateway.Starts);
+        }
+        finally { await app.StopAsync(); }
+    }
+
     [Fact]
     public async Task RetryAndReformulationKeepExactAttemptContracts()
     {
@@ -651,6 +891,7 @@ public sealed class StudioGenerationTests
         public bool FailDispatch, PersistBeforeFailure;
         public GenerationResponse? Board;
         public List<StudioGenerationCommand> Dispatched = [];
+        public List<VisualBibleSelection?> Selections = [];
         public Task<GenerationResponse?> ReadAsync(StudioSessionContext context, Guid id, CancellationToken token) =>
             Task.FromResult(Board?.GenerationId == id ? Board : null);
         public Task<IReadOnlyList<GenerationSummaryResponse>> ListAsync(StudioSessionContext context, CancellationToken token) =>
@@ -660,6 +901,7 @@ public sealed class StudioGenerationTests
         {
             AssertReserved(proposal);
             Starts++;
+            Selections.Add(StudioVisualSelection.Resolve(project, ComicStoryboardService.Read(project)!.Draft!, proposal.VisualSelection));
             if (!FailDispatch || PersistBeforeFailure) AddBoard(proposal.GenerationId, GenerationStatus.Pending);
             if (FailDispatch) throw new HttpRequestException("Synthetic lost dispatch acknowledgement");
             return Task.CompletedTask;

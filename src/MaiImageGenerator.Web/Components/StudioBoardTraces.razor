@@ -1,0 +1,51 @@
+@using MaiImageGenerator.Web.Models
+
+<section class="surface" aria-labelledby="board-traces-heading">
+    <h2 id="board-traces-heading" tabindex="-1">Détails et traces IA</h2>
+    <p class="hint">Lecture seule : provenance des requêtes, limites d'exécution et repères de la bible visuelle. Cette zone ne relance et ne modifie rien.</p>
+    <AiTraceMetadata Traces="Project.ScaffoldTraces" Label="Requêtes de préparation de l'histoire" />
+    @if (Board is null)
+    {
+        <p>Aucune planche sélectionnée. Choisissez une planche sauvegardée pour consulter ses requêtes, ses limites et son impact.</p>
+    }
+    else
+    {
+        <h3>Planche « @Board.Title »</h3>
+        <AiTraceMetadata Traces="Board.ScaffoldTraces" Label="Requêtes de préparation de la planche" />
+        <CreativeExecutionSummary Executions="Board.Executions" />
+        @foreach (var panel in Board.Panels.OrderBy(item => item.Number))
+        {
+            <AiTraceMetadata Traces="panel.Traces" Images="true" Label="@($"Requêtes d'image de la case {panel.Number}")" />
+            <AiTraceMetadata Traces="panel.Traces" Images="false" Label="@($"Requêtes de réécriture de la consigne de la case {panel.Number}")" />
+            @foreach (var version in panel.Versions ?? [])
+            {
+                <AiTraceMetadata Traces="version.Traces" Label="@($"Requêtes de la version {version.Id} de la case {panel.Number}")" />
+            }
+        }
+        @if (Board.Run?.VisualBible is { } bible)
+        {
+            <details>
+                <summary>@($"Bible visuelle v{bible.Revision} · repères retenus pour cette planche")</summary>
+                @foreach (var panel in bible.Panels)
+                {
+                    <p><strong>Case @panel.Number</strong></p>
+                    <ul>
+                        @foreach (var entry in bible.Entries.Where(entry => panel.EntryIds.Contains(entry.Id)))
+                        {
+                            <li>@entry.Name · @($"v{entry.Version}") : @entry.Guidance @entry.Outfit @entry.Expression (@entry.ReferenceIds.Count réf.)</li>
+                        }
+                    </ul>
+                }
+            </details>
+        }
+        <details>
+            <summary>Impact de la bible visuelle sur cette planche</summary>
+            <VisualBibleImpactReport @key="(Project.ProjectId, Board.GenerationId)" ProjectId="Project.ProjectId" BoardId="Board.GenerationId" />
+        </details>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public ProjectResponse Project { get; set; } = default!;
+    [Parameter] public GenerationResponse? Board { get; set; }
+}

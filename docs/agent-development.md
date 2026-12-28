@@ -65,7 +65,7 @@ Labels do not automatically select specialists. This repository does not install
 
 Example task:
 
-> Preserve the selected scene when a different scene's generated image arrives. Cover partial progress while another image download is pending, preserve explicit API error handling, update the functional guide if behavior changes, and report focused rendering tests. Do not deploy or call live models.
+> Preserve the selected panel in the Studio when a different panel's generated image arrives. Cover partial progress while another image download is pending, preserve explicit API error handling, update the functional guide if behavior changes, and report focused rendering tests. Do not deploy or call live models.
 
 ## GitHub versus local customization
 

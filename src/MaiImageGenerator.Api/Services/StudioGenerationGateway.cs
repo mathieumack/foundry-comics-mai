@@ -47,7 +47,7 @@ public sealed class StudioGenerationGateway(
             new(proposal.Expected.Script!.Value, draft.Revision, draft.Approval?.ApprovalId), token);
         await generations.CreateGuidedBoardAsync(context.OwnerId, project,
             new(workspace.ScriptRevision, workspace.Draft!.Revision, workspace.Draft.Approval!.ApprovalId,
-                Selection(project, workspace.Draft)), proposal.GenerationId, token);
+                Selection(project, workspace.Draft, proposal.VisualSelection)), proposal.GenerationId, token);
     }
 
     public async Task StartPanelAsync(StudioSessionContext context, StudioGenerationProposal proposal,
@@ -59,20 +59,6 @@ public sealed class StudioGenerationGateway(
             new(command.Id, command.ExpectedRevision, command.Retry, command.Prompt, command.SourceVersionId), token);
     }
 
-    private static VisualBibleSelection? Selection(ProjectDocument project, ComicStoryboardDraft draft)
-    {
-        var bible = VisualBibleStorage.Read(project);
-        if (bible.Entries.Count == 0) return null;
-        var script = ComicScriptStorage.Read(project)!;
-        var panels = draft.Placements.Select(placement =>
-        {
-            var panel = script.Scenes.SelectMany(scene => scene.Panels).Single(item => item.Id == placement.PanelId);
-            var entries = bible.Entries.Where(entry => entry.CharacterId is null ||
-                panel.Characters.Any(character => character.CharacterId == entry.CharacterId)).Select(entry => entry.Id).ToArray();
-            if (entries.Length > VisualBible.MaxEntriesPerPanel)
-                throw new StudioConflictException("visual_selection_requires_classic_editor");
-            return new VisualBiblePanelSelection(panel.Id, entries);
-        }).Where(panel => panel.EntryIds.Count > 0).ToArray();
-        return panels.Length == 0 ? null : new(bible.Revision, panels);
-    }
+    private static VisualBibleSelection? Selection(ProjectDocument project, ComicStoryboardDraft draft, VisualBibleSelection? saved) =>
+        StudioVisualSelection.Resolve(project, draft, saved);
 }

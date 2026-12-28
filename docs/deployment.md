@@ -8,7 +8,7 @@ This workflow provisions a billable educational environment solely for discoveri
 
 The Studio has no rollout flag: comic and book capabilities are always available in the API and Web. The former `ASSISTANT_STUDIO_ENABLED` setting is removed from the API options and from `infra/main.bicepparam`, `infra/main.parameters.json`, `infra/main.bicep`, the active Container App module and the GitHub deployment workflow, and `AssistantStudio:Enabled` no longer exists. No model, identity, role or resource is added. Studio still requires an authenticated principal, route-scoped project ownership, explicit consent for preparation and other paid or destructive actions, request quotas and the existing prompt deployment. The Web reads authenticated `/api/assistant/capabilities` (`comicsOnly`, `canSeeImages`; `401` without a principal), not a separately compiled flag. On **28 December 2026**, the owner authorized default activation of implemented capabilities and then asked to remove the obsolete switch so Studio is unconditionally available. The historical [model gate remains NO-GO](assistant-studio-intent-evaluation.md): rollout is the owner's decision, not a passing reevaluation or a production-readiness claim.
 
-Primary creation and library cards for both formats prefer Studio. Classic editing remains reachable for photos, retouching and image generation. A failed capability lookup, such as an unreachable or unauthenticated API, displays unavailability and keeps classic navigation; direct Studio routes also retain fallback links. There is no configuration that hides Studio or denies its API operations. This does not retire editors or complete the separate #147 work.
+The Studio is the only Web entry for creating and editing comics and books: the library lists both formats and opens each at `/studio/{projectId}`, and legacy deep links redirect to it (see the [functional guide](functional-guide.md#navigate-the-workshop)). The classic Web editors that the Studio replaces were retired by #147; the workflows it does not replace stay reachable as focused [author tools](functional-guide.md#use-the-author-tools) under the assistant canvas, and the spatial lettering editor is retained inside the Studio. Older `/boards/new?generationId=` links resolve the signed-in owner's project directly through `GET /api/generations/{id}`. There is no classic fallback editor: a failed capability lookup, such as an unreachable or unauthenticated API, displays "Studio indisponible" with only the library and a retry. There is no configuration that hides Studio or denies its API operations.
 
 Remove any leftover `ASSISTANT_STUDIO_ENABLED` value from the selected azd environment, local shell or repository Actions variables, and any `AssistantStudio__Enabled` or JSON `AssistantStudio:Enabled` entry. They are ignored and can no longer disable Studio; the next reviewed provisioning drops the former Container App environment variable, and a leftover one on a serving revision is harmless. **Application-only `azd deploy` does not change Container App environment variables**. No live environment was changed or inspected by this removal, and no new real-model campaign or paid smoke test was run.
 
@@ -18,7 +18,7 @@ Remove any leftover `ASSISTANT_STUDIO_ENABLED` value from the selected azd envir
 | Dictation | `SPEECH_DICTATION_ENABLED=true` (unchanged) | Nine-region guard, configured model/API version, authenticated capabilities and supported browser. |
 | Narration | `SPEECH_NARRATION_ENABLED=true` (unchanged) | Fourteen-region guard, configured voice/model and authenticated capabilities; no autoplay. |
 
-No additional global product feature gate was identified for the existing deterministic change engine, classic editing, preparation, generation or exports. Their validation, explicit author commands, quotas and access checks remain unchanged. This does not enable debug endpoints, raw-content tracing, public networking or additional model/resource deployments.
+No additional global product feature gate was identified for the existing deterministic change engine, lettering editing, preparation, generation or exports. Their validation, explicit author commands, quotas and access checks remain unchanged. This does not enable debug endpoints, raw-content tracing, public networking or additional model/resource deployments.
 
 Optional API settings `AssistantStudio__RequestsPerMinutePerUser` (20; 1–60), `MaxOutputTokens` (2,048; 256–2,048), `MaxInputTokens` (13,000; 2,048–13,000), `DeadlineSeconds` (60; 5–60) and `HistoryTurns` (8; 0–8) can tune initial limits. The actual router uses one request and one operation, no SDK retries. Limits are per instance, not a distributed quota; the input check is conservatively byte-bounded. Invalid settings fail startup.
 
@@ -108,11 +108,11 @@ The checked-in production appsettings is only a neutral template. Never replace 
 
 ## 5. Verify
 
-After a deploy, confirm that the new API revision is serving traffic in Container Apps and that Application Insights shows requests handled by that revision. `azd deploy` can complete even if the previous revision is still serving requests. Sign in, open a comic, and check the Story and Visual Bible tabs before starting a new generation.
+After a deploy, confirm that the new API revision is serving traffic in Container Apps and that Application Insights shows requests handled by that revision. `azd deploy` can complete even if the previous revision is still serving requests. Sign in, open a comic in the Studio, and check that its saved script, storyboard and cast are readable before starting a new generation.
 
 Dapr can receive a `404` from its optional `/dapr/config` startup probe; this is not a browser API failure. The API container sets `COSMOS_DISABLE_IMDS_ACCESS=true` to skip the Cosmos DB SDK's optional VM metadata probe without changing managed-identity authentication.
 
-Use `azd env get-values` locally to inspect deployment outputs. Open `SERVICE_WEB_URI` and sign in. Submit a small board and confirm that the Service Bus `generation-jobs` queue triggers only the board-generation job, panel notifications arrive, the job completes, and artifacts are downloadable. Then generate a book plan and confirm that `book-plan-jobs` triggers only the book-plan-generation job and that the page progresses from pending to completed. Verify that the browser acquires the API scope, the API accepts the token, jobs use the managed identity, and telemetry reaches Application Insights.
+Use `azd env get-values` locally to inspect deployment outputs. Open `SERVICE_WEB_URI` and sign in. Through the Studio, submit a small board (ask for the board and confirm the Paid proposal) and confirm that the Service Bus `generation-jobs` queue triggers only the board-generation job, panel notification messages reach the API, the job completes, and artifacts are downloadable. Then create a book from the Studio idea box and confirm that `book-plan-jobs` triggers only the book-plan-generation job and that the preparation card progresses from pending to completed. Verify that the browser acquires the API scope, the API accepts the token, jobs use the managed identity, and telemetry reaches Application Insights.
 
 For comic preparation, confirm that `comic-preparation-jobs` has its own Container Apps job and that `ServiceBus__ComicPreparationWorker` is `true` there, not on the book-plan job. An authenticated preparation status read should not enqueue anything. An approved live smoke test can then use a synthetic brief with the [preparation API](architecture.md#background-comic-preparation) and verify that the persisted proposal arrives without creating a board or calling the image model.
 
@@ -122,15 +122,15 @@ Avoid sharing the complete environment output in issues because it contains depl
 
 | Check | Expected result |
 | --- | --- |
-| Create a comic and submit a template-matching board | A saved version appears; panels and final board become accessible through the API. |
-| Close and reopen the board page | The background execution continues and saved progress can be retrieved. |
-| Keep the Scenes tab open during generation | Each completed image appears in its scene and layout thumbnail before board completion, without a click or manual refresh; the selected scene is preserved. |
-| View panel progress | Service Bus notification queues reach the API Dapr callbacks, SignalR targets the signed-in owner, and completion refreshes stored state/artifacts. Check per-panel states as well as the board status. |
-| Temporarily interrupt browser live notifications during an active board | Five-second API status refresh continues updating available scenes and retrieves the final board; connection or API errors remain visible. |
+| Create a comic in the Studio and confirm a board proposal | A saved version appears; panels and final board become accessible through the API. |
+| Close and reopen the project in the Studio | The background execution continues and saved progress can be retrieved. |
+| Keep the Studio panel open during generation | The Studio polls the saved board status every five seconds, so each completed image appears before board completion without a click or manual refresh. |
+| View panel progress | Service Bus notification queues reach the API Dapr callbacks and the API still publishes through SignalR, but the Web has no SignalR subscriber: Studio progress comes from the five-second polling of saved state/artifacts. Check per-panel states as well as the board status. |
+| Make the API temporarily unreachable from the browser during an active board | The Studio's polling stops at a failed status read and displays an error (for example that the generation journal could not be verified and shown states may be old); job execution is not affected. |
 | Create a book and request a short plan | API returns `202`; only the book-plan job consumes it; polling restores the completed plan. |
-| Save chapter edits and generate prose, then an image | The image dependency uses `/mai/v1/images/generations`; the response is `Completed`, and the owner-scoped PNG is retrievable. |
+| Apply a chapter edit, then confirm the prose and image proposals | The image dependency uses `/mai/v1/images/generations`; the response is `Completed`, and the owner-scoped PNG is retrievable. |
 | Reopen the book | Saved plan, prose, image, and stage errors survive navigation. |
-| Delete a completed comic and book from history | Confirmation is required; the card disappears only after all owner-scoped records and blob versions are removed. |
+| Delete a completed comic and book from the library | Confirmation is required; the card disappears only after all owner-scoped records and blob versions are removed. |
 | Use a second authorized test account | The first account's project/artifact IDs do not expose its data. |
 
 Use synthetic inputs and a small chapter/panel count to limit cost. Do not deliberately submit harmful material to exercise safety paths. These are manual smoke checks; [automated unit and rendering tests](architecture.md#development-and-validation) exist, but there is no automated live end-to-end test suite. After deploying a new Web build, reload an already-open browser tab once to load its new assemblies before testing.
@@ -220,7 +220,7 @@ If board submission returns `500` with a Service Bus `Name does not resolve` exc
 
 For missing progress notifications, verify that both `panel-generation-started` and `panel-generation-completed` Dapr components use `bindings.azure.servicebusqueues`, not `bindings.azure.storagequeues`. Application deployment does not migrate those components. A growing notification queue with no API callback requests indicates an input-binding problem; callback failures instead require inspecting Dapr and SignalR logs. The SignalR SDK uses the API's Azure Identity credential explicitly for Container Apps managed identity.
 
-Distinguish transport from rendering: successful notification callbacks alone do not prove that the browser received or displayed the event. Verify owner-targeted client reception, then the saved panel status and authenticated image download. The Web callback must trigger a render after each download, not only after board completion. Use the Scenes-tab smoke check and rendering tests above; do not regenerate an already-successful board just to diagnose browser display.
+Distinguish transport from rendering: successful notification callbacks only prove delivery on the API side, and the Web UI has no SignalR subscriber. To diagnose a display problem, verify the saved panel status through the API, that the Studio's five-second status polling is running, and the authenticated image download. Use the Studio-panel smoke check and rendering tests above; do not regenerate an already-successful board just to diagnose browser display.
 
 Image retries honor `retry-after-ms`, `x-ms-retry-after-ms`, and `Retry-After` (seconds or HTTP date). The provider delay is a minimum and is not truncated by the ordinary 30-second exponential-backoff cap. HTTP `429` without a valid delay waits at least one minute before retrying. Retries remain bounded by `Foundry:ImageRetryCount` and cancellation; reduce image parallelism when quota remains constrained. A completed board can contain placeholder panels after individual failures: inspect every panel status, not only the board status, before declaring a generation successful.
 
@@ -343,7 +343,7 @@ Confirm that the configured Cosmos database is `core` and contains the `projects
 
 ### SignalR live updates fail
 
-Confirm that the API identity has both SignalR App Server and SignalR REST API Owner on the SignalR resource. The first role supports hub negotiation and server connections; the second permits the Dapr output binding to send owner-targeted events. Re-run `azd provision` after changing either assignment.
+The Web UI no longer subscribes to the notification hub, so a SignalR problem does not affect the Studio's own progress display, which polls saved state every five seconds. It can still matter for other clients or for diagnosing the API's publishing path. Confirm that the API identity has both SignalR App Server and SignalR REST API Owner on the SignalR resource. The first role supports hub negotiation and server connections; the second permits the Dapr output binding to send owner-targeted events. Re-run `azd provision` after changing either assignment.
 
 ### Generation remains pending or fails repeatedly
 

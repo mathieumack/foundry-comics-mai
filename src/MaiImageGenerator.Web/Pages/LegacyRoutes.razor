@@ -1,0 +1,98 @@
+@page "/new"
+@page "/new/book"
+@page "/boards/new"
+@page "/projects/{ProjectId:guid}"
+@page "/projects/{ProjectId:guid}/book"
+@page "/projects/{ProjectId:guid}/boards/{BoardId:guid}"
+@attribute [Authorize]
+@implements IDisposable
+@inject GenerationApiClient GenerationClient
+@inject NavigationManager Navigation
+
+<PageTitle>Ouverture du Studio · MAI Studio</PageTitle>
+<main>
+    @if (error is null)
+    {
+        <div class="loading-state" role="status"><RadzenProgressBarCircular ShowValue="false" /><span>Ouverture du Studio…</span></div>
+    }
+    else
+    {
+        <section>
+            <h1>Cette planche n'est plus accessible par ce lien</h1>
+            <p role="alert">@error</p>
+            <a class="btn primary" href="/projects">Retrouver mes histoires</a>
+        </section>
+    }
+</main>
+
+@code {
+    private readonly CancellationTokenSource cancellation = new();
+    private string? error, resolvedUri;
+
+    [Parameter] public Guid? ProjectId { get; set; }
+    [Parameter] public Guid? BoardId { get; set; }
+    [SupplyParameterFromQuery(Name = "generationId")] public Guid? GenerationId { get; set; }
+    [SupplyParameterFromQuery(Name = "inspire")] public bool Inspire { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (resolvedUri == Navigation.Uri) return;
+        resolvedUri = Navigation.Uri;
+        error = null;
+        var path = new Uri(Navigation.Uri).AbsolutePath.TrimEnd('/');
+        if (ProjectId is { } projectId)
+        {
+            Navigation.NavigateTo(StudioPath(projectId, BoardId), replace: true);
+            return;
+        }
+        if (path.Equals("/boards/new", StringComparison.OrdinalIgnoreCase) && GenerationId is { } generationId)
+        {
+            await OpenBoardAsync(generationId);
+            return;
+        }
+        var query = new List<string>();
+        if (path.Equals("/new/book", StringComparison.OrdinalIgnoreCase)) query.Add("type=book");
+        if (Inspire) query.Add("inspire=true");
+        Navigation.NavigateTo(query.Count == 0 ? "/studio" : $"/studio?{string.Join('&', query)}", replace: true);
+    }
+
+    private static string StudioPath(Guid projectId, Guid? boardId) =>
+        boardId is { } board ? $"/studio/{projectId:D}?board={board:D}" : $"/studio/{projectId:D}";
+
+    // The board is read through the owner-scoped API, which returns its project. Only boards saved before they carried
+    // that association fall back to the caller's own library, which is scanned completely (never a fixed prefix).
+    private async Task OpenBoardAsync(Guid boardId)
+    {
+        try
+        {
+            GenerationResponse? board = null;
+            try { board = await GenerationClient.GetAsync(boardId, cancellation.Token); }
+            catch (GenerationApiException exception) when (exception.StatusCode == System.Net.HttpStatusCode.NotFound) { }
+            if (board is { ProjectId: { } owned })
+            {
+                Navigation.NavigateTo(StudioPath(owned, boardId), replace: true);
+                return;
+            }
+            if (board is not null)
+            {
+                var projects = await GenerationClient.ListProjectsAsync(cancellation.Token);
+                foreach (var candidate in projects.Where(item => item.Type == ProjectType.Comic))
+                {
+                    var boards = await GenerationClient.ListBoardsAsync(candidate.ProjectId, cancellation.Token);
+                    if (boards.All(item => item.GenerationId != boardId)) continue;
+                    Navigation.NavigateTo(StudioPath(candidate.ProjectId, boardId), replace: true);
+                    return;
+                }
+            }
+            error = "Aucune histoire de votre bibliothèque ne contient cette planche.";
+        }
+        catch (AccessTokenNotAvailableException exception) { exception.Redirect(); }
+        catch (Exception exception) when (exception is GenerationApiException or HttpRequestException)
+        {
+            error = $"La planche n'a pas pu être retrouvée. {exception.Message}";
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+    }
+
+    public void Dispose() { cancellation.Cancel(); cancellation.Dispose(); }
+}

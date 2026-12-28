@@ -179,7 +179,7 @@ public sealed class StudioTurnService(
                 {
                     text = envelope.Kind == "clarification"
                         ? "Quel élément et quelle modification souhaitez-vous ?"
-                        : "Cette demande n'est pas prise en charge ici. Je travaille à partir des textes sauvegardés, pas des pixels des images ou des photos. Vous pouvez ajuster la description ; pour réessayer une image, utilisez les contrôles de génération du Studio avec confirmation, ou l'Atelier classique. Aucune modification n'a été appliquée.",
+                        : "Cette demande n'est pas prise en charge ici. Je travaille à partir des textes sauvegardés, pas des pixels des images ou des photos. Vous pouvez ajuster la description ; pour réessayer une image, utilisez les contrôles de génération du Studio avec confirmation. Aucune modification n'a été appliquée.",
                     kind = envelope.Kind
                 }, linked.Token);
             else if (!StudioProjectContext.SupportsIntent(project.Type, envelope.Name!))

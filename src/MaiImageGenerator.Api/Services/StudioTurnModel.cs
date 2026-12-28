@@ -90,8 +90,7 @@ public static class StudioProjectContext
                     entry.Kind == VisualBibleKind.Character && entry.CharacterId == character.Id)?.Expression
             }),
             ending = Clip(script?.Ending, 600),
-            availableLayouts = script is null ? [] : ComicPacingService.Derive(project, script.Revision,
-                ComicStoryboardService.Read(project)?.Draft?.Revision ?? 0).Options.Select(option => option.Template.ToString()).Distinct().ToArray(),
+            availableLayouts = AvailableLayouts(project, script),
             scenes = script?.Scenes.Take(8).Select(scene => new
             {
                 id = scene.Id, number = scene.Order, goal = Clip(scene.Goal, 200),
@@ -109,6 +108,14 @@ public static class StudioProjectContext
             })
         };
     }
+
+    // An incomplete saved draft (for example one left by the retired script form) must stay readable by the Studio;
+    // layout previews need a complete script, so none are offered until the author completes it.
+    private static string[] AvailableLayouts(ProjectDocument project, ComicScriptDraft? script) =>
+        script is null || ComicScriptValidator.FindError(script, project.Characters.Select(character => character.Id)) is not null
+            ? []
+            : ComicPacingService.Derive(project, script.Revision, ComicStoryboardService.Read(project)?.Draft?.Revision ?? 0)
+                .Options.Select(option => option.Template.ToString()).Distinct().ToArray();
 
     public static object Read(StudioSessionContext context, ProjectDocument project, StudioEnvelope envelope)
     {
