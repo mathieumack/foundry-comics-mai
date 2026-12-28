@@ -1,7 +1,7 @@
 # Studio generation UI verification
 
-The Studio remains the default comic workspace. Classic editing and books are unchanged.
-Generation requests create paid proposals only. The author confirms the exact image count
+The Studio is the default workspace for comics and books; the classic forms are retired
+(old links redirect to the Studio). Generation requests create paid proposals only. The author confirms the exact image count
 and revisions before the API approves the storyboard and dispatches work. Panel batches
 pause between terminal attempts; **Continue the consented batch** is an explicit action,
 including after reload. GET refreshes never advance a batch.
@@ -52,8 +52,8 @@ end-to-end generation. No app session or paid service is required.
 
 # Vérification de la génération dans le Studio
 
-Le Studio reste l'espace BD par défaut. L'atelier classique et les livres sont inchangés.
-Les demandes créent uniquement des propositions payantes. L'auteur confirme le nombre
+Le Studio est l'espace par défaut des BD et des livres ; les formulaires classiques sont retirés
+(les anciens liens redirigent vers le Studio). Les demandes créent uniquement des propositions payantes. L'auteur confirme le nombre
 exact d'images et les révisions avant l'approbation du storyboard et l'envoi par l'API.
 Les lots de cases s'arrêtent entre les tentatives terminées ; **Continuer le lot déjà
 consenti** est une action explicite, y compris après rechargement. Une lecture GET ne

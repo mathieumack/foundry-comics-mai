@@ -2,6 +2,8 @@
 
 Language: **English** | [Français](native-webtoon-discovery.fr.md)
 
+**Historical reference (status after #147).** This discovery was written before the Studio became the only Web creation and editing surface. Its mentions of editor chrome or the workshop describe the earlier Web UI and are design-time wording; any future vertical-episode UI would have to be specified against the Studio. API, worker and persistence statements are not changed by that retirement. The content below is unchanged.
+
 **Status: proposal only.** This is the discovery deliverable for [E19 (#79)](https://github.com/mathieumack/foundry-comics-mai/issues/79) in [Lot 5 (#85)](https://github.com/mathieumack/foundry-comics-mai/issues/85). It does not ship or authorize rendering, export, publication, or work on books. Completed prerequisites [#66](https://github.com/mathieumack/foundry-comics-mai/issues/66), [#69](https://github.com/mathieumack/foundry-comics-mai/issues/69), [#73](https://github.com/mathieumack/foundry-comics-mai/issues/73), and [#76](https://github.com/mathieumack/foundry-comics-mai/issues/76) provide board building blocks, not proof of mobile reading quality or recovery at episode scale.
 
 ## What exists and what changes

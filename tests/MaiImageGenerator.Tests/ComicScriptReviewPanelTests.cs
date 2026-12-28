@@ -17,7 +17,12 @@ public sealed class ComicScriptReviewPanelTests
     [Fact]
     public async Task OptionalReview_LinksFindingsAndRequiresRefreshAfterAStaleDecision()
     {
-        var draft = ComicScriptDraft.Start("The parcel arrives.", BoardTemplate.Storyline, null, []) with { Revision = 5 };
+        var draft = new ComicScriptDraft
+        {
+            Revision = 5,
+            Brief = new() { Idea = "The parcel arrives.", Format = ComicScriptFormat.Strip, TargetPanelCount = 3 },
+            Scenes = [new() { Id = Guid.NewGuid(), Order = 1, Panels = [new() { Id = Guid.NewGuid(), Order = 1 }] }]
+        };
         draft.Ending = "Keep the author's ending.";
         var scene = draft.Scenes[0];
         var panel = scene.Panels[0];

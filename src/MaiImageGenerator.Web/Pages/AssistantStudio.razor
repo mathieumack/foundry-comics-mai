@@ -11,8 +11,8 @@
         <div><strong>MAI Studio</strong><span> · Votre histoire, par la conversation</span></div>
         <nav aria-label="Actions du Studio">
             <a class="btn" href="/projects">Mes histoires</a>
-            <a class="btn" href="@(ProjectId is { } id ? $"/projects/{id:D}" : "/new")">Atelier classique</a>
-            <a class="btn" href="/new/book">Créer un livre</a>
+            <a class="btn" href="/studio">Nouvelle BD</a>
+            <a class="btn" href="/studio?type=book">Nouveau livre</a>
             <button type="button" class="btn" @onclick="ToggleThemeAsync">Changer de thème</button>
         </nav>
     </header>
@@ -23,7 +23,7 @@
         }
         else if (!available)
         {
-            <section><h1>Studio indisponible</h1><p>@(error ?? "Le Studio est indisponible pour le moment.")</p><a href="/">Retour à l'atelier</a></section>
+            <section><h1>Studio indisponible</h1><p>@(error ?? "Le Studio est indisponible pour le moment.")</p><p>La bibliothèque et la suppression d'une histoire restent accessibles. Aucun éditeur de secours n'est proposé : réessayez le Studio plus tard.</p><a href="/projects">Retour à mes histoires</a></section>
         }
         else
         {
@@ -47,6 +47,7 @@
                     <label for="assistant-idea">Votre idée</label>
                     <textarea id="assistant-idea" @bind="idea" @bind:event="oninput" maxlength="2000" rows="6" placeholder="Une astronaute découvre une graine sur la Lune…"></textarea>
                     <DictationButton TargetId="assistant-idea" Disabled="@busy" AnnounceStatus="false" AnnouncementChanged="Announce" />
+                    <button type="button" class="btn quiet" disabled="@busy" @onclick="Inspire">Besoin d'un déclic ? Essayez une idée.</button>
                     <p>Choix initiaux : @StudioIdeaDefaults.From(idea).Description</p>
                     <p>En démarrant, vous autorisez la préparation initiale de l’histoire et des personnages. Aucune illustration n'est générée.</p>
                     <button class="btn primary" type="button" disabled="@busy" @onclick="CreateAsync">
@@ -178,7 +179,12 @@
                             </button>
                         }
                     </div>
-                    @if (script is null) { <p>Le scénario n'est pas encore prêt. La préparation apparaît dans la conversation.</p> }
+                    @if (script is null)
+                    {
+                        <p>@(boards.Count > 0
+                            ? "Cette histoire n'a pas de scénario structuré (ancienne planche libre). Ses planches, versions, narration, lettrage et exports restent disponibles."
+                            : "Le scénario n'est pas encore prêt. La préparation apparaît dans la conversation.")</p>
+                    }
                     else
                     {
                         <div class="assistant-chips" aria-label="Scènes à ajouter au contexte">
@@ -208,7 +214,7 @@
                     @if (boards.Count > 0)
                     {
                         <label for="assistant-board">Planche sauvegardée</label>
-                        <select id="assistant-board" value="@selectedBoard" disabled="@busy" @onchange="SelectBoardAsync">
+                        <select id="assistant-board" value="@selectedBoard" disabled="@(busy || letteringDirty)" @onchange="SelectBoardAsync">
                             @foreach (var saved in boards) { <option value="@saved.GenerationId">@saved.Title</option> }
                         </select>
                         <p>@board?.CompletedPanelCount / @board?.PanelCount illustrations disponibles · @board?.FailedPanelCount échec(s)</p>
@@ -222,6 +228,19 @@
                         { <p>Provenance des illustrations inconnue : impossible de les relier aux cases du scénario ; aucune absence d'impact n'est garantie.</p> }
                         <button class="btn" type="button" @onclick="() => OpenNarrationAsync()">Écouter</button>
                         <button class="btn" type="button" @onclick="OpenExportsAsync">Exporter</button>
+                        <button class="btn" type="button" disabled="@(board is null || busy)" aria-expanded="@(letteringOpen ? "true" : "false")"
+                                @onclick="() => OpenLetteringAsync(null)">Modifier le lettrage de la planche</button>
+                        @if (SelectedLetteringPanel is { } letteringPanel)
+                        {
+                            <button class="btn" type="button" disabled="@busy" @onclick="() => OpenLetteringAsync(letteringPanel.Number)">Lettrage de la case @letteringPanel.Slot</button>
+                        }
+                        @if (letteringWarnings.Count > 0)
+                        {
+                            <div role="status">
+                                <p>Lettrage à vérifier avant de télécharger le PNG :</p>
+                                <ul>@foreach (var warning in letteringWarnings) { <li>@LetteringWarningLabel(warning)</li> }</ul>
+                            </div>
+                        }
                         @if (board is not null)
                         {
                             var displayedBoardId = board.GenerationId;
@@ -241,10 +260,22 @@
                         }
                     }
                     @if (artworkError is not null) { <p role="alert" class="error">@artworkError</p> }
+                    @if (letteringOpen && board is { } letteringBoard)
+                    {
+                        <section @ref="letteringElement" tabindex="-1" aria-label="Lettrage spatial de la planche">
+                            <p>Le placement automatique reste la valeur par défaut. Ce calque optionnel est enregistré séparément du scénario et n'a aucun effet sur les illustrations.</p>
+                            <BoardLetteringEditor @key="(project.ProjectId, letteringBoard.GenerationId, letteringInstance)" LoadOnOpen="true"
+                                ProjectId="@project.ProjectId" BoardId="@letteringBoard.GenerationId" InitialPanelNumber="@letteringPanelRequest"
+                                IsArtworkBusy="@(busy || generationLoading || letteringBoard.Status is GenerationStatus.Pending or GenerationStatus.Processing || letteringBoard.PendingCommandId is not null)"
+                                PanelImage="LetteringPanelImage" DirtyChanged="LetteringDirtyChanged" RevisionObserved="ObserveLetteringRevisionAsync" />
+                            <button type="button" class="btn" disabled="@letteringDirty" @onclick="CloseLettering">Fermer le lettrage</button>
+                            @if (letteringDirty) { <p>Enregistrez ou rechargez le calque avant de fermer cette zone.</p> }
+                        </section>
+                    }
                     @if (narrationOpen && narrationSource is not null)
                     {
                         <section @ref="narrationElement" tabindex="-1" aria-label="Écouter la planche">
-                            <NarrationBar @key="narrationSource" Source="@narrationSource" IdPrefix="assistant-narration" AnnounceStatus="false" AnnouncementChanged="Announce" />
+                            <NarrationBar @key="narrationSource" Source="@narrationSource" IdPrefix="assistant-narration" ContentVersion="@LetteringContentVersion" AnnounceStatus="false" AnnouncementChanged="Announce" />
                             <button type="button" class="btn" @onclick="() => narrationOpen = false">Fermer la narration</button>
                         </section>
                     }

@@ -13,10 +13,11 @@ Language: **English** | [Français](README.fr.md)
 - [Deployment](deployment.md): provision, deploy, verify, update, troubleshoot, and remove an environment with `azd`.
 - [Agent development](agent-development.md): GitHub Copilot specialists, scoped instructions, skills, task assignment, credential-free validation, and setup.
 - [Responsible AI and transparency FAQ](responsible-ai.md): educational purpose, model limitations, human review, data handling, copyright, and MIT licensing.
-- [UX redesign proposal](ux-design.md): frontend findings, proposed user journeys, Radzen mapping, and a standalone [interactive HTML prototype](ux-prototype.html).
-- [Conversational studio design](assistant-studio.md): approved target decisions, always-available comic/book Studio, explicit classic fallback and phase-5 capability differences.
+- [UX redesign proposal](ux-design.md): historical reference for the frontend findings, proposed user journeys, Radzen mapping, and a standalone [interactive HTML prototype](ux-prototype.html); the shipped Web surface is the Studio described in the functional guide and architecture.
+- [Conversational studio design](assistant-studio.md): approved target decisions, the Studio as the only Web creation and editing surface for comics and books (classic editors retired by #147, legacy links redirected), the retained lettering editor, the shipped structured-intent boundary and the capabilities with no chat counterpart.
 - [Studio assistant prototype](assistant-studio-prototype.html): historical scripted design reference; its simulated state and actions are not the implemented Studio.
-- [Studio tool-calling spike](assistant-studio-spike.md): phase-0 gate, synthetic corpus, framework compatibility evidence and measurement limits.
+- [Studio tool-calling spike](assistant-studio-spike.md): historical phase-0 gate, synthetic corpus, framework compatibility evidence and measurement limits.
+- [Studio intent evaluation](assistant-studio-intent-evaluation.md): historical structured-intent measurements; the model verdict remains NO-GO.
 
 ## Diagrams
 
@@ -26,7 +27,7 @@ Language: **English** | [Français](README.fr.md)
 - [Functional board and image flows](functional-guide.md#board-processing-flow) in Mermaid.
 - [Creative harness control flow](diagrams/creative-harness.md): a focused, editable Mermaid overview of the implemented comic path.
 
-Each SVG and its Excalidraw source represent the same view; update both together. The technical overview shows application ownership, Service Bus transport and per-image progress. The functional overview separates background comic generation and book planning from foreground chapter actions. The detailed Mermaid diagrams additionally cover infrastructure boundaries, retries, status refresh and composition.
+Each SVG and its Excalidraw source represent the same view; update both together. The technical overview shows application ownership, Service Bus transport and the SignalR hub that has no Web subscriber (the Studio polls saved status). The functional overview describes the Studio-only flow and separates queued comic generation and book planning from foreground chapter actions. The detailed Mermaid diagrams additionally cover infrastructure boundaries, retries, status refresh and composition.
 
 The root [README](../README.md) is the project overview. Keep detailed operational guidance in this directory so the landing page remains concise.
 

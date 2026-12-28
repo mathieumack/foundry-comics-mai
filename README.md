@@ -17,7 +17,7 @@ An educational creative AI application and harness foundation built with Azure s
 
 ## Solution overview
 
-MAI Comic Studio turns a story idea into editable comic scenes or a chapter plan. Users sign in with Microsoft Entra ID, refine their content, generate images, and reopen saved projects in a Blazor WebAssembly workshop.
+MAI Comic Studio turns a story idea into a comic script and storyboard or a chapter plan. Users sign in with Microsoft Entra ID, refine their content with the conversational Studio, confirm image generation, and reopen saved projects in a Blazor WebAssembly application.
 
 The application uses `MAI-Thinking-1` for story scaffolding, prompt rewriting, book planning, and prose, and `MAI-Image-2.7` for illustrations. Cosmos DB stores owner-scoped metadata; private Blob Storage holds reference images and generated PNGs.
 
@@ -45,12 +45,12 @@ Board generation and book planning run in separate queue-driven Container Apps J
 <details open>
 <summary>Explore the learning scenarios and implemented capabilities</summary>
 
-- **Story workshop:** create a comic or book through a guided wizard, then reopen it from a private project library.
-- **Comic authoring:** edit and reorder scenes, select a layout, and reuse project characters with PNG/JPEG reference images.
-- **Asynchronous boards:** generate panels in a background job, see each scene and thumbnail as its image arrives, inspect effective prompts, and download panels and composed boards. Owner-targeted SignalR updates are backed by active-generation status polling.
-- **Illustrated books:** generate an editable plan of 1 to 30 chapters, write prose with prior-chapter context, and generate one illustration per chapter.
-- **Selective retries:** retry book stages independently and preserve saved work; board workers reuse available completed panels on queue redelivery.
-- **Creative harness controls:** inspect comic execution states, cumulative invocation reservations and recovery limits; generate one panel candidate without replacing selected artwork, then explicitly select it for model-free recomposition. Per-execution controls operate inside the existing run-wide budgets; neither is a monetary or per-user budget.
+- **Story workshop:** create a comic or book in the conversational Studio, the single Web creation and editing surface since #147, then reopen it from a private project library. The model only reads and proposes; deterministic application code applies light changes and waits for your click on large, paid or destructive ones.
+- **Comic authoring:** ask the Studio to read, propose and apply bounded changes to scripts, storyboards, characters and layouts, and reuse project characters with PNG/JPEG reference images. The spatial lettering editor is retained. Some classic form capabilities have no chat counterpart; see the [functional guide](docs/functional-guide.md#capabilities-without-a-chat-counterpart).
+- **Asynchronous boards:** confirm a paid generation proposal, let a background job generate the panels, and keep or restore versions explicitly. The Studio polls saved status every 5 s; the API still publishes SignalR notifications, but the Web has no subscriber.
+- **Illustrated books:** prepare a chapter plan, then confirm prose and per-chapter illustration proposals. These run in the foreground and replace the saved content.
+- **Recoverable failures:** failures stay explicit and saved work is preserved; board workers reuse available completed panels on queue redelivery.
+- **Creative harness controls:** execution states, cumulative invocation reservations and recovery limits are persisted and returned by the owner-scoped API, with no Web display since #147. In the Studio you confirm a paid panel candidate, then explicitly keep or restore a version for model-free recomposition. Per-execution controls operate inside the existing run-wide budgets; neither is a monetary or per-user budget.
 - **Azure integration:** explore managed identities, RBAC, private endpoints, Service Bus, Dapr, SignalR, telemetry, and Bicep.
 
 </details>

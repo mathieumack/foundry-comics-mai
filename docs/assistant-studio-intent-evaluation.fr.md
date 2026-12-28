@@ -2,6 +2,8 @@
 
 Langue : [English](assistant-studio-intent-evaluation.md) | **Français**
 
+**Référence historique — remplacée par la conception livrée (état après #147).** Les preuves ci-dessous sont conservées telles quelles et leur **verdict NO-GO reste valable** : l'activation était une décision distincte du propriétaire, pas une réévaluation réussie, et elle n'autorise ni test payant ni test réel. Le Studio livré utilise un routeur strict d'intention structurée fondé sur un `ChatClient` simple sans streaming (exactement un résultat parmi intention, clarification ou non pris en charge), suivi d'une validation déterministe et d'un moteur de changements, comme décrit dans la [conception du studio](assistant-studio.fr.md). Depuis #147, le Studio est la seule surface Web de création et de modification ; les éditeurs classiques que le paragraphe de déploiement ci-dessous dit être restés disponibles sont retirés.
+
 **Décision du modèle : NO-GO.** La comparaison full20 dépasse les seuils natifs de
 sélection, d'arguments et de sécurité. Une campagne complémentaire autorisée
 explicitement a exécuté les répétitions et extensions de la production actuelle,

@@ -13,6 +13,8 @@ public partial class BoardLetteringEditor
 {
     [Parameter] public Guid ProjectId { get; set; }
     [Parameter] public Guid BoardId { get; set; }
+    [Parameter] public int? InitialPanelNumber { get; set; }
+    [Parameter] public bool LoadOnOpen { get; set; }
     [Parameter] public bool IsArtworkBusy { get; set; }
     [Parameter] public Func<int, string?>? PanelImage { get; set; }
     [Parameter] public Func<int, string?>? PanelDescriptionId { get; set; }
@@ -50,6 +52,14 @@ public partial class BoardLetteringEditor
             }
             return null;
         }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (InitialPanelNumber is { } initial)
+            panelNumber = initial;
+        if (LoadOnOpen)
+            await LoadAsync();
     }
 
     private async Task LoadAsync()

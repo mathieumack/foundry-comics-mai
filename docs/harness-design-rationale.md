@@ -41,7 +41,7 @@ The same model may help perform several creative tasks. Conversely, many importa
 
 ## The incremental engineering path
 
-The first decision was to preserve a working vertical slice. The Web application still owns the authoring experience; the API still authenticates and validates; workers still perform queued expensive operations.
+The first decision was to preserve a working vertical slice. The Web application still owns the authoring experience (since #147, the conversational Studio); the API still authenticates and validates; workers still perform queued expensive operations.
 
 The second was to reuse frozen inputs. A reference image replaced in the project library must not silently change a run that was already accepted. Snapshot identity, retained reference hashes and prompt/layout versions make that boundary inspectable.
 
@@ -53,9 +53,9 @@ The fifth was to keep creative context bounded. A panel gets the accepted story 
 
 The sixth was to distinguish a candidate from accepted work. Producing a new image does not give the generator authority to replace the selected illustration. An explicit human selection triggers model-free recomposition.
 
-Finally, the UI exposes the controls. An operator can inspect call reservations and execution attempts without mistaking them for token usage, quality scores, or an invoice.
+Finally, the owner-scoped API exposes the controls. An operator can inspect call reservations and execution attempts through the generation detail response without mistaking them for token usage, quality scores, or an invoice. The Web disclosure that once displayed them was retired in #147; no Web screen shows them now.
 
-Integration with the current application preserves the existing E05 run-wide budget as an additional authority: an operation ledger cannot reset a run's spending, retries or deadline. The E06/E07 typed script editor and explicit creator proposals remain separate from immutable image inputs. E08 adds optional advisory review in a separate context; accepting advice records a human decision, not approval of the script or authority to generate images. SkiaSharp remains the deterministic rendering boundary, and structured operational telemetry stays separate from private creative content.
+Integration with the current application preserves the existing E05 run-wide budget as an additional authority: an operation ledger cannot reset a run's spending, retries or deadline. The E06/E07 typed comic scripts and explicit creator proposals remain separate from immutable image inputs (the Web script editor was retired in #147; the Studio works on saved scripts through its bounded intents and deterministic change engine). E08 adds optional advisory review in a separate context; accepting advice records a human decision, not approval of the script or authority to generate images. SkiaSharp remains the deterministic rendering boundary, and structured operational telemetry stays separate from private creative content.
 
 ## A concrete interruption story
 

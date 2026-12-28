@@ -2,6 +2,8 @@
 
 Langue : [English](native-webtoon-discovery.md) | **Français**
 
+**Référence historique (état après #147).** Cette étude a été écrite avant que le Studio devienne la seule surface Web de création et de modification. Ses mentions de l'interface d'édition ou de l'atelier décrivent l'ancienne interface Web et relèvent du vocabulaire de conception ; toute future interface d'épisode vertical devrait être spécifiée à partir du Studio. Les énoncés sur l'API, les workers et la persistance ne sont pas modifiés par ce retrait. Le contenu ci-dessous est inchangé.
+
 **Statut : proposition uniquement.** Ce document livre l'étude d'[E19 (#79)](https://github.com/mathieumack/foundry-comics-mai/issues/79) du [lot 5 (#85)](https://github.com/mathieumack/foundry-comics-mai/issues/85). Il ne livre ni n'autorise le rendu, l'export, la publication ou des travaux sur les livres. Les prérequis terminés [#66](https://github.com/mathieumack/foundry-comics-mai/issues/66), [#69](https://github.com/mathieumack/foundry-comics-mai/issues/69), [#73](https://github.com/mathieumack/foundry-comics-mai/issues/73) et [#76](https://github.com/mathieumack/foundry-comics-mai/issues/76) fournissent des briques pour les planches, pas une preuve de qualité de lecture mobile ou de reprise à l'échelle d'un épisode.
 
 ## Existant et différences

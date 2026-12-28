@@ -2,6 +2,8 @@
 
 Language: **English** | [Français](multi-page-comic-discovery.fr.md)
 
+**Historical reference (status after #147).** This discovery was written before the Studio became the only Web creation and editing surface. Its mentions of an "editor" or the workshop describe the earlier Web UI and are design-time wording; any future page-level UI would have to be specified against the Studio. API, worker and persistence statements are not changed by that retirement. The content below is unchanged.
+
 **Status: proposal only.** This is the discovery deliverable for [E18 (#78)](https://github.com/mathieumack/foundry-comics-mai/issues/78), not approval to build or release multi-page generation or a publication pipeline. [Lot 5 (#85)](https://github.com/mathieumack/foundry-comics-mai/issues/85) remains open. The completed prerequisites [#66](https://github.com/mathieumack/foundry-comics-mai/issues/66), [#71](https://github.com/mathieumack/foundry-comics-mai/issues/71), [#72](https://github.com/mathieumack/foundry-comics-mai/issues/72), and [#76](https://github.com/mathieumack/foundry-comics-mai/issues/76) supply single-board building blocks, not evidence that story-scale quality, recovery, cost, or usability is acceptable.
 
 ## What exists today

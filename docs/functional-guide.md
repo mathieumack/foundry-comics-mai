@@ -14,15 +14,17 @@ After an uncertain Studio send, **Vérifier ce tour sans nouvel appel** reads on
 
 Optional synthetic rendering previews (`STUDIO_PREVIEW_DIRECTORY`, for example `files\studio-preview`) embed their CSS, background assets and mobile iframe content. They can be opened independently; they do not prove live authentication or generation.
 
-The Studio is always available, following the owner's rollout decisions on 28 December 2026. The [historical model evaluation remains NO-GO](assistant-studio-intent-evaluation.md); availability is not a new passing evaluation. Studio supports saved-text reads and preparation for both formats, bounded comic and chapter edits, and author-confirmed comic/book generation; it cannot inspect images. **Atelier classique** and the book workspace remain available for full editing. No editor has been retired.
+The Studio is the only creation and editing experience for both comics and books. The classic creation wizards, comic workshop and book workspace were retired in issue #147 (the final phase of epic #140); there is no classic editor to fall back on. The Studio is always on once you are authenticated, following the owner's rollout decisions of 28 December 2026, and has no administrator disable setting (see the [deployment guide](deployment.md#studio-rollout-and-product-gates)). The [historical model evaluation remains NO-GO](assistant-studio-intent-evaluation.md); availability was a separate owner decision, not a new passing evaluation and not permission for paid or live testing. Studio supports saved-text reads and preparation for both formats, bounded comic and chapter edits, and author-confirmed comic/book generation; it cannot inspect images. [Capabilities without a chat counterpart](#capabilities-without-a-chat-counterpart) lists what the retired screens offered and the Studio does not.
 
-When the authenticated capability lookup succeeds, primary creation links and project cards open Studio for both comics and books. **Créer dans l'atelier classique**, a project's **Atelier classique**, or `/new` remains available for the classic path. A failed capability request is reported and keeps navigation on classic editors; a direct unavailable Studio still links to the classic project or wizard. Studio has no administrator disable setting: it is always available once authenticated, as described in the [deployment guide](deployment.md#studio-rollout-and-product-gates).
+**Mes histoires** (`/projects`) is the private library of comics and books. Each card opens `/studio/{projectId}`, and deleting a project there requires an explicit confirmation. The library offers **+ Une nouvelle BD** and **+ Un livre illustré**, and the Studio header offers **Mes histoires**, **Nouvelle BD** (`/studio`) and **Nouveau livre** (`/studio?type=book`). Studio query parameters are optional: `type=book` (or `comic`) preselects the story type; `inspire=true` puts an ideas starter in the idea box once and never overwrites text you have typed; `board={boardId}` selects that board, and a board that does not belong to the project is refused with a notice while the latest board is shown. These parameters call no API and create nothing by themselves.
+
+If the Studio capability lookup fails, the page says that the Studio is unavailable and that no fallback editor is offered. Only the library (listing and confirmed deletion) and a retry later remain; a transient failure never brings classic forms back. Retained author actions in the Studio are the [spatial lettering editor](#edit-board-lettering) (kept deliberately, decision D4: the chat does not replace it), dictation, narration, PNG and EPUB export, reference-photo upload, draft and navigation guards, chapter/panel selection and real-text accessibility.
 
 `/studio` offers an idea box without wizard fields. The title comes from the leading sentence (capped at 80 characters); explicit manga or watercolour wording selects that style, otherwise clear-line style is used. The initial layout is always a six-panel page in this phase. These choices are announced, not hidden model decisions. **Start and prepare** consents to the original idea's text preparation, not image generation. If navigation/reload happens before a turn was reserved, the saved idea offers an explicit preparation button; an uncertain turn can only be checked using the same client ID, never automatically reissued as a fresh paid request.
 
-`/studio/{projectId}` displays saved storyboard text, missing-photo chips and available artwork independently of pending panels; books display a chapter rail, selected chapter's saved prose, context chips and authenticated illustration. Click a character, panel or chapter to add context; type `@` plus a character's exact name, or choose it in the mention control. At most eight selections are sent. The dock includes quick replies and dictation. On narrow screens it becomes a keyboard-operable peek/expanded bottom sheet. Narration opens without autoplay; PNG and EPUB exports reuse authenticated downloads. **My stories** and **Classic workshop** remain available.
+`/studio/{projectId}` displays saved storyboard text, missing-photo chips and available artwork independently of pending panels; books display a chapter rail, selected chapter's saved prose, context chips and authenticated illustration. Click a character, panel or chapter to add context; type `@` plus a character's exact name, or choose it in the mention control. At most eight selections are sent. The dock includes quick replies and dictation. On narrow screens it becomes a keyboard-operable peek/expanded bottom sheet. Narration opens without autoplay; PNG and EPUB exports reuse authenticated downloads. **Mes histoires** returns to the library.
 
-The conversation survives navigation/reload through the owner-scoped project document, not browser storage. Progress cards refresh from the durable preparation checkpoint; a completed kickoff is applied only with previously saved author consent. Use **Refresh conversation and preparation** after a disconnected stream or failed refresh. Erasing the conversation requires confirmation and does not cancel or undo preparation. A failed or uncertain dispatch is not automatically retried. Only synthetic rendering/lifecycle checks are performed here; a live idea-to-prepared-comic smoke test is not authorized or verified.
+The conversation survives navigation/reload through the owner-scoped project document, not browser storage. Progress cards refresh from the durable preparation checkpoint; a completed kickoff is applied only with previously saved author consent. Use **Refresh conversation and preparation** after a disconnected stream or failed refresh. Erasing the conversation requires confirmation and does not cancel or undo preparation. A failed or uncertain dispatch is not automatically retried. Only synthetic rendering/lifecycle checks are performed here: deterministic offline Razor/HtmlRenderer tests and static browser previews do not exercise interactive Blazor handlers or dialogs, live authentication, live media or model calls, screen readers, VoiceOver/iOS, 200 % zoom or high-contrast review. Those reviews have not been done, and nothing here certifies accessibility. A live idea-to-prepared-comic smoke test is not authorized or verified.
 
 ### Retouch a comic by chatting
 
@@ -58,44 +60,62 @@ Chapter illustration and remaining-image requests are also Paid proposals. Revie
 
 | Entry point | User experience |
 | --- | --- |
-| `/` | Authenticated creative workshop; primary creation opens Studio after a successful capability lookup. |
-| `/projects` | Private library; comic and book cards prefer Studio after a successful capability lookup. |
-| `/studio`, `/studio/{projectId}` | Idea box for either format, or the selected project's assistant and saved comic/book reading surface. |
-| `/new`, `/new?inspire=true` | Explicit classic three-step wizard, including the classic inspiration box. |
-| `/new/book` | Existing three-step wizard with Book selected. |
-| `/projects/{projectId}` | Explicit classic comic workspace with shared characters and board versions. |
-| `/projects/{projectId}/book` | Book workspace with a chapter navigator and active chapter editor. |
-| `/boards/new` | Free-form comic generation outside the guided wizard. |
+| `/` | Authenticated workshop home; creation links open the Studio. |
+| `/projects` | Private library of comics and books; each card opens the Studio. |
+| `/studio`, `/studio?type=book`, `/studio/{projectId}` | Idea box for either format, or the selected project's assistant and saved comic/book reading surface. Optional `inspire` and `board` parameters apply as described above. |
+| `/new`, `/new/book` | Legacy links: replace-navigate to `/studio` and `/studio?type=book`; `inspire=true` is preserved. |
+| `/projects/{projectId}`, `/projects/{projectId}/book` | Legacy links: replace-navigate to `/studio/{projectId}`. |
+| `/projects/{projectId}/boards/{boardId}` | Legacy link: replace-navigate to `/studio/{projectId}?board={boardId}`. |
+| `/boards/new`, `/boards/new?generationId={boardId}` | Legacy links. Without an ID: `/studio`. With one, the board is looked up only in your own library (at most 32 comic projects are scanned) and opens at `/studio/{projectId}?board={boardId}`; if none of your projects contains it, an explicit error is shown instead of a guess. |
+
+Legacy redirects require sign-in, are scoped to the signed-in owner and make no API call for the plain routes. Old bookmarks therefore keep working, but no classic screen sits behind them.
 
 Sign in with Microsoft Entra ID before using the workshop. Project metadata, reference images, generated panels, boards, and book illustrations are accessed through the authenticated API. There is no public artifact-sharing workflow.
 
 Light/dark themes follow the browser preference initially; an explicit selection is stored locally. Library artwork indicates the project format and is not an AI-generated project cover.
 
+### Capabilities without a chat counterpart
+
+The retired classic screens offered several controls for which the Studio has no replacement. This is an explicit limitation and a candidate follow-up decided by the owner, not a parity claim:
+
+- free-form brief fields (audience, genre, format, panel count, reading direction);
+- per-scene goal/obstacle/change and per-panel takeaway, function, continuity, transition and image-prompt fields;
+- adding, removing or reordering panels;
+- a standalone "book plan without characters" mode and an explicit chapter-count control;
+- the continuity decision interface and the manual storyboard remapping interface;
+- client-side pacing, editorial-advice and visual-bible interfaces, and the visual-bible impact report;
+- the hand-written per-panel free-board prompt composer;
+- creative-execution summaries and AI-trace badges. Traces are still persisted and returned by the API, but no Web screen displays them.
+
+The Studio instead works through its intent registry of 22 intents (reads, bounded proposals, preparation, narration/export actions, attachment, continuity reading, script review and generation requests; see the [Studio design](assistant-studio.md)). All API routes and services remain; the deterministic Studio adapters, jobs, exports, tests and any other client still use them. The Web client no longer calls the routes that served the retired screens.
+
+Projects created before this change open in the Studio without a data reset: first-release scripts with missing fields, implicit free-board projects with no script, partially prepared projects, books without a plan or kickoff state, and missing journals are covered by synthetic persisted-shape tests. An incomplete saved comic script no longer breaks the project overview; layout options are simply not offered until the script is complete. Unsupported saved state (an unknown journal, conversation, preparation or visual-bible schema) fails explicitly with HTTP 409 (`project_data_invalid` or `conversation_invalid`) and is never silently reset.
+
 ## Functional overview
 
-![Functional workflow: private story library, comic scenes with per-image updates, and book planning followed by explicit chapter actions](images/functional-workflow.svg)
+![Functional workflow: private story library, Studio idea box, queued comic generation confirmed by the author, and book planning followed by confirmed chapter actions](images/functional-workflow.svg)
 
-The [editable Excalidraw source](images/functional-workflow.excalidraw) accompanies this overview. Detailed processing flows below distinguish what continues in the background from actions that require keeping the book editor open.
+The [editable Excalidraw source](images/functional-workflow.excalidraw) accompanies this overview. The diagram describes the Studio-only flow; the text and diagrams below remain authoritative. Detailed processing flows below distinguish what continues in the background from actions that require keeping the page open.
 
 ## Dictate text in comics and books
 
-When enabled in a supported browser and Azure region, **Dicter** appears beside the shared wizard idea (comic or book); comic script idea, narrative promise, ending, visible action and dialogue; and book chapter summary, character events, continuity, prose (**Votre texte, toujours modifiable**) and illustration prompt. Titles, character names, chapter counts, comic image prompts and lettering are not dictation targets.
+When enabled in a supported browser and Azure region, **Dicter** appears beside the Studio idea box (comic or book, on `/studio`) and beside the message composer of a saved project. Script fields, chapter fields, titles, character names, image prompts and lettering are not dictation targets.
 
 Browser support requires a secure origin, AudioWorklet and native undoable text insertion. Otherwise the control is hidden and manual typing remains unchanged.
 
 Place the caret or select text, then activate **Dicter** with the mouse, Enter or Space. It is a toggle: activate **Arrêter la dictée** to finish. Recording shows an elapsed timer and text indicator. A polite announcement warns at 4:30, and capture stops automatically at five minutes. Only one recording/transcription can run at a time. The microphone is stopped before the upload.
 
-MAI-Transcribe inserts readable text at the caret, replacing only the selection, and returns focus to the same field. The normal Blazor/Radzen binding receives the edit. **Ctrl+Z** removes the insertion through the browser's native undo stack; review recognition errors before saving. An existing `maxlength` is respected, with a warning when the transcript is truncated (the wizard idea allows 12,000 characters). Chapter prose has no new artificial text limit. Dictation never saves, prepares, approves or generates anything: use the existing separate actions afterwards.
+MAI-Transcribe inserts readable text at the caret, replacing only the selection, and returns focus to the same field. The normal Blazor binding receives the edit. **Ctrl+Z** removes the insertion through the browser's native undo stack; review recognition errors before sending. An existing `maxlength` is respected, with a warning when the transcript is truncated (the Studio idea box and message composer allow 2,000 characters). Dictation never saves, prepares, approves or generates anything: use the existing separate actions afterwards.
 
 Microphone refusal, missing microphone/silence, quota and temporary service failures have specific French alerts; typing remains available. On a recoverable failure, choose **Réessayer la transcription**, respecting any `Retry-After`, or **Abandonner**. The recording stays only in browser memory for at most ten minutes and is discarded on success, abandonment, chapter/component removal or navigation. Unsupported browsers or disabled dictation hide the control without changing typing. See [privacy](responsible-ai.md#what-data-does-dictation-process) and [deployment](deployment.md#speech-dictation).
 
 ## Listen to a board, panel, or book chapter
 
-In Result, **Écouter la planche** reads the saved board in panel order; **Écouter la case N** reads only the selected panel. The full-screen viewer has the same controls. **Mettre en pause**, **Arrêter**, and **Vitesse** (0.75×, 1×, 1.25×, 1.5×, 2×) control playback without another synthesis request. Only the speed preference is remembered in browser storage. Nothing plays automatically.
+In the Studio, **Écouter** in the board panel opens the narration controls for the saved board; **Écouter la planche** reads it in panel order. Asking the assistant to open narration for a panel (the `open_narration` action) opens **Écouter la case N**, which reads only that panel. **Mettre en pause**, **Arrêter**, and **Vitesse** (0.75×, 1×, 1.25×, 1.5×, 2×) control playback without another synthesis request. Only the speed preference is remembered in browser storage. Nothing plays automatically. The former full-screen viewer was retired with the classic Result tab.
 
 **Lire la transcription** exposes the exact spoken text without requiring audio: panel heading, approved depicted instant and visible action, then captions and dialogue in lettering order, with known speaker names. If the script has changed since board approval, the description uses the saved author's panel prompt, never a later script or the system's effective image prompt. The current panel/clip has a textual highlight and `aria-current`; images are linked to their text alternatives. Closing the viewer restores focus and stops playback.
 
-For a book, **Écouter le chapitre** in **Le récit** reads the heading and the selected chapter's **saved prose**, split into clips of at most 4,000 characters without cutting words. Summary, continuity, character events and illustration/prose prompts are not read; illustrations are not described. Save pending edits first. Empty, unsaved or currently generated chapters explain why playback is disabled. A chapter beyond 30,000 normalized characters cannot be narrated.
+For a book, **Écouter le chapitre** in the Studio chapter view reads the heading and the selected chapter's **saved prose**, split into clips of at most 4,000 characters without cutting words. Summary, continuity, character events and illustration/prose prompts are not read; illustrations are not described. Empty or unsaved chapters explain why playback is disabled. A chapter beyond 30,000 normalized characters cannot be narrated.
 
 French alerts distinguish stale content (reload the board/chapter), throttling (wait), browser playback refusal (click again), and temporary unavailability. The transcript remains available when audio is disabled or fails. Changing chapter, navigating, removing the player or `pagehide` stops audio and releases transient clips/object URLs. There is at most one clip prefetched ahead; replay reuses clips only in the current browser session.
 
@@ -103,14 +123,14 @@ The visible **Voix de synthèse (MAI Voice), générée par IA** notice identifi
 
 ## Create a comic
 
-1. Start a new story, enter the idea, and select the comic format.
-2. Choose [**Prepare everything with MAI** (`Tout préparer avec MAI`)](#prepare-everything-with-mai) for a background script, cast and initial storyboard, or **Open my script** (`Ouvrir mon scénario`) to write manually without a model call. The wizard's context remains art direction (style and optional visual notes), not a legacy prompt scaffold.
-3. In **Story** (`Histoire`), write and save the script independently of artwork, or [prepare a proposal in the background](#prepare-my-comic-in-the-background). Under **Characters** (`Personnages`), add named project characters and optionally upload PNG/JPEG reference images.
-4. For a guided board, continue to **Storyboard** to [draft the layout](#draft-a-storyboard) from the saved script, then explicitly approve and illustrate that revision.
-5. To work free-form instead, open **Board to illustrate** (`Planche à illustrer`), choose a layout, edit or reorder panel prompts, and select the characters. Changing the layout rebuilds the slots. Neither the script nor the editorial storyboard updates these prompts automatically.
-6. In free-form mode, choose whether to rewrite prompts, then select **Illustrate in free-form mode** (`Illustrer en mode libre`). Free-form submission does not require a script or approval.
-7. In **Board to illustrate**, follow per-panel progress: the selected illustration and layout thumbnails update as each image becomes available, without waiting for the composed board. Changing the selected panel remains your choice.
-8. Inspect effective prompts and any panel errors. **Result** (`Résultat`) shows the assembled PNG after composition; download available panel PNGs and the composed board PNG.
+1. Open `/studio` (or choose **Nouvelle BD**), type the idea and keep the comic story type. **Démarrer et préparer ma BD** creates the project and consents to one text-only preparation of your original idea. No image is requested.
+2. Follow the **Préparation** card in the conversation (see [Prepare everything with MAI](#prepare-everything-with-mai)). The result is a saved script, named characters and an **unapproved** storyboard, shown read-only in the Studio panel with missing-photo chips.
+3. Ask for bounded retouches in the conversation ([Retouch a comic by chatting](#retouch-a-comic-by-chatting)) and attach optional PNG/JPEG references with the paperclip. There is no script, storyboard or character form.
+4. Ask to create the board. The assistant creates a **Paid proposal only**; your click on its confirmation approves the displayed storyboard and queues the guided board ([Confirm illustration and keep a version](#confirm-illustration-and-keep-a-version)).
+5. Follow progress in the Studio panel, which polls the board's saved status every five seconds: each image appears as soon as its panel is saved, without waiting for the composed board. Choosing which version stays selected remains your decision.
+6. Review panel versions, edit the optional [lettering layer](#edit-board-lettering), listen to the board, and export the PNG or an [EPUB](#export-as-an-epub-ebook).
+
+The Web no longer offers a free-form board composer, a "free-board" submission or the older prompt-scaffold path. The API still accepts them (`POST /api/generations` and the scaffold route), and boards created that way, including implicit free-board projects, open in the Studio with their versions, narration, lettering and exports.
 
 Character references guide identity but do not guarantee visual consistency. New submissions freeze the reviewed prompts, context, layout, selected character names/descriptions, reference bytes, and generation settings before queueing. Later character edits or reference replacement/deletion apply only to future submissions. Saved versions display their accepted character selections. Legacy versions without a snapshot keep historical live-metadata behavior and do not claim frozen inputs.
 
@@ -118,106 +138,39 @@ Accepted runs retain private copies of their references until permanent project 
 
 ### Prepare everything with MAI
 
-At the comic wizard's final step, **Tout préparer avec MAI** creates the project and starts one durable, text-only `Kickoff` preparation on the existing preparation queue. You can leave and reopen the project: the same stage is retrieved, with automatic refresh while it is pending and **Refresh status** (`Actualiser l’état`) when needed. No photos are sent to preparation. It requests one creator proposal and at most one format repair, not alternatives or optional review. Text calls may be billed; **no image request is made before the final illustration action**.
+The Studio's idea action (**Démarrer et préparer ma BD**) creates the project and starts one durable, text-only `Kickoff` preparation on the existing preparation queue. You can leave and reopen the project: the same stage is retrieved from the saved conversation, with automatic refresh while it is pending and **Actualiser la conversation et les états sauvegardés** when needed. No photos are sent to preparation. If the idea was not sent with the initial click, an assistant proposal shows **Confirmer la préparation**, which is the explicit consent; nothing is queued before it. The preparation requests one creator proposal and at most one format repair, not alternatives or optional review. Text calls may be billed; **no image request is made before you confirm an illustration proposal**.
 
-For this action, the idea is limited to 10,000 UTF-16 code units and the encoded preparation input to 32,768 bytes. The wizard displays the current encoded size: the idea is counted twice alongside the brief and visual context, and some scripts require more bytes. Shorten the idea or visual notes if the budget is exceeded. These limits do not change book planning or manual comic creation.
+At the API level, the idea is limited to 10,000 UTF-16 code units and the encoded preparation input to 32,768 bytes (the idea is counted twice alongside the brief and visual context, and some scripts require more bytes); the Studio idea box itself accepts at most 2,000 characters. These limits do not change book planning.
 
-The worker prepares named characters and a script proposal. When the stage completes and there are no unsaved local edits or conflicting operations, the workshop automatically asks the API to apply it atomically: new characters, script revision 1 and **unapproved** storyboard revision 1. This only succeeds while no script or storyboard has been saved and the saved context and full existing character ID/name set still match. No partial cast is left after failure. The initial storyboard follows the wizard's template and saved reading order, includes framing and provisional text areas only where dialogue exists, and creates neither a visual bible nor continuity facts. It is an editable starting point, not a quality-approved story.
+The worker prepares named characters and a script proposal. When the stage completes, the API applies it atomically only through the consent-bound preparation endpoint: new characters, script revision 1 and **unapproved** storyboard revision 1. This only succeeds while no script or storyboard has been saved and the saved context and full existing character ID/name set still match. No partial cast is left after failure. The initial storyboard follows the Studio's template and saved reading order, includes framing and provisional text areas only where dialogue exists, and creates neither a visual bible nor continuity facts. It is a starting point, not a quality-approved story, and the Studio storyboard is read-only: ask for retouches in the conversation.
 
-Before any board exists, a card **above the workshop tabs** shows preparation progress, then **Your comic is ready to illustrate** (`Votre BD est prête à être illustrée`). From that card:
+Before any board exists, the **Préparation** card in the conversation shows the preparation status ("Scénario, personnages et storyboard · aucune illustration"). To continue:
 
-1. Choose **Read the script** (`Relire le scénario`) or **Adjust the storyboard** (`Ajuster le storyboard`) to inspect the saved text and layout.
-2. Edit character names and choose **Save name** (`Enregistrer le nom`). Each character lists the panels where they appear or speak.
-3. Optionally upload PNG/JPEG references through the existing upload control (up to four files per upload, 10 MiB per image). These photos are used only as references for the later illustration, not for text preparation.
-4. Choose **Illustrate the board** (`Illustrer la planche`). This explicitly approves the displayed script/storyboard revisions, then submits the existing guided illustration flow. Missing photos are not a blocker: an inline confirmation names the characters without photos and warns that their appearance may vary; choose **Illustrate anyway** (`Illustrer quand même`) or add photos first. Without missing photos, one click performs approval and submission; approval itself calls no model.
+1. Read the saved script and storyboard in the Studio panel; missing-photo chips mark characters without references.
+2. Optionally upload PNG/JPEG references with the paperclip (up to 10 MB each). Photos are used only as references for the later illustration, not for text preparation.
+3. Ask for retouches (for example a character name or a dialogue) as described in [Retouch a comic by chatting](#retouch-a-comic-by-chatting).
+4. Ask to create the board and confirm the **Paid** proposal. Only that click approves the displayed script/storyboard revisions and submits the guided illustration flow; approval itself calls no model. Missing photos are not a blocker, but the proposal makes the number of images explicit and appearance may vary.
 
-Unsaved names or editor changes, running operations and stale revisions disable illustration with visible reasons. Save or discard edits, ensure the storyboard matches the saved script, and **Reload revisions** (`Recharger les révisions`) when requested. An unconfirmed submission requires checking existing boards before another approval/submission. Once a board exists, the card disappears and the submitted board opens the existing **Result** tab, with its normal progress, completeness alerts and downloads; that result experience is unchanged.
+A stale proposal or a changed revision blocks submission: refresh and request a new proposal. An unconfirmed submission requires checking existing boards before another confirmation. Once a board exists it is shown in the Studio panel with its own progress, completeness alerts and downloads.
 
-Failed, refused, expired, unknown and stale preparations preserve the project's cast, script and storyboard. Unconfirmed/delayed dispatch can explicitly resend the **same** eligible stage; it is not a new text attempt. **Retry** (`Réessayer`) after an unapplied terminal stage can start a **new bounded stage** only while no script or storyboard is saved (revision 0). An `Unknown` attempt may already have been billed; retrying can incur further text calls. A completed apply is remembered and is not reapplied over later edits. If unsaved work prevents application, preserve or discard it deliberately before **Apply preparation** (`Appliquer la préparation`); saved work is never overwritten. See the [creator contract](comic-script-creator.md#wizard-kickoff-preparation) and [recovery/budget limits](architecture.md#background-comic-preparation).
+Failed, refused, expired, unknown and stale preparations preserve the project's cast, script and storyboard. Refreshing the Studio conversation reads the saved stage and, for a completed one, applies it idempotently with the already saved consent; it never starts a new preparation and never redispatches an unconfirmed send. The Web UI no longer exposes the retired readiness card's explicit resend, retry and apply buttons for comic preparation; the corresponding API routes remain (see the [creator contract](comic-script-creator.md#wizard-kickoff-preparation) and [recovery/budget limits](architecture.md#background-comic-preparation)). An `Unknown` attempt may already have been billed; a new bounded stage can only start while no script or storyboard is saved (revision 0). A completed apply is remembered and is not reapplied over later edits, and saved work is never overwritten.
 
-The manual creator, manual storyboard, free-form editor and legacy prompt-scaffold path remain separate and available; Kickoff does not synchronize their prompts or request automatic review.
+### Script, storyboard and visual-bible work in the Studio
 
-### Save an editable script
+The classic script editor, script proposals (one proposal or two variants), background Creator-stage preparation, editorial-advice panel, targeted editorial actions, storyboard and pacing editors, continuity editor, visual-bible editor and visual-bible impact report were retired from the Web UI. Their API routes, validation rules and persisted data remain; see the [architecture](architecture.md#studio-only-web-surface) for the contracts. The Studio covers them only as follows:
 
-The brief starts with a general audience, adventure tone, the chosen length (six panels by default), and left-to-right reading. Edit the story promise and ending, then open each scene to describe the character's goal, obstacle, and what changes. In each panel, describe a single instant, the visible action, and what the reader should understand. Framing, character positions, continuity, transitions, and separate visual notes are optional. Add dialogue as ordered lines with speakers selected from the project's characters. An unspecified dialogue is distinct from a panel explicitly marked silent.
+| Former classic screen | Studio today |
+| --- | --- |
+| Script editor, script proposals, background Creator-stage preparation | No form. A first script comes from the Kickoff preparation above. Bounded text changes use chat retouches: replace a text, shorten a dialogue, make a scene more visual, strengthen the ending. Editing the whole script, scene/panel fields or the panel list is not available. |
+| Optional editorial advice | Asking to review the script reads the saved review. If none exists, the separate **Lancer une revue du scénario (appel payant)** button requires your explicit click. Accept or ignore findings only through their buttons: a finding is advice, not an edit or an approval, and its confidence is an uncalibrated model judgment. A saved review is reused for the same script revision, the project keeps at most 20 reviews, and a failed or unavailable review is not an empty successful one. |
+| Targeted editorial actions and their editorial Undo | Chat retouch cards with before/after fields, impact and the journal's guarded Undo, as described in [Retouch a comic by chatting](#retouch-a-comic-by-chatting). |
+| Storyboard draft, pacing variants, manual remapping and approval | The storyboard is shown read-only. A layout change is a proposal that waits for **Appliquer**. The storyboard is approved only by your click on the confirmation of a Paid generation proposal. There is no manual remapping or pacing interface. |
+| Continuity editor | Asking to check continuity reads only the saved continuity facts and discloses missing or stale facts; absence is not a clean bill of health. There is no editor. A new guided submission still freezes the applicable saved facts. |
+| Visual-bible editor, guidance selection and impact report | A character's written appearance can be changed through chat. There is no bible editor, guidance selection or impact report; a board still carries the visual-bible entries frozen when it was submitted, and later bible edits never regenerate artwork. |
 
-Save the script in **Story** and reopen the project to pick up the latest saved revision. Each scene needs at least one panel, and the total must match the selected format: a three-panel strip, a five-panel dynamic page, a six-panel page, or a custom length of one to eight panels. Move panels within or between scenes without losing their dialogue or character associations. A stale save is rejected; reload to discard your unsaved changes and see the latest saved version. To delete a character used by the script, first remove their appearances and dialogue references and save.
+None of these paths adds, moves or removes panels, regenerates an image or selects artwork by itself.
 
-Older prompt-only boards open as before. If the project has no saved script, open one of its boards and choose **Story → Adapt this board** (`Adapter cette planche`). Adaptation copies saved prompts into the separate visual note fields and carries over available character IDs. It leaves missing positions, story facts, and dialogue unspecified; it does not modify the board. `/boards/new` remains available for free-form prompt-only generation.
-
-### Prepare my comic in the background
-
-This manual Creator-stage action is distinct from the wizard's [Kickoff](#prepare-everything-with-mai). In **Story**, choose **Prepare my comic** (`Préparer ma BD`) to request one text-only proposal from your brief and selected project characters. If there is no draft yet, it uses the project's starting idea and format. To change the brief or enter a missing idea, open the script editor first.
-
-You can leave and return to **Story**: it retrieves the same pending or finished preparation without submitting another request. Progress refreshes automatically while the page is open on **Story**; choose **Refresh preparation** (`Actualiser la préparation`) if needed. If dispatch is unconfirmed or delayed and retry becomes available, **Retry dispatch of this preparation** sends only the same stage. Failed, expired, unknown and stale stages are shown explicitly. A terminal stage is not restarted on that revision; continue editing or save a newer revision before preparing again.
-
-Open the prepared proposal and explicitly choose to replace the displayed draft. Unsaved changes require an additional confirmation; newer saved revisions make old results inapplicable. Save the script yourself, then choose **Continue to storyboard** (`Continuer vers le storyboard`). You can stop at the model-free storyboard: preparation does not request optional review, approve the storyboard or generate images.
-
-### Request script proposals
-
-In the script editor, enter the idea, format/length, audience, tone, and reading direction, then select any project characters to include. **Propose a script** (`Proposer un scénario`) requests one structured proposal with a story promise, ending, scenes, panels, and dialogue. **Request two variants** (`Demander deux variantes`) explicitly requests two alternatives to the first proposal. This uses the text model, not image generation or the older prompt-only scaffold.
-
-Inspect the proposal before choosing **Replace the draft with this proposal**. That action replaces only the displayed draft; save explicitly to replace the saved script. No proposal silently overwrites your work, submits a board, or updates storyboard prompts. Invalid output gets at most one format-repair request; a refusal or persistent failure leaves the existing draft available. A stale revision requires reloading. These foreground calls are outside the comic board run budget and execution ledger; they are not evidence of calibrated story quality.
-
-See [script creator and reviewer](comic-script-creator.md) for request contracts, preview lifetime, and the separate offline reviewer-evaluation procedure.
-
-### Request optional editorial advice
-
-Save your script, then open **Optional editorial review** (`Relecture éditoriale facultative`) and choose **Ask AI for advice** (`Demander l’avis de l’IA`). You may supply up to 800 characters describing intentional creative choices. Review is an explicit, foreground text-model call on the saved revision in separate context, not an automatic illustration gate or an image inspection.
-
-Up to eight located findings can address redundant panels, scenes without change, skipped action, premature reveals, explanatory dialogue, or ambiguous reading order. Each gives a rationale, optional local edit, severity, and indicative confidence. Confidence is an uncalibrated model judgment, not a measured probability. Intentional silence, repetition, ambiguity, flashbacks, and delayed information are not automatically defects; unspecified fields are unknown.
-
-Accepting or rejecting advice records your decision without applying edits, approving the story, or generating images. Make any desired changes yourself and save. No findings does not certify quality; an unavailable/failed review is not an empty successful review. You can continue without advice. A saved review is reused for the same script revision and exception notes; changed notes or stale script/review revisions can return a conflict. The project keeps at most 20 reviews; reaching that limit does not block editing or generation. This advisory history is separate from the harness's explicit panel-candidate selection and is outside the board budget/ledger. No automatic correction or autonomous quality approval is implemented.
-
-### Make targeted editorial changes
-
-Save the script, then open **Targeted editorial actions** in Story. Select a scene and, where needed, a panel. **Make this scene more visual** proposes changes only to the active visual description of panels in that scene (image prompt, visible action, or depicted instant, in that order). **Shorten dialogue** works on existing lines in one panel, preserving their speakers and order. **Strengthen the ending** is available on the final panel only: it can change the script’s ending summary and that panel’s visual description. None of these actions adds, moves, or removes panels. Each proposal is a separate, optional text-model request, not a writing-quality check.
-
-Review the rationale, before/after values, storyboard approval impact, and named boards/panels before choosing **Apply to saved script**. A new script revision makes an approval for the previous revision stale. The artwork list compares the original accepted visual inputs of up to the 25 newest boards for which the source revision and panel mapping are known. Legacy, free-form, and other-revision images with insufficient evidence are marked unknown. A visual input change is not a judgment about the selected artwork. Dialogue and ending-summary-only edits do not change the visual inputs. Applying or rejecting never regenerates images or changes accepted inputs, selected artwork, or lettering.
-
-**Undo last editorial action** restores the preceding text as a new revision, even after reopening the project, as long as no other script save has superseded that action. It does not reactivate an old approval. If another save or a changed impact makes a proposal stale, the editor reports the conflict instead of replacing visible text; reload the saved script or refresh the preview as appropriate. Rejecting a proposal is local and saves nothing.
-
-**Check this scene’s continuity** reads the existing deterministic [continuity rules](#record-panel-continuity) and any saved exceptions for that scene and revision. It uses no model and does not change approvals, facts, or exceptions. Missing or stale facts are not a clean bill of health; to update them, use the continuity editor.
-
-### Draft a storyboard
-
-Save the script, then open **Storyboard → Storyboard draft** (`Brouillon du storyboard`). The preview shows relative panel sizes and numbers slots top to bottom, following the saved left-to-right or right-to-left reading direction within each row. Select a panel to view its dialogue, move it earlier or later in the layout, add framing notes, or mark a provisional text-safe rectangle. Dialogue, script framing, and reading direction are still edited in **Story**. Text-safe rectangles are not rendered lettering.
-
-When switching templates, review the proposed mapping before applying it. Panels keep their relative reading order; smaller templates may leave panels unplaced. The editor names the panels that will be removed and asks you to confirm explicitly. Cancel to leave the draft unchanged. Confirmed removals affect the storyboard, not the script; unplaced script panels can be added to empty slots later. For seven- or eight-panel scripts, the Standard draft layout uses the existing two-column fallback. Save explicitly to persist the draft.
-
-The storyboard shows its own revision and the saved script revision it uses. If the script changes, review a proposed mapping to the new revision before saving again. Surviving panel IDs retain their storyboard notes and text-safe areas. A stale save never replaces a newer draft; reload to open the saved version. Preparing, previewing, editing and saving the storyboard makes no model requests, queues nothing, and does not approve any work.
-
-Choose **Suggest pacing variants** (`Proposer des variantes de rythme`) to compare Fast, Suspense, and Emotion options. These rule-based suggestions use the current saved storyboard’s order if it matches the script revision, or the saved script’s order otherwise. Select an option to see its panel count, suggested framing, silent beat and reveal placement, and compare the original sequence with the proposed layout in your reading direction. Unmapped panels are listed explicitly, including any panels already unplaced. The suggestions do not infer which story beats are essential or change dialogue.
-
-To save a variant, first save any edits in the script and storyboard. Use the slot selectors to place an unmapped script panel in an empty slot or replace a proposed panel. Review the updated reading order and confirm exactly the panels still without a destination, including any panel displaced by a remap. This removes their placements, framing notes and text-safe areas from the storyboard only; the script, including dialogue, stays intact. Then choose **Apply this pacing variant** (`Appliquer cette variante de rythme`). If another save makes the preview stale, reload the saved storyboard and request options again. **Dismiss variants** (`Écarter les variantes`) saves nothing.
-
-**Undo the last pacing variant** (`Annuler la dernière variante de rythme`) restores the previous saved storyboard (or the absence of one) while the applied script and storyboard revisions are still current. Applying and undoing advance the saved revisions without restoring or granting approval. To send a guided board afterward, approve the new storyboard first. Previewing, applying and undoing do not alter accepted board inputs, selected artwork or the separate lettering layer, call a model, or queue work.
-
-Choose **Approve this revision** (`Approuver cette révision`) to approve the saved script, mapping and layout. Resolving editorial findings is not approval. Saving changes to the script or storyboard requires approving the current pair again. Approval makes no model calls. **Illustrate the approved storyboard** (`Illustrer le storyboard approuvé`) is a separate action that queues only the placed panels, preserving their reading direction and leaving unused slots blank. Each placed panel needs a saved visual prompt, visible action or depicted instant (used in that order). The API adds saved script framing and storyboard framing notes and uses the characters selected in the script. It does not rewrite prompts or use structured dialogue or free-form context. Where the prompt limit allows, it requests artwork without text and an uncluttered area in the planned text-safe rectangle, if present. The image model may still include unwanted text or ignore the area.
-
-The guided illustration section lists placed slots missing a visual description and disables submission until they are fixed. Open the script, fill one of those fields for each listed panel and save it; update and save the storyboard for the new script revision, then approve it again.
-
-An approval authorizes one submission. If the request is stale or already used, reload the storyboard. If an upload or queue attempt failed or the response was lost, check the project’s boards before explicitly approving another submission. Open the saved board to monitor images and see its original script/storyboard revisions; later edits do not change its accepted layout or inputs.
-
-### Record panel continuity
-
-Open **Storyboard → Continuity** (`Continuité`) after saving the script. Pick any script panel, even if it is not placed in the storyboard. For each of **Before the panel** and **After the panel**, record only what is known: location, time, visible characters, their on-screen left/right positions, gaze, movement, outfits, and held props. Characters come from the project; locations and props come from the saved visual bible. No fields are filled from prose or canonical guidance. Leave an unknown inventory unspecified; selecting **Record held props** and leaving every prop unchecked explicitly records that the character holds none.
-
-Save to compare the saved **after** facts with the **before** facts of the immediately following panel in the same scene. Warnings name both panels and show explicit prop loss, outfit changes or movement reversals; missing facts do not count as contradictions. For a deliberate crossing, time jump or other intended transition, explain that warning and save the exception. The warning remains visible with your explanation, which you can edit or remove.
-
-Reopening shows the saved facts and current explanations. Changing saved facts invalidates previous exceptions. If the script or bible advances, prior warnings and explanations no longer apply: review the retained facts for surviving IDs and save again. If another save wins, reload the saved version before retrying.
-
-A new guided submission freezes applicable saved facts for each placed panel. If those facts are out of date, review and save them against the current script and bible before submitting again. Facts for omitted panels, warnings and explanations are not sent to the image model. Saving continuity does not edit the script, change approval, queue illustration or change any earlier run; retries continue to use the accepted facts. You can still submit without continuity, and free-form boards do not use it.
-
-### Save and use a visual bible
-
-Open **Story → Visual bible** (`Histoire → Bible visuelle`). Add project characters with canonical appearance, distinguishing details, outfit and expression notes. Add named locations, props, palettes or styles with their own visual constraints. You can link up to four existing images per entry from uploads already attached to this project's characters; create or attach uploads in **Characters**. A bible holds up to 32 entries. Saving or reopening it does not call a model. Each entry keeps its ID and gets a new version when its notes or image links change. If a save conflicts, reload the saved bible before applying your changes again.
-
-After approving a storyboard, choose **Choose guidance from the bible** (`Choisir des repères de la bible`). Expand each applicable panel, tick up to four entries, and choose **Illustrate with selected guidance**. Canonical character entries are only available for panels where that character appears in the saved script. Each panel can use at most 16 distinct images, including its existing character references. The accepted board displays the selected entry versions and uses their exact text and retained image bytes for later attempts, including prompt revisions. Unchecked entries do not contribute guidance; leaving everything unchecked or using free-form illustration preserves the existing behavior.
-
-If the bible has changed, reload the storyboard and refresh the guidance, then review and select again. A missing, detached or replaced upload must be corrected before illustration can be queued; return to the bible to remove or update its link. Editing the bible never regenerates artwork or changes a selected panel version. Visual guidance is not a guarantee of model consistency.
-
-On a saved project board, open **Result → Aller plus loin → Impact de la bible visuelle**, then use **Vérifier les cases**. The report compares only the entries and linked uploads retained for that board, using the last saved bible rather than unsaved edits. It identifies affected panels, shows accepted and current entry versions when available, and lets you inspect the accepted and observed fingerprints for a changed image. An unrelated edit does not flag other panels. Older or incomplete snapshots show **unknown**, not “unchanged.” Run the check again after a save to get a new comparison. Checking does not change approvals, snapshots, selected artwork, or start generation. Existing panel retries and prompt revisions still use their original guidance; to use updated guidance, explicitly submit a new guided board with a new approval.
+What the Studio's generation confirmation submits (guided illustration) is unchanged at the API level. It queues only the placed panels of the saved storyboard, preserving their reading direction and leaving unused slots blank. Each placed panel needs a saved visual prompt, visible action or depicted instant (used in that order); submission is blocked, with the panels named, while one is missing. The API adds saved script framing and storyboard framing notes and uses the characters selected in the script. It does not rewrite prompts or use structured dialogue or free-form context. Where the prompt limit allows, it requests artwork without text and an uncluttered area in the planned text-safe rectangle, if present; the image model may still include unwanted text or ignore the area. An approval authorizes one submission: if the request is stale or already used, refresh; if an upload or queue attempt failed or the response was lost, check the project's boards before confirming again. A saved board keeps its original script/storyboard revisions, and later edits do not change its accepted layout or inputs. Because the Studio storyboard is read-only, fix a missing visual description through a chat retouch, then ask for a new proposal.
 
 ### Layouts and limits
 
@@ -234,19 +187,16 @@ For free-form submissions the API supports 1 to 8 non-empty panel prompts when n
 
 ```mermaid
 flowchart TD
-    Wizard[Tout préparer avec MAI] --> PrepQueue[Existing text preparation queue - Kickoff]
+    Idea[Studio idea box - Démarrer et préparer] --> PrepQueue[Existing text preparation queue - Kickoff]
     PrepQueue --> Proposal[Worker checkpoints cast and one script proposal]
-    Proposal --> Apply[Clean workshop requests atomic application]
+    Proposal --> Apply[Consent-bound apply when the Studio refreshes]
     Apply --> Ready[Saved cast, script and unapproved storyboard - no images]
-    Ready --> Review[Read, edit and save text, layout and optional photos]
-    Review --> Final[Illustrer la planche - confirm named missing photos if needed]
-    Final --> Approve[Approve displayed revisions and submit guided board]
-    Approve --> Validate
-    Idea[Describe and review the story] --> Edit[Edit layout, panels and characters]
-    Edit --> Submit[Submit a free-form board version]
-    Submit --> Validate{API validation succeeds?}
+    Ready --> Review[Read the storyboard, retouch through chat, add optional photos]
+    Review --> Final[Ask to create the board - review the Paid proposal]
+    Final --> Approve[Confirm: approve displayed revisions and submit guided board]
+    Approve --> Validate{API validation succeeds?}
     Validate -->|No| Correct[Show error and correct inputs]
-    Correct --> Edit
+    Correct --> Review
     Validate -->|Yes| Queue[Save Pending board and enqueue work]
     Queue --> Worker[Budgeted background job starts Processing]
     Worker --> Prepare[Prepare effective prompts and character references]
@@ -258,79 +208,77 @@ flowchart TD
     Wait --> Panel
     Retry -->|No| Placeholder[Record panel error and placeholder]
     Result -->|Permanent failure or safety rejection| Placeholder
-    Save --> Notify[Notify the owning user's workshop]
-    Placeholder --> Notify
-    Notify --> Scenes[Refresh saved status and render each available scene and thumbnail]
-    Scenes -.-> Poll[While active, refresh status every 5 seconds even without push]
-    Notify --> Settled{All panel tasks settled?}
+    Save --> Settled{All panel tasks settled?}
+    Placeholder --> Settled
     Settled -->|No| Other[Other panel tasks continue]
     Settled -->|Yes| Compose[Compose and save board PNG]
     Compose --> Completed[Mark Completed and retrieve artifacts through API]
-    Poll -.-> Scenes
+    Save -.-> Poll[Studio polls saved status every 5 seconds while Pending or Processing]
+    Poll -.-> Scenes[Studio renders each available saved panel image]
     Worker -->|Uncaught job or persistence failure| Failed[Save board failure and allow queue redelivery]
 ```
 
 Processing and output completeness are separate. The existing processing states (`Pending`, `Processing`, `Completed`, `Failed`, `Canceled`) retain their meaning: a board can be `Completed` while individual panels are `Failed`. Those slots contain placeholders; completion does not mean every scene produced an image. An isolated panel failure does not cancel other panels. The separate [creative harness](creative-harness.md) records execution limits, candidate review and intervention without changing these processing states.
 
-The **Result** tab starts with a compact status strip, followed only when needed by author-facing alerts, then the composed board or live generation stage. A partial six-panel board with four images and two failures is labeled **Planche incomplète** with **4 cases illustrées · 2 en échec**; empty slots remain in the composed PNG. Completeness describes artifact availability, not image quality or editorial approval. Explicit selection of a panel candidate is tracked separately; whole-story editorial approval is not implemented. On project boards, lettering, visual-bible impact and operator details are kept in collapsed sections under **Aller plus loin**. These diagnostics are not shown on other tabs.
+The Studio's board panel shows the selected saved board with a count line (**illustrations disponibles** and failures) and the current budget summary. A partial six-panel board with four images and two failures keeps the other two slots as placeholders in the composed PNG. These counts describe artifact availability, not image quality or editorial approval. Explicit selection of a panel candidate is tracked separately; whole-story editorial approval is not implemented. The retired Result tab's completeness banner (**Planche incomplète**), failure disclosure and individual panel download are not displayed in the Web UI; the saved per-panel diagnosis remains in the API responses.
 
 - **Queue waiting:** the API has saved `Pending`; processing has not started.
 - **Provider throttling:** a panel's saved diagnosis indicates the provider request limit, including automatic retry waiting. After retry exhaustion, it suggests trying a new version later.
 - **Technical failure:** a fixed, safe explanation suggests generating a new version.
-- **Content-safety rejection:** the affected panel explicitly asks you to review the scene and references before creating a new version. Safety controls are not bypassed.
+- **Content-safety rejection:** the Studio's per-panel version area asks you to reformulate the scene; an identical retry is not offered. Safety controls are not bypassed.
 
-Available illustrations remain visible in Storyboard, with an individual **Download panel** action, even when other panels or board composition fail. The assembled PNG remains downloadable when available, but may contain placeholders. The Result alert names failed panels, preserves the existing per-panel status and safe error text in **Comprendre les échecs**, and links to the first affected scene. Historical records without a saved issue category use a generic technical-failure explanation rather than exposing old provider details.
+Available illustrations remain visible in the Studio storyboard even when other panels or board composition fail. The assembled PNG is downloadable from **Exporter** once composed and may contain placeholders. Historical records without a saved issue category use a generic technical-failure explanation rather than exposing old provider details.
 
-Board generation continues if the page closes. Reopen the project or generation to retrieve the same durable completeness, counts, and panel diagnoses. Both started and completed progress events only request an API refresh; they cannot change the diagnosis themselves. A notification can arrive before the latest image/status is visible, so the frontend performs bounded refresh retries and explicitly renders each downloaded image. While a board is pending or processing, a five-second status refresh also recovers missed events and detects final composition. Failed artifact downloads do not change saved panel counts or prevent other images from loading; periodic refresh keeps retrying missing downloads. Normal progress does not require a manual refresh.
+Board generation continues if the page closes. Reopen the project to retrieve the same durable counts and panel diagnoses. The Studio has no push client: while a board is pending or processing it reads the saved status every five seconds, which recovers missed work and detects final composition. The API's notification hub and Service Bus publishers still exist but currently have no Web subscriber. Failed artifact downloads do not change saved panel counts or prevent other images from loading; periodic refresh keeps retrying missing downloads. Normal progress does not require a manual refresh.
 
 Uncaught job failures can trigger automatic queue redelivery. Completed panels with existing blobs are reused when an unfinished board resumes; a terminal `Completed` board is not automatically replayed even if it contains failed panels.
 
 ### Retry or revise one panel
 
-For saved boards with frozen inputs, the scene editor offers targeted actions:
+For saved boards with frozen inputs, the Studio panel's **Versions, sélection et nouvelles tentatives par case** area offers targeted actions:
 
-1. **Retry a failed panel** reuses that failed version's accepted inputs and any saved effective prompt. It sends no image requests for the other panels. A content-safety rejection instead requires an appropriate user revision; unchanged safety retries are unavailable, including earlier technical failures with prompts rejected in a later attempt.
-2. **Create another panel version** freezes the revised scene prompt. This text is used literally, without automatic prompt rewriting; the board's accepted characters, reference bytes, settings, and layout remain unchanged. Other unsaved board edits are not included.
-3. Inspect the panel's version history, including independent progress/failure and safety guidance. Successful previous artwork remains selected and available while a candidate runs or fails.
-4. Explicitly **select a successful version** to use it in the board. The worker recomposes from the selected panels without generating images. You can later select a previous successful version again; none is silently replaced by an arriving candidate.
+1. **Proposer une reprise payante** of a failed case reuses that failed version's accepted inputs and any saved effective prompt. It creates a one-image Paid proposal that you confirm separately and requests no image for the other panels. A content-safety rejection offers no identical retry and requires a reformulation instead, including earlier technical failures whose prompts were rejected in a later attempt.
+2. **Reformuler la case** (up to 4,000 characters) then **Proposer cette reformulation payante** prepare another panel version with the revised scene prompt. This text is used literally, without automatic prompt rewriting; the board's accepted characters, reference bytes, settings, and layout remain unchanged. Your draft is kept while you switch board; other pending edits are not included.
+3. Inspect each version's status and whether it is selected. Successful previous artwork remains selected and available while a candidate runs or fails.
+4. Explicitly choose **Conserver cette version** (or **Restaurer cette version** for the previous selection) to use a successful version in the board. The worker recomposes from the selected panels without generating images. None is silently replaced by an arriving candidate. After an uncertain response, **Vérifier la sélection sauvegardée** reads the saved selection; nothing is resent automatically.
 
-Only one panel/composition command runs per board at a time. Conflicts ask you to refresh rather than silently overwrite another tab's work. Closing the page does not cancel accepted work; reopening restores version history and selection. If submission or dispatch was interrupted, **resume the accepted command** rather than creating another version. This redispatch uses the saved command ID, including after reopening; ordinary queue duplicate detection may delay a repeated dispatch within ten minutes.
+Only one panel/composition command runs per board at a time. Conflicts ask you to refresh rather than silently overwrite another tab's work. Closing the page does not cancel accepted work; reopening restores version history and selection. If a submission or dispatch was interrupted, refresh the read-only generation history: the Studio observes the saved command and never redispatches a reserved but unconfirmed send (ordinary queue duplicate detection may also delay a repeated dispatch within ten minutes).
 
-Legacy saved boards without retained inputs remain readable and downloadable. Create a new board version first to enable targeted panel work. A failed recomposition retains the previous assembled PNG; select the desired successful panel version again to request composition. EPUB export waits for successful composition of the current selection so it cannot silently export the older board.
+Legacy saved boards without retained inputs remain readable, narratable and exportable, but the targeted actions above are unavailable for them; create a new board version to enable targeted panel work. A failed recomposition retains the previous assembled PNG; select the desired successful panel version again to request composition. EPUB export waits for successful composition of the current selection so it cannot silently export the older board.
 
 Stable attempt IDs and durable checkpoints avoid additional artifacts for committed duplicate work and reuse saved PNGs after interruption. They do **not** guarantee exactly-once provider requests or billing: a timeout after the provider accepted a request but before its image was saved can have an uncertain outcome, and retrying may incur another request.
 
 ### Edit board lettering
 
-On a saved project board, open **Result → Aller plus loin → Lettrage de la planche** (`Résultat → Aller plus loin → Lettrage de la planche`). The status strip's **Modifier le lettrage** shortcut opens the section directly. Start a blank layer or explicitly import dialogue retained when the guided board was submitted. Import uses that board’s approved dialogue and speakers, not the current script. Older and free-form boards without retained dialogue start manually. If dialogue exceeds the editor’s limits, import is unavailable rather than truncating it.
+The spatial lettering editor is deliberately retained (decision D4): chat does not place text spatially. On a saved board in the Studio panel, choose **Modifier le lettrage de la planche**; with exactly one panel selected that has artwork, **Lettrage de la case N** opens the editor on that panel. The editor loads on demand. Start a blank layer (**Créer un calque vide**) or explicitly import dialogue retained when the guided board was submitted (**Importer les dialogues approuvés**). Import uses that board’s approved dialogue and speakers, not the current script. Older and free-form boards without retained dialogue start manually. If dialogue exceeds the editor’s limits, import is unavailable rather than truncating it.
 
-Select a panel, add a speech bubble or caption, and edit its text and placement. Positions and sizes are in thousandths of the panel; the numbered boxes show placement and reading order, not the final typeset result. Speech can show a retained speaker name and point its tail to a separate anchor. Font sizes of 10 to 150 are relative to the shorter side of the panel. Use the reading-order buttons to move blocks earlier or later; later blocks are drawn on top when they overlap. A board supports up to 64 blocks, 16 per panel, 2,000 UTF-16 code units per block and 16,000 across all blocks.
+Select a panel, add a speech bubble or caption, and edit its text and placement. Positions and sizes are in thousandths of the panel; the numbered boxes show placement and reading order, not the final typeset result. Speech can show a retained speaker name and point its tail to a separate anchor. Font sizes of 10 to 150 are relative to the shorter side of the panel. Use the reading-order buttons (**Lire plus tôt**, **Lire plus tard**) to move blocks earlier or later; later blocks are drawn on top when they overlap. A board supports up to 64 blocks, 16 per panel, 2,000 UTF-16 code units per block and 16,000 across all blocks.
 
-Save explicitly, then reopen the same board to resume. If another save wins, the workshop keeps your local edits visible and asks you to reload before saving again. Saving is unavailable while illustration is in progress. **Result** and **Download PNG** use the same rendered image of the saved layer on the current composition. If the selected artwork changes, wait for recomposition before downloading the updated result. Without blocks the PNG stays unlettered. Lettering does not call a model, queue work, or change the accepted inputs or selected artwork. Individual panel and EPUB exports are unchanged.
+Save explicitly with **Enregistrer le lettrage**, then reopen the same board to resume. Unsaved work is protected: while the layer has unsaved changes, the saved-board selector and **Fermer le lettrage** are disabled and leaving the Studio asks for confirmation. If another save wins, the editor keeps your local edits visible and asks you to reload before saving again. Saving is unavailable while illustration is in progress. After a save the Studio refreshes the lettered PNG, and **Télécharger le PNG** (in **Exporter**) uses the same rendered image of the saved layer on the current composition. If the selected artwork changes, wait for recomposition before downloading the updated result. Without blocks the PNG stays unlettered. Lettering is an optional layer: it does not call a model, queue work, or change the accepted inputs or selected artwork. Individual panel and EPUB exports are unchanged.
 
-The renderer wraps text in the packaged DejaVu Sans fonts, including French accents. Older serif settings fall back to sans serif with a warning; complex shaping and full Unicode coverage are not supported. When the preview reports text cut off by a block, replaced characters, missing artwork or blocks outside the approved text-safe rectangle, **Résultat** shows an attention alert and keeps the individual warnings under **Vérifier le lettrage**. Adjust the placement or font size and save again. If you see text baked into a selected panel, flag it in the illustration editor for review in **Result** during the current visit. This manual flag is not saved and does not detect or remove text.
+The renderer wraps text in the packaged DejaVu Sans fonts, including French accents. Older serif settings fall back to sans serif with a warning; complex shaping and full Unicode coverage are not supported. When the preview reports text cut off by a block (**du texte ne tient pas**), replaced characters, missing artwork, a font fallback or blocks outside the approved text-safe rectangle, the Studio shows **Lettrage à vérifier avant de télécharger le PNG** with one line per block. Adjust the placement or font size and save again. The former manual flag for text baked into a selected panel was retired with the illustration editor.
 
 ### Run limits and stage diagnostics
 
-Automatic comic generation has server-controlled model-call, execution-attempt, per-stage retry, and time limits. The same saved budget covers queue redelivery and later candidate-panel corrections; neither retrying a delivery nor reopening the editor replenishes it. The time limit includes queue/backoff time. When exhausted, the board saves a plain-language stop reason and keeps already-created artwork rather than retrying indefinitely. Create a new board run if more model work is needed. You can still select and compose successfully saved panel versions without spending model-call budget.
+Automatic comic generation has server-controlled model-call, execution-attempt, per-stage retry, and time limits. The same saved budget covers queue redelivery and later candidate-panel corrections; neither retrying a delivery nor reopening the project replenishes it. The time limit includes queue/backoff time. When exhausted, the board saves a plain-language stop reason and keeps already-created artwork rather than retrying indefinitely. Create a new board run if more model work is needed. You can still select and compose successfully saved panel versions without spending model-call budget.
 
-Open **Result → Aller plus loin → Détails de génération → Étapes et limites de génération** to see reserved calls, execution attempts, the absolute deadline, and each stage's status and last update. A stage left processing with an old timestamp may indicate interrupted work; its persisted metadata and run/stage/attempt correlation let an operator investigate without reading your story or model prompts. Legacy runs disclose unknown historical consumption.
+The Studio panel shows a **Budget courant** summary: reserved model calls and execution attempts against their maxima, the absolute deadline and the saved stop reason, with the reminder that reservations are not an invoice and that reopening does not reset them. The detailed per-stage table (**Étapes et limites de génération**) was retired from the Web UI. A stage left processing with an old timestamp may indicate interrupted work; its persisted metadata and run/stage/attempt correlation, still returned by the API, let an operator investigate without reading your story or model prompts. Legacy runs disclose unknown historical consumption.
 
-A reservation may correspond to a failed or uncertain provider request, not an available image. Trace details retain **unknown** provider outcomes and unavailable token usage explicitly. Cost remains unavailable: no configured, versioned pricing source backs a monetary estimate. See [durable comic run budgets](architecture.md#durable-comic-run-budgets) for operator settings, rollout, and accounting limits.
+A reservation may correspond to a failed or uncertain provider request, not an available image. Trace details retain **unknown** provider outcomes and unavailable token usage explicitly. The AI-trace badges and trace metadata are no longer displayed in the Web UI, although traces are still persisted and returned by the API. Cost remains unavailable: no configured, versioned pricing source backs a monetary estimate. See [durable comic run budgets](architecture.md#durable-comic-run-budgets) for operator settings, rollout, and accounting limits.
 
 ### Inspect creative harness execution
 
-Saved comic boards expose **Exécution du harnais créatif** inside the collapsed **Détails de génération** section under **Aller plus loin** on the Result tab. Expand it to see each initial-board, panel-candidate and composition execution, including reserved model calls, started attempts and safe stop guidance. Older boards may have no ledger until new work executes; no historical approval or spending facts are invented.
+The **Exécution du harnais créatif** disclosure (the per-execution summary on the former Result tab) was retired from the Web UI. The ledger itself is unchanged: the API still persists and returns each initial-board, panel-candidate and composition execution, including reserved model calls, started attempts and safe stop guidance. Older boards may have no ledger until new work executes; no historical approval or spending facts are invented.
 
 This additional per-execution ledger does not replace or replenish the shared run budget above; both controls apply. Initial boards permit up to 64 reserved application model calls, targeted candidates 8, and composition 0. Each permits at most 5 started executions across recovery, with a 25-minute deadline per started execution, also bounded by the run's absolute deadline for model work. Counts remain consumed after interruption; they do not represent invoices, token usage, or a project-wide budget. Provider retries reserve another call. Starting a new explicit candidate creates a new bounded execution within the remaining run budget, not a reset of either control.
 
-The status **En attente de votre choix** (`AwaitingReview`) means a usable candidate was saved, not that it has replaced the selected image or passed a creative-quality evaluation. The **Voir les versions** alert opens the owning scene; only explicit selection records `Accepted` and queues model-free composition. **Intervention requise** asks you to inspect the saved issue and versions, then retry/revise only the affected scene. Persistent failure or exhausted limits cannot silently loop forever. Closing the page does not cancel queued work; worker interruption/deadline recovery retains saved progress.
+The `AwaitingReview` status means a usable candidate was saved, not that it has replaced the selected image or passed a creative-quality evaluation. In the Studio such a candidate appears in the panel's version area as **candidate non sélectionnée**; only explicit selection records `Accepted` and queues model-free composition. Persistent failure or exhausted limits cannot silently loop forever. Closing the page does not cancel queued work; worker interruption/deadline recovery retains saved progress.
 
-Snapshot-backed board inputs are bounded: 16,000 characters of shared context, 4,000 per scene/effective prompt, 16 selected identities of up to 2,000 characters each, and 16 distinct references per scene. Oversized new input is rejected rather than truncated. The system does not yet have locked visual-attribute bibles, independent dialogue overlays, an automatic quality gate, an owner stop button, or these execution-ledger limits for book stages. The optional script advice above does not fill those gaps.
+Snapshot-backed board inputs are bounded: 16,000 characters of shared context, 4,000 per scene/effective prompt, 16 selected identities of up to 2,000 characters each, and 16 distinct references per scene. Oversized new input is rejected rather than truncated. The system does not yet have locked visual-attribute bibles, independent dialogue overlays, an automatic quality gate, an owner stop button, or these execution-ledger limits for book stages. The optional script review in the Studio does not fill those gaps.
 
 ## Export as an EPUB eBook
 
-Use **Export as EPUB** (`Exporter en EPUB`) in either project workspace. This is an on-demand frontend action: the signed-in user downloads their eBook directly through the authenticated API, without a GitHub workflow or export automation. Finish generation and save edits first; the action is disabled while content is incomplete or there are unsaved changes. Keep the page open until the browser starts downloading `<project-title>.epub`. The filename is sanitized automatically.
+Use **Export as EPUB** (`Exporter en EPUB`) in the Studio's export area (**Exporter** for a comic, **Exporter le livre** for a book). This is an on-demand frontend action: the signed-in user downloads their eBook directly through the authenticated API, without a GitHub workflow or export automation. Finish generation first; the action is disabled while content is incomplete or work is in progress. Keep the page open until the browser starts downloading `<project-title>.epub`. The filename is sanitized automatically.
 
 - **Illustrated books:** reflowable EPUB 3.3 with a title-page cover, project title and identifier, table of contents, chapter prose in saved chapter-number order, and available PNG illustrations. The first available illustration also appears on the cover. Missing optional images do not block export, including books with no illustrations. Every chapter must have saved prose. Plain text, paragraph breaks, and line breaks are preserved; typed HTML is text, not markup.
 - **Comics:** fixed-layout EPUB 3.3 with one page per completed composed board, oldest creation time first (identifier breaks ties). All completed board versions in the project are included; terminal failed/canceled attempts are skipped so a successful regeneration restores export. There is no separate curated page-order field. Each page uses the actual PNG dimensions and preserves its aspect ratio and panel layout. Any placeholders already in the composed board remain in the export.
@@ -385,7 +333,7 @@ flowchart TD
     Delay --> MAI
     Retry -->|No| Error[Store Failed status and visible error]
     Outcome -->|Permanent failure or content safety rejection| Error
-    Store --> Progress[Notify owner and display this image in Storyboard]
+    Store --> Progress[Save panel status; the Studio shows this image on its next saved-status read]
     Store --> Board[Crop to the board slot without distortion]
     Error --> Blank[Use a placeholder in the board]
 ```
@@ -394,36 +342,31 @@ Regular panels request 1024 x 1024 pixels. Full-width slots request 1365 x 768 p
 
 ## Create an illustrated book
 
-1. Enter a source idea and select the book format in the wizard.
-2. Create the project and request a plan of 1 to 30 chapters. Planning is queued and can finish while the page is closed.
-3. Review chapter titles, summaries, character events, and continuity notes. Save edits explicitly.
-4. Select a chapter. Generate its prose, edit it if needed, and save.
-5. Enter an illustration prompt or allow the API to construct one from the chapter metadata. Generate one image for that chapter.
-6. Repeat chapter by chapter, or use the generate-missing action to coordinate unfinished prose and image stages from the browser.
+1. Open `/studio?type=book` (**Nouveau livre**) or choose the book story type in the idea box, type the source idea and choose **Démarrer et préparer mon livre**. That click consents to one text-only preparation of the plan, characters and chapter scenes.
+2. The plan of 1 to 30 chapters is queued with the durable book-planning service and can finish while the page is closed. The **Préparation du livre** card shows its saved status.
+3. Review chapter titles, summaries, character events, and continuity notes in the chapter rail and reading view. Ask for bounded plan edits in the conversation ([Work on a book in Studio](#work-on-a-book-in-studio)).
+4. Select a chapter and ask for its prose or its illustration. Each is a Paid proposal that you confirm; confirmed prose and image work runs in the foreground in the API, not in a worker.
+5. Repeat chapter by chapter, or ask for the remaining images, which is also a separate confirmed proposal.
 
 The prose request includes the current global plan and previously generated chapter prose. This provides context, not a guarantee of consistency. Chapter illustrations use the saved scene and, when present, photos of the characters linked to that chapter. They do not automatically illustrate the complete prose.
 
 ### Prepare the book, cast and scenes together
 
-In the wizard's Book mode, **Prepare everything with MAI** (`Tout préparer avec MAI`) is a secondary action beside the unchanged **Prepare my plan** (`Préparer mon plan`). On a book without chapters, it queues one text-only request for the plan, up to six new named characters, their chapter appearances and an illustration scene per chapter. Planning continues after navigation or page closure. No prose or image is generated, and no photo is sent to planning. An empty proposed scene leaves the existing default illustration prompt available.
+With the book story type, **Démarrer et préparer mon livre** queues one text-only request for the plan, up to six new named characters, their chapter appearances and an illustration scene per chapter. Planning continues after navigation or page closure. No prose or image is generated, and no photo is sent to planning. An empty proposed scene leaves the existing default illustration prompt available. The Studio has no chapter-count control and no "plan without characters" mode.
 
-The readiness card, **Your book is ready to be written and illustrated** (`Votre livre est prêt à être rédigé et illustré`), lists the chapter count, a plan-review link and each character's name, appearances and photos. Save renamed characters using **Save name**, then import up to four PNG/JPEG files per upload, each at most 10 MiB. **Characters and photos** (`Personnages et photos`) stays available after generation. Each chapter's **Characters present** (`Personnages présents`) checkbox group corrects its links; **Keep my changes** saves them along with the other chapter fields.
+The **Préparation du livre** card shows the saved status, the requested chapter count and any saved error and code. Reading or refreshing never restarts a preparation. If kickoff is still waiting to start after one minute, the card can offer **Renvoyer le message enregistré**. This resends the existing request, not a new model attempt, using a fresh delivery ID even when the earlier delivery was dead-lettered. The latest resend is saved before sending; an older send failure cannot cancel it. If sending fails, the error is shown, the preparation remains pending and the same action becomes available again after one minute. If a reserved call's outcome remains unconfirmed after five minutes, the provider may already have executed and billed it. On a book still without chapters, **Autoriser une nouvelle préparation** needs two explicit confirmations and starts a new attempt at the same chapter count. This can incur a second charge. Nothing is retried automatically, and a late result from the superseded request cannot replace the new attempt or overwrite your work.
 
-**Write and illustrate the book** (`Rédiger et illustrer le livre`) uses the existing sequence: save, write unfinished chapters sequentially, then batch their missing illustrations. Keep this page open. Unsaved chapter/name edits and active operations disable the action with a visible reason. A named inline confirmation lets the author proceed when characters have no photo; photos are optional and cannot guarantee identity fidelity. The readiness card disappears as soon as any chapter has text or an image.
-
-If kickoff is still waiting to start after one minute, choose **Resend the same preparation** (`Renvoyer la même préparation`). This resends the existing request, not a new model attempt, using a fresh delivery ID even when the earlier delivery was dead-lettered. The latest resend is saved before sending; an older send failure cannot cancel it. If sending fails, the error is shown, the preparation remains pending and the same action becomes available again after one minute. If a reserved call's outcome remains unconfirmed after five minutes, the provider may already have executed and billed it. On a book still without chapters, choose **Restart preparation** (`Relancer la préparation`) and explicitly confirm the warning to start a new attempt at the same chapter count. This can incur a second charge. Nothing is retried automatically, and a late result from the superseded request cannot replace the new attempt or overwrite your work.
-
-Failed kickoff shows a specific French reason and **Retry** or **Create the plan without characters**. Reopening retains the requested chapter count. Retry starts a new text request, which can incur charges. Invalid output or changed inputs do not partially apply the plan/cast/links or replace author work. Kickoff cannot run over an existing plan; ordinary **Recreate the plan** remains separate. A duplicate completed or terminal delivery does not repeat the reserved call.
+Invalid output or changed inputs do not partially apply the plan/cast/links or replace author work. Kickoff cannot run over an existing plan. A duplicate completed or terminal delivery does not repeat the reserved call. Photos are optional and cannot guarantee identity fidelity; attach already-uploaded references to characters through the conversation.
 
 ### Book and chapter image flow
 
 ```mermaid
 flowchart TD
-    Idea[Create Book project from source idea] --> Plan[Queue chapter planning]
+    Idea[Studio idea box - book type - Démarrer et préparer] --> Plan[Queue chapter planning]
     Plan --> Worker[Dedicated book-plan job]
-    Worker --> Review[Poll saved plan, review and edit chapters]
-    Review --> Save[Save current plan and prose edits]
-    Save --> Choose{Select a chapter action}
+    Worker --> Review[Studio polls the saved plan; review chapters and retouch through chat]
+    Review --> Save[Author confirms a Paid proposal for the chapter action]
+    Save --> Choose{Confirmed chapter action}
     Choose -->|Write prose| Text[API calls MAI-Thinking-1 with plan and prior prose]
     Choose -->|Illustrate| Prompt[Use saved image prompt or construct chapter prompt]
     Prompt --> References[Optional photos of linked characters only]
@@ -437,12 +380,14 @@ flowchart TD
 
 ### Save, resume, and regenerate
 
-- **Plan generation:** durable, queued, and polled. A failed queue submission can be retried without creating another project.
-- **Plan recreation:** replaces the plan fields. The worker preserves prior chapter IDs, character links, prose, and image work by chapter position where positions still exist; a shorter plan removes later chapters from the current plan. Review preserved work for consistency with the new plan.
-- **Prose/image generation:** foreground API calls. Keep the page open until the request completes; generate-missing is not a durable whole-book job.
+- **Plan generation:** durable, queued, and read from saved state. A failed or unconfirmed dispatch is recovered only through the explicit card actions above, without creating another project.
+- **Plan recreation:** no Web control recreates an existing plan now; the API operation is unchanged. It replaces the plan fields, and the worker preserves prior chapter IDs, character links, prose, and image work by chapter position where positions still exist; a shorter plan removes later chapters from the current plan. Review preserved work for consistency with the new plan.
+- **Prose/image generation:** foreground calls in `BookService`, with no worker. Consent and request correlation are durable, but this is not a full process-loss or exactly-once guarantee. Keep the page open until the request completes; generating the remaining images is not a durable whole-book job.
+- **Chapter-prose correction context:** at most two selected or numbered chapters, the first 1,200 characters each; unseen passages are refused explicitly. A whole-chapter rewrite shows its guidance, which is bound to the confirmation.
 - **Independent results:** prose and image each have their own status and error. An image failure does not invalidate saved prose, and vice versa.
-- **Image regeneration:** overwrites that chapter's stable image path. Previous chapter-image versions are not retained by the application.
-- **Unsaved edits:** navigation guards warn about leaving modified content. Unsaved browser edits are not a durable checkpoint.
+- **Replacement, not candidates:** a successful book image or prose replaces the saved content. There is no book candidate selection and no version restoration; previous chapter-image versions are not retained by the application.
+- **Differences from comics:** some appearance, layout and continuity-review capabilities intentionally differ for books because the existing book execution path does not consume them.
+- **Unsaved work:** the Studio changes book text only through proposals (Light changes apply with guarded Undo; larger ones wait for your click), so there are no unsaved chapter fields. Navigation guards protect the lettering layer and unsent reformulation drafts. Unsaved browser state is not a durable checkpoint.
 - **Reopening:** restores saved content and stage statuses. Interrupted requests may require an explicit retry; there is no automatic whole-book process-loss recovery.
 
 ## Interpret failures and outputs
@@ -454,7 +399,7 @@ flowchart TD
 | Provider HTTP `429` | Image retries wait for the provider's requested delay; this is not necessarily a stuck generation. Exhausted retries leave an explicit failed panel. |
 | Blocked comic panel | Read the panel error, revise the request appropriately, and create a new version; do not attempt to bypass safety controls. |
 | Board technical failure | An isolated image failure can leave a placeholder in a completed board. Uncaught job failures record a board failure and can trigger queue retries that reuse completed panels. |
-| Live notifications unavailable | Active generation status refreshes every five seconds. If progress still appears stale, check API connectivity; operators can inspect the Service Bus notification bindings. |
+| Live notifications unavailable | The Web has no push client: the Studio refreshes active generation status every five seconds. If progress still appears stale, check API connectivity; operators can inspect the Service Bus notification bindings, which currently have no Web subscriber. |
 | Book plan failure | Retry planning. The invalid model response does not replace the saved chapters. |
 | Chapter prose/image failure | Retry only the affected stage after reviewing its error. |
 | Another user's project/artifact identifier | It must not grant access; the API resolves records within the authenticated owner's partition. |

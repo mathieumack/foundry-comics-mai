@@ -2,6 +2,8 @@
 
 Language: **English** | [Français](assistant-studio-spike.fr.md)
 
+**Historical reference — superseded by the shipped design (status after #147, following the 28 December 2026 activation decisions).** This phase-0 record is kept unchanged. The shipped Studio uses the structured-intent fallback adopted below: a plain, non-streaming `ChatClient` returns exactly one intent, clarification or unsupported result, and deterministic code validates it, enforces owner/project scope and revisions, and applies or defers changes. It is not native Microsoft Agent Framework function calling. The tool-style names in the contract table are spike-era wording; the shipped 22-intent registry is described in the [studio design](assistant-studio.md). Since #147 the Studio is the only Web creation and editing surface. The native-integration no-go and the [NO-GO model evaluation](assistant-studio-intent-evaluation.md) are not changed by activation.
+
 **Decision: no-go for the unchanged native tool-calling integration.** The owner has directed the epic to proceed with a structured-intent fallback: the existing plain `ChatClient` returns typed intent JSON, and deterministic code validates and routes it to the change engine. This fallback is **adopted as the implementation direction, not proven sound by this spike**. The model reads and proposes; it never applies, generates, selects, approves or deletes. The [studio design](assistant-studio.md) was proposed at phase 0; its later partial comic implementation and owner-authorized default activation do not change this historical native-integration decision.
 
 ## Method and scope
