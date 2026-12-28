@@ -15,7 +15,9 @@ execution. That authorization did not change the model decision or authorize pro
 **Rollout update, 28 December 2026:** the owner subsequently authorized default
 activation of the implemented comic Studio, keeping classic and book workflows
 available. This supersedes the earlier activation restriction, **not** this
-NO-GO result. No new model evaluation or paid smoke test was authorized or run;
+NO-GO result. The owner then asked to remove the obsolete rollout flag, so the
+default-off flag mentioned above no longer exists and Studio is unconditionally
+available. No new model evaluation or paid smoke test was authorized or run;
 the measurements and uncertain reservations below are unchanged.
 
 Evaluation date: **2026-12-27**. This is a synthetic, nonexecuting routing gate,

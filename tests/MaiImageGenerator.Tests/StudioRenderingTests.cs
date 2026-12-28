@@ -29,9 +29,9 @@ public sealed partial class StudioRenderingTests
     private static readonly Guid BookId = Guid.Parse("77777777-7777-7777-7777-777777777777");
 
     [Fact]
-    public async Task DisabledStudio_DoesNotReadProjectOrOpenStream()
+    public async Task UnavailableStudio_DoesNotReadProjectOrOpenStream()
     {
-        await using var fixture = new Fixture(new FakeApi { Enabled = false });
+        await using var fixture = new Fixture(new FakeApi { CapabilitiesFail = true });
         var root = await fixture.Render(ProjectId);
         var html = await fixture.Html(root);
         Assert.Contains("Studio indisponible", html);
@@ -41,12 +41,10 @@ public sealed partial class StudioRenderingTests
         Assert.Empty(fixture.Js.Requests);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task DisabledOrFailedCapability_KeepsClassicLibraryAndCreation(bool failed)
+    [Fact]
+    public async Task FailedCapability_KeepsClassicLibraryAndCreation()
     {
-        await using var fixture = new Fixture(new FakeApi { Enabled = false, CapabilitiesFail = failed });
+        await using var fixture = new Fixture(new FakeApi { CapabilitiesFail = true });
         var root = await fixture.RenderProjects();
         var html = await fixture.Html(root);
         Assert.Contains("Synthetic story", html);
@@ -55,7 +53,7 @@ public sealed partial class StudioRenderingTests
         Assert.Contains("href=\"/new/book\"", html);
         Assert.DoesNotContain("href=\"/studio", html);
         Assert.DoesNotContain("role=\"alert\"", html);
-        Assert.Equal(failed, html.Contains("Le Studio est indisponible", StringComparison.Ordinal));
+        Assert.Contains("Le Studio est indisponible", html);
         Assert.All(fixture.Api.Calls, c => Assert.StartsWith("GET ", c));
     }
 
@@ -64,7 +62,7 @@ public sealed partial class StudioRenderingTests
     [InlineData("/projects", false)]
     [InlineData("/", true)]
     [InlineData("/projects", true)]
-    public async Task EnabledCapability_PrefersStudioForComics_AndPreservesBookAndClassicEntries(string route, bool empty)
+    public async Task AvailableStudio_PrefersStudioForComics_AndPreservesBookAndClassicEntries(string route, bool empty)
     {
         await using var fixture = new Fixture(new FakeApi { EmptyLibrary = empty, IncludeBook = true });
         var root = await fixture.RenderProjects(route);
@@ -496,7 +494,7 @@ public sealed partial class StudioRenderingTests
     }
     private sealed class FakeApi : HttpMessageHandler
     {
-        public bool Enabled = true, CapabilitiesFail, HasBoard, ImageFails, Pristine, EmptyLibrary, IncludeBook;
+        public bool CapabilitiesFail, HasBoard, ImageFails, Pristine, EmptyLibrary, IncludeBook;
         public List<string> Calls { get; } = [];
         public CreateProjectRequest? Created;
         public StudioConversation Conversation = new(1, []);
@@ -517,7 +515,7 @@ public sealed partial class StudioRenderingTests
             var path = request.RequestUri!.AbsolutePath;
             Calls.Add($"{request.Method} {path}");
             if (path == "/api/assistant/capabilities")
-                return CapabilitiesFail ? new(HttpStatusCode.ServiceUnavailable) : Json(new StudioCapabilities(Enabled, true, false));
+                return CapabilitiesFail ? new(HttpStatusCode.ServiceUnavailable) : Json(new StudioCapabilities(true, false));
             if (path.EndsWith("/assistant/changes", StringComparison.Ordinal))
                 return JournalFails ? new(HttpStatusCode.ServiceUnavailable) : Json(Changes.Select(change => new
                 {

@@ -21,9 +21,9 @@
         {
             <p>Chargement du Studio…</p>
         }
-        else if (!enabled)
+        else if (!available)
         {
-            <section><h1>Studio indisponible</h1><p>@(error ?? "L'assistant Studio n'est pas activé.")</p><a href="/">Retour à l'atelier</a></section>
+            <section><h1>Studio indisponible</h1><p>@(error ?? "Le Studio est indisponible pour le moment.")</p><a href="/">Retour à l'atelier</a></section>
         }
         else
         {

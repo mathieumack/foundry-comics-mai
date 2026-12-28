@@ -1,18 +1,15 @@
 using System.Text.Json;
-using MaiImageGenerator.Api.Configuration;
 using MaiImageGenerator.Api.Services;
 using MDev.Dotnet.Azure.ContainerApps.Authentication.Extensions;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
-using Microsoft.Extensions.Options;
 
 namespace MaiImageGenerator.Api.Controllers;
 
 [ApiController]
 [Route("api/projects/{projectId:guid}/assistant")]
 [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
-public sealed class StudioAssistantController(
-    IHttpContextAccessor httpContext, IOptions<StudioOptions> options, StudioTurnService turns) : ControllerBase
+public sealed class StudioAssistantController(IHttpContextAccessor httpContext, StudioTurnService turns) : ControllerBase
 {
     public static void ConfigureModelBinding(ApiBehaviorOptions options)
     {
@@ -24,8 +21,6 @@ public sealed class StudioAssistantController(
                 !path.Contains("/assistant/turns/", StringComparison.Ordinal) &&
                 !path.EndsWith("/assistant/conversation", StringComparison.Ordinal))
                 return previous(context);
-            if (!context.HttpContext.RequestServices.GetRequiredService<IOptions<StudioOptions>>().Value.Enabled)
-                return new NotFoundResult();
             if (string.IsNullOrWhiteSpace(context.HttpContext.RequestServices.GetRequiredService<IHttpContextAccessor>().GetUserId()))
                 return new UnauthorizedResult();
             var tooLarge = context.HttpContext.Request.ContentLength > 12 * 1024 ||
@@ -86,7 +81,6 @@ public sealed class StudioAssistantController(
 
     private async Task<IActionResult> ExecuteAsync(Guid projectId, Func<StudioSessionContext, Task<IActionResult>> action)
     {
-        if (!options.Value.Enabled) return NotFound();
         var owner = httpContext.GetUserId();
         if (string.IsNullOrWhiteSpace(owner)) return Unauthorized();
         try { return await action(StudioSessionContext.FromAuthenticatedRequest(owner, projectId)); }

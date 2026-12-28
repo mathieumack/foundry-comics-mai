@@ -35,7 +35,6 @@ jobs:
       EXISTING_ENTRA_CLIENT_ID: ${{ secrets.EXISTING_ENTRA_CLIENT_ID }}
       EXISTING_ENTRA_API_AUDIENCE: ${{ vars.EXISTING_ENTRA_API_AUDIENCE }}
       FOUNDRY_CAPABILITY_HOST_MODE: ${{ vars.FOUNDRY_CAPABILITY_HOST_MODE }}
-      ASSISTANT_STUDIO_ENABLED: ${{ vars.ASSISTANT_STUDIO_ENABLED || 'true' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4

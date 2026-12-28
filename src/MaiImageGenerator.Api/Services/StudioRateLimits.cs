@@ -16,8 +16,8 @@ public static class StudioRateLimits
         {
             var options = context.RequestServices.GetRequiredService<IOptions<StudioOptions>>().Value;
             var owner = context.RequestServices.GetRequiredService<IHttpContextAccessor>().GetUserId();
-            return !options.Enabled || string.IsNullOrWhiteSpace(owner)
-                ? RateLimitPartition.GetNoLimiter("disabled")
+            return string.IsNullOrWhiteSpace(owner)
+                ? RateLimitPartition.GetNoLimiter("anonymous")
                 : RateLimitPartition.GetFixedWindowLimiter(owner, _ => new FixedWindowRateLimiterOptions
                 {
                     PermitLimit = options.RequestsPerMinutePerUser, Window = TimeSpan.FromMinutes(1), QueueLimit = 0
