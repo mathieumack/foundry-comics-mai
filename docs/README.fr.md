@@ -14,7 +14,7 @@ Langue : [English](README.md) | **Français**
 - [Développement avec les agents](agent-development.fr.md) : spécialistes GitHub Copilot, instructions ciblées, compétences, attribution des tâches, validation sans identifiants et préparation.
 - [FAQ sur l'IA responsable et la transparence](responsible-ai.fr.md) : finalité pédagogique, limites des modèles, validation humaine, traitement des données, droits d'auteur et licence MIT.
 - [Proposition de refonte UX](ux-design.fr.md) : constats sur le frontend, parcours proposés, correspondance avec Radzen et [prototype HTML interactif](ux-prototype.fr.html) autonome.
-- [Conception de l'atelier conversationnel](assistant-studio.fr.md) : décisions cibles approuvées, Studio BD activé par défaut, repli classique explicite et retouches/génération/livres restant à livrer.
+- [Conception de l'atelier conversationnel](assistant-studio.fr.md) : décisions cibles approuvées, Studio BD toujours disponible, repli classique explicite et retouches/génération/livres restant à livrer.
 - [Prototype de l'assistant](assistant-studio-prototype.fr.html) : référence historique de conception scénarisée, avec retouches, confirmations et annulation non encore livrées dans le Studio.
 - [Spike d'appel d'outils](assistant-studio-spike.fr.md) : décision de phase 0, corpus synthétique, compatibilité du framework et limites des mesures.
 

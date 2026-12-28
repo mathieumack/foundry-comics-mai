@@ -46,7 +46,7 @@ public partial class AssistantStudio
     private int runVersion, loadVersion;
     private string idea = "", message = "";
     private string? error, announcement;
-    private bool loading = true, enabled, busy, disposed, mobileExpanded, exportOpen, narrationOpen;
+    private bool loading = true, available, busy, disposed, mobileExpanded, exportOpen, narrationOpen;
     private string? focusSection;
     private IReadOnlyList<StudioChange> changes = [];
     private string? journalError, uploadId;
@@ -114,14 +114,13 @@ public partial class AssistantStudio
         exportOpen = narrationOpen = false;
         selections.Clear();
         loading = true;
-        enabled = false;
+        available = false;
         error = null;
         try
         {
-            var capabilities = await Studio.CapabilitiesAsync(lifetime.Token);
+            await Studio.CapabilitiesAsync(lifetime.Token);
             if (disposed || currentLoad != loadVersion) return;
-            enabled = capabilities.Enabled;
-            if (!enabled) return;
+            available = true;
             if (target is not { } id) return;
             await ReloadProjectAsync(id);
             await ReloadChangesAsync(id);

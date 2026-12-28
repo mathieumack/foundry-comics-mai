@@ -75,15 +75,6 @@ builder.Services.AddScoped<INarrationPlanSource, NarrationPlanSource>();
 builder.Services.AddRateLimiter(SpeechRateLimits.Configure);
 builder.Services.AddOptions<StudioOptions>()
     .Bind(builder.Configuration.GetSection("AssistantStudio"))
-    .PostConfigure(options =>
-    {
-        if (builder.Configuration["ASSISTANT_STUDIO_ENABLED"] is { } flag)
-        {
-            if (!bool.TryParse(flag, out var enabled))
-                throw new InvalidOperationException("ASSISTANT_STUDIO_ENABLED must be true or false.");
-            options.Enabled = enabled;
-        }
-    })
     .Validate(options => options.RequestsPerMinutePerUser is >= 1 and <= 60 &&
         options.MaxOutputTokens is >= 256 and <= 2048 && options.MaxInputTokens is >= 2048 and <= 13000 &&
         options.DeadlineSeconds is >= 5 and <= 60 && options.HistoryTurns is >= 0 and <= 8,
