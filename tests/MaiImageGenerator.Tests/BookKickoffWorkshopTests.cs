@@ -19,6 +19,25 @@ namespace MaiImageGenerator.Tests;
 
 public sealed class BookKickoffWorkshopTests
 {
+    [Fact]
+    public async Task BookEntryHandlesReusedWizardWithoutOverridingManualFormatSelection()
+    {
+        using var api = new BookApi();
+        await using var view = new View(api);
+        var wizard = await view.RenderAsync<Create>();
+        view.Navigation.NavigateTo("/new/book");
+        await view.ParametersAsync(wizard);
+        Assert.Equal(ProjectType.Book, Get(wizard, "type"));
+        await view.ChangeAsync(() => Set(wizard, "type", ProjectType.Comic), wizard);
+        await view.ParametersAsync(wizard);
+        Assert.Equal(ProjectType.Comic, Get(wizard, "type"));
+        view.Navigation.NavigateTo("/new");
+        await view.ParametersAsync(wizard);
+        Assert.Equal(ProjectType.Comic, Get(wizard, "type"));
+        Assert.Empty(api.Commands);
+        Assert.Equal(0, api.ProjectCreates);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -26,11 +45,11 @@ public sealed class BookKickoffWorkshopTests
     {
         using var api = new BookApi();
         await using var view = new View(api);
+        view.Navigation.NavigateTo("/new/book");
         var wizard = await view.RenderAsync<Create>();
         await view.ChangeAsync(() =>
         {
             Set(wizard, "step", 3);
-            Set(wizard, "type", ProjectType.Book);
             Set(wizard, "idea", new string('星', 4000)); // The comic-only encoded budget must not gate books.
             Set(wizard, "title", "Le jardin lunaire");
         }, wizard);
@@ -373,6 +392,7 @@ public sealed class BookKickoffWorkshopTests
             return Component<T>();
         });
         public Task<Book> RenderBookAsync(Guid id) => RenderAsync<Book>(new() { [nameof(Book.ProjectId)] = id });
+        public Task ParametersAsync(IComponent component) => renderer.Dispatcher.InvokeAsync(() => component.SetParametersAsync(ParameterView.Empty));
         public T Component<T>() => activator.Instances.OfType<T>().Last();
         public IEnumerable<T> Components<T>() => activator.Instances.OfType<T>();
         public Task<string> HtmlAsync() => renderer.Dispatcher.InvokeAsync(() => WebUtility.HtmlDecode(root.ToHtmlString()));

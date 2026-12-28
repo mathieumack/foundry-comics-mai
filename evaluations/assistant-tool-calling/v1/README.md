@@ -237,8 +237,8 @@ ledger, counters and uncertain reservation; it never changes them.
   '<existing blocked external envelope143-ledger.jsonl>' --cleanup
 ```
 
-**Final result: NO-GO. Stop model work; do not resume uncertain turns or proceed
-to UI.** The initial current-production campaign stopped at 49/86 turns. A
+**Historical final evaluation result: NO-GO. Stop model work; do not resume uncertain turns.**
+The initial current-production campaign stopped at 49/86 turns. A
 separately authorized supplemental batch on 2026-12-27 recorded 36 calls: two
 never-started baseline cases, all 24 ambiguity repeats and all ten extensions.
 It deliberately excluded uncertain `injection-003`. The batch had 35 completed
@@ -247,3 +247,10 @@ outcomes and one `env-owner` refusal mismatch (`get_overview` instead of
 The aggregate ledger records 170 confirmed requests plus two uncertain
 reservations (172/300 consumed). The remaining budget is not permission for
 additional model calls, replay, domain execution or UI work.
+
+**Rollout update, 28 December 2026:** separate owner decisions subsequently
+authorized UI implementation and then default activation of the implemented comic
+Studio, with classic and book workflows retained. Those decisions supersede the
+old UI/activation restriction, not the NO-GO measurements. They do not authorize
+another evaluation campaign, replay of uncertain turns or a paid smoke test.
+See the [current rollout documentation](../../../docs/deployment.md#studio-rollout-and-product-gates).

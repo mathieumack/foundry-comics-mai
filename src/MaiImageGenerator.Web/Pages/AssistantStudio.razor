@@ -10,7 +10,8 @@
         <div><strong>MAI Studio</strong><span> · Votre histoire, par la conversation</span></div>
         <nav aria-label="Actions du Studio">
             <a class="btn" href="/projects">Mes histoires</a>
-            @if (project is not null) { <a class="btn" href="@($"/projects/{project.ProjectId:D}")">Atelier classique</a> }
+            <a class="btn" href="@(ProjectId is { } id ? $"/projects/{id:D}" : "/new")">Atelier classique</a>
+            <a class="btn" href="/new/book">Créer un livre</a>
             <button type="button" class="btn" @onclick="ToggleThemeAsync">Changer de thème</button>
         </nav>
     </header>
@@ -46,6 +47,7 @@
                 {
                     <h1>@project.Title</h1>
                     <p>Choix initiaux : page de six cases · @(project.Context ?? "Ligne claire") · titre tiré de votre idée. Aucune image n'est générée par l'assistant.</p>
+                    <p>Pour ajouter des photos, retoucher votre histoire ou générer les images, ouvrez l'Atelier classique.</p>
                     @if (CanResumeIdea)
                     {
                         <p>Idée sauvegardée : @project.SourceIdea</p>

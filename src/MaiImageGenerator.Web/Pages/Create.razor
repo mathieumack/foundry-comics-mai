@@ -1,4 +1,5 @@
 @page "/new"
+@page "/new/book"
 @using MaiImageGenerator.Shared.Comics
 @attribute [Authorize]
 @implements IDisposable
@@ -111,12 +112,20 @@
     private string? error;
     private bool isBusy, allowNavigation;
     private ProjectResponse? createdProject;
+    private string? loadedCreationUri;
     private const string UnconfirmedPreparation = "La préparation n’a pas été confirmée. Réessayez ou ouvrez le scénario pour vérifier son état.";
     private string Context => $"{artStyle}. {artNotes}".Trim();
     private int KickoffSize => ComicKickoffBudgetPreview.Measure(idea, Context, template);
     private bool HasUnsavedChanges => !allowNavigation && (isBusy || !string.IsNullOrWhiteSpace(idea) || !string.IsNullOrWhiteSpace(title));
 
-    protected override void OnInitialized() { if (Inspired) Inspire(); }
+    protected override void OnParametersSet()
+    {
+        if (loadedCreationUri == Navigation.Uri) return;
+        loadedCreationUri = Navigation.Uri;
+        type = new Uri(Navigation.Uri).AbsolutePath.TrimEnd('/').Equals("/new/book", StringComparison.OrdinalIgnoreCase)
+            ? ProjectType.Book : ProjectType.Comic;
+        if (Inspired && inspirationIndex < 0) Inspire();
+    }
     private void Inspire()
     {
         inspirationIndex = (inspirationIndex + 1) % inspirations.Length;

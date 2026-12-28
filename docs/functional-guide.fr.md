@@ -14,9 +14,11 @@ Après un envoi incertain dans le Studio, **Vérifier ce tour sans nouvel appel*
 
 Les aperçus synthétiques de rendu facultatifs (`STUDIO_PREVIEW_DIRECTORY`, par exemple `files\studio-preview`) intègrent leurs CSS, images de fond et contenu mobile en iframe. Ils s’ouvrent indépendamment ; ils ne prouvent ni l’authentification ni la génération réelles.
 
-Le Studio BD est expérimental et désactivé par défaut. L’atelier, l’assistant de création et les éditeurs actuels restent accessibles. Le propriétaire a autorisé le développement et les tests de la nouvelle interface derrière ce drapeau, mais l’[évaluation du modèle reste NO-GO](assistant-studio-intent-evaluation.fr.md) et bloque l’activation en production. Le Studio lit le texte enregistré et prépare avec consentement explicite, sans retouche ni génération d’illustrations ; il ne peut pas examiner les images.
+Le Studio BD expérimental est désormais activé par défaut, selon la décision du propriétaire du 28 décembre 2026. L’[évaluation historique du modèle reste NO-GO](assistant-studio-intent-evaluation.fr.md) ; l’activation n’est pas une nouvelle évaluation réussie. Le Studio lit le texte enregistré et prépare avec consentement explicite, sans retouche ni génération d’illustrations ; il ne peut pas examiner les images. Utilisez **Atelier classique** pour les photos, l’édition et la génération. Aucun éditeur n’a été retiré, et la création/édition de livres reste dans l’assistant et l’espace livre existants.
 
-Avec une activation locale autorisée et des services synthétiques, `/studio` propose une boîte à idées sans formulaire en étapes. Le titre vient de la première phrase (limité à 80 caractères) ; les mentions explicites de manga ou d’aquarelle sélectionnent ce style, sinon la ligne claire est utilisée. La mise en page initiale reste une page de six cases dans cette phase. Ces choix sont annoncés, pas décidés secrètement par le modèle. **Démarrer et préparer** autorise la préparation textuelle de l’idée originale, pas la génération d’images. Si la navigation ou le rechargement précède la réservation d’un tour, l’idée sauvegardée propose un bouton explicite de préparation ; un tour incertain ne peut être vérifié qu’avec le même identifiant client, jamais renvoyé automatiquement comme une nouvelle demande payante.
+Quand la capacité authentifiée est activée, les liens principaux de nouvelle BD et les cartes BD ouvrent le Studio. **Créer un livre illustré** ouvre `/new/book` avec Livre sélectionné ; les cartes livre ouvrent toujours l’éditeur livre. Choisissez **Créer dans l’atelier classique**, **Atelier classique** sur une carte BD ou `/new` pour préférer ponctuellement le parcours classique. Si le Studio est désactivé, la navigation BD utilise l’assistant/éditeur classique. Un échec de lecture des capacités est signalé et conserve aussi ces parcours ; un Studio direct indisponible garde le lien vers le projet ou l’assistant classique. Les administrateurs peuvent désactiver explicitement le Studio avec le [drapeau de déploiement](deployment.fr.md#activation-du-studio-et-capacités-produit).
+
+`/studio` propose une boîte à idées sans formulaire en étapes. Le titre vient de la première phrase (limité à 80 caractères) ; les mentions explicites de manga ou d’aquarelle sélectionnent ce style, sinon la ligne claire est utilisée. La mise en page initiale reste une page de six cases dans cette phase. Ces choix sont annoncés, pas décidés secrètement par le modèle. **Démarrer et préparer** autorise la préparation textuelle de l’idée originale, pas la génération d’images. Si la navigation ou le rechargement précède la réservation d’un tour, l’idée sauvegardée propose un bouton explicite de préparation ; un tour incertain ne peut être vérifié qu’avec le même identifiant client, jamais renvoyé automatiquement comme une nouvelle demande payante.
 
 `/studio/{projectId}` affiche le texte du storyboard, les badges de photos manquantes et les illustrations disponibles sans attendre les cases en cours. Cliquez sur un personnage ou une case pour ajouter du contexte ; tapez `@` suivi du nom exact d’un personnage, ou choisissez-le dans le contrôle de mention. Huit sélections au maximum sont envoyées. Le panneau comprend des réponses rapides et la dictée. Sur écran étroit, il devient un panneau inférieur réduit/déplié utilisable au clavier. La narration s’ouvre sans lecture automatique ; les exports PNG et EPUB réutilisent les téléchargements authentifiés. **Mes histoires** et **Atelier classique** restent disponibles.
 
@@ -24,10 +26,12 @@ La conversation survit à la navigation et au rechargement dans le document du p
 
 | Point d’entrée | Expérience utilisateur |
 | --- | --- |
-| `/` | Atelier créatif authentifié. |
-| `/projects` | Bibliothèque privée des BD et livres enregistrés. |
-| `/new` | Assistant en trois étapes : décrire l’histoire, choisir un format et préparer le projet. |
-| `/projects/{projectId}` | Espace BD avec les personnages partagés et les versions de planches. |
+| `/` | Atelier créatif authentifié ; la création principale de BD ouvre le Studio s’il est activé. |
+| `/projects` | Bibliothèque privée ; les cartes BD privilégient le Studio activé, les livres gardent leur éditeur. |
+| `/studio`, `/studio/{projectId}` | Boîte à idées BD ou assistant et storyboard en lecture seule d’une BD enregistrée. |
+| `/new`, `/new?inspire=true` | Assistant classique explicite en trois étapes, dont la boîte à idées classique. |
+| `/new/book` | Assistant existant en trois étapes avec Livre sélectionné. |
+| `/projects/{projectId}` | Espace BD classique explicite avec les personnages partagés et les versions de planches. |
 | `/projects/{projectId}/book` | Espace livre avec un navigateur de chapitres et l’éditeur du chapitre actif. |
 | `/boards/new` | Génération de BD libre, sans assistant. |
 

@@ -4,11 +4,27 @@ Langue : [English](deployment.md) | **Français**
 
 Ce workflow provisionne un environnement pédagogique facturable, exclusivement pour découvrir les services Azure et les modèles MAI. Il ne constitue pas une recommandation de déploiement en production. Lisez d’abord les [prérequis](requirements.fr.md) et la [FAQ sur l’IA responsable](responsible-ai.fr.md).
 
+## Activation du Studio et capacités produit
+
+Le drapeau expérimental d’assistant BD `ASSISTANT_STUDIO_ENABLED` vaut **true** par défaut dans les options API, `infra/main.bicepparam`, `infra/main.parameters.json`, `infra/main.bicep` et son module Container App actif. Il devient la même variable d’environnement API ; aucun modèle, identité, rôle ou ressource n’est ajouté. Le Web obtient les capacités depuis `/api/assistant/capabilities`, authentifié, pas un drapeau compilé séparément. Le **28 décembre 2026**, le propriétaire a autorisé l’activation par défaut des capacités implémentées. Le [seuil historique du modèle reste NO-GO](assistant-studio-intent-evaluation.fr.md) : l’activation est une nouvelle décision du propriétaire, pas une réévaluation réussie ni une affirmation d’aptitude à la production.
+
+La création principale de BD et les cartes de la bibliothèque privilégient désormais le Studio. L’édition classique reste accessible pour les photos, retouches et illustrations ; les livres conservent leur assistant/éditeur jusqu’à la parité Studio. Désactiver le drapeau rétablit la navigation classique seule et interdit les opérations API Studio. Un échec de lecture des capacités affiche l’indisponibilité et conserve la navigation classique ; les routes Studio directes gardent aussi leurs liens de repli. C’est une livraison anticipée partielle de [#147](https://github.com/mathieumack/foundry-comics-mai/issues/147), pas le retrait des éditeurs ni l’achèvement de [#140](https://github.com/mathieumack/foundry-comics-mai/issues/140).
+
+Pour désactiver explicitement le Studio, définissez `ASSISTANT_STUDIO_ENABLED=false` dans l’environnement azd sélectionné avant un provisionnement revu. GitHub Actions transmet la variable de dépôt `ASSISTANT_STUDIO_ENABLED`, avec `true` si elle est absente/vide ; la valeur littérale `false` est conservée. Une valeur azd/processus existante à `false`, un paramètre Bicep explicite ou une révision API encore configurée à `false` peut empêcher l’activation. **Un simple `azd deploy` applicatif n’applique pas le réglage Bicep** : le provisionnement normal revu doit mettre à jour la révision API qui sert les requêtes. Ne recopiez pas la configuration propre au déploiement dans les sources.
+
+Pour un hébergement API seul, `AssistantStudio:Enabled` vaut true par défaut ; `AssistantStudio__Enabled=false` ou la configuration JSON peut le désactiver si `ASSISTANT_STUDIO_ENABLED` est absent. Ce dernier réglage est prioritaire et rejette toute valeur autre que true/false au démarrage. Aucun environnement réel n’a été modifié ni inspecté par ce changement d’activation, et aucune nouvelle campagne de modèle réel ni aucun smoke test payant n’a été exécuté.
+
+| Drapeau produit | Défaut du déploiement normal | Disponibilité et limites d’action |
+| --- | --- | --- |
+| Studio | `ASSISTANT_STUDIO_ENABLED=true` | Déploiement textuel existant ; capacité authentifiée ; BD uniquement, sept opérations enregistrées. La préparation exige toujours un consentement. |
+| Dictée | `SPEECH_DICTATION_ENABLED=true` (inchangé) | Garde de neuf régions, modèle/version API configurés, capacités authentifiées et navigateur compatible. |
+| Narration | `SPEECH_NARRATION_ENABLED=true` (inchangé) | Garde de quatorze régions, voix/modèle configurés et capacités authentifiées ; aucune lecture automatique. |
+
+Aucun autre drapeau produit global n’a été identifié pour le moteur déterministe de changements, l’édition classique, la préparation, la génération ou les exports existants. Validations, commandes auteur explicites, quotas et contrôles d’accès restent inchangés. Cela n’active ni routes de débogage, ni traces de contenu brut, ni réseau public, ni déploiements supplémentaires de modèles/ressources.
+
+Les paramètres API facultatifs `AssistantStudio__RequestsPerMinutePerUser` (20 ; 1–60), `MaxOutputTokens` (2 048 ; 256–2 048), `MaxInputTokens` (13 000 ; 2 048–13 000), `DeadlineSeconds` (60 ; 5–60) et `HistoryTurns` (8 ; 0–8) règlent les limites initiales. Le routeur utilise réellement un appel et une opération, sans réessai SDK. Les limites sont par instance et non distribuées ; l’entrée est bornée prudemment en octets. Des réglages invalides empêchent le démarrage.
+
 ## Mise à niveau progressive de la préparation des livres
-
-Le drapeau expérimental d’assistant BD `ASSISTANT_STUDIO_ENABLED` vaut **false** par défaut dans les deux correspondances azd et Bicep. Il devient la même variable d’environnement API ; aucun modèle, identité, rôle ou ressource n’est ajouté. Le Web obtient les capacités depuis `/api/assistant/capabilities`, authentifié, plutôt qu’un drapeau compilé séparément. Le propriétaire a autorisé le développement et les tests de l’interface avec des activations locales synthétiques uniquement ; le [seuil du modèle reste NO-GO](assistant-studio-intent-evaluation.fr.md) et l’activation en production est bloquée. Désactivé, le drapeau masque les liens Studio et interdit l’API Studio ; les éditeurs existants restent disponibles même si la lecture des capacités échoue. Aucun déploiement ni smoke test réel idée-vers-BD-préparée ne fait partie de ce changement.
-
-Les paramètres API facultatifs `AssistantStudio__RequestsPerMinutePerUser` (20 ; 1–60), `MaxOutputTokens` (2 048 ; 256–2 048), `MaxInputTokens` (13 000 ; 2 048–13 000), `DeadlineSeconds` (60 ; 5–60) et `HistoryTurns` (8 ; 0–8) règlent les limites initiales. Le routeur utilise réellement un appel et une opération, sans réessai SDK. Les limites sont par instance et non distribuées ; l’entrée est bornée prudemment en octets. Des réglages invalides empêchent le démarrage. Un changement de drapeau Bicep nécessiterait un provisionnement, non autorisé ici.
 
 Déployez le consommateur Jobs/`bookplanjob` mis à jour avant d’activer le producteur Kickoff de livres de la nouvelle API. L’indicateur du message de schéma 1 et les champs du document sont additifs : une ancienne tâche ignore `Kickoff` et crée un plan simple que le Web affiche sans distribution. Les plans ordinaires, chapitres et photos existants ne nécessitent aucune migration. Cet ordre n’ajoute ni infrastructure, ni file, ni workflow de déploiement ; consultez l’[architecture de préparation des livres](architecture.fr.md#préparation-initiale-des-livres).
 
@@ -238,6 +254,7 @@ Vérifiez les variables Actions du dépôt après la configuration :
 | `AZURE_CLIENT_ID` | L’ID client/d’application de l’identité de déploiement. |
 | `EXISTING_ENTRA_CLIENT_ID` | Secret de dépôt facultatif contenant l’ID client de l’application d’authentification. Lorsqu’il est défini, les deux modules Graph sont ignorés et les redirections sont gérées en dehors du CD. |
 | `EXISTING_ENTRA_API_AUDIENCE` | URI d’identificateur d’API existante facultative ; par défaut `api://comics-<environment-name>`. Utilisée uniquement avec un ID client existant. |
+| `ASSISTANT_STUDIO_ENABLED` | Surcharge facultative d’activation du Studio ; absente/vide donne `true`, la valeur littérale `false` le désactive. |
 
 Par exemple, copiez le groupe de ressources existant sans écrire d’identifiants de déploiement dans les fichiers suivis :
 

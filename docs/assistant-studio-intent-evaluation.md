@@ -10,7 +10,13 @@ invocation, and extension `env-owner` returned `get_overview` where the syntheti
 case requires `unsupported`. Two uncertain reservations remain consumed with
 unknown usage. The owner subsequently approved UI implementation and local
 testing behind the default-off flag, without further model calls or live domain
-execution. This does not change the model decision or authorize production activation.
+execution. That authorization did not change the model decision or authorize production activation.
+
+**Rollout update, 28 December 2026:** the owner subsequently authorized default
+activation of the implemented comic Studio, keeping classic and book workflows
+available. This supersedes the earlier activation restriction, **not** this
+NO-GO result. No new model evaluation or paid smoke test was authorized or run;
+the measurements and uncertain reservations below are unchanged.
 
 Evaluation date: **2026-12-27**. This is a synthetic, nonexecuting routing gate,
 not approval of backend workflows, human selection or prompt quality in real use.
@@ -263,8 +269,10 @@ fidelity, preparation/Undo, generation leases, recovery, provider cancellation,
 throughput or distributed limits. No model output can select artwork, approve
 itself or authorize execution.
 
-**Final model gate: NO-GO.** The owner approved continuing UI development and
-local testing behind the default-off flag, while this model result continues to
-block production activation. The bounded supplemental authorization is complete.
+**Final model gate: NO-GO.** At evaluation time the owner approved continuing UI
+development and local testing behind the default-off flag, not production
+activation. The later 28 December rollout decision authorizes default activation
+despite this unchanged result; it is not evidence that the gate passed.
+The bounded supplemental authorization is complete.
 Any further model evaluation requires a new authorization; remaining reservations
 do not permit replaying uncertain turns or treating incomplete evidence as a pass.
