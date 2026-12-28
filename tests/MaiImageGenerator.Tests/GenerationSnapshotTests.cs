@@ -44,6 +44,61 @@ public sealed partial class GenerationSnapshotTests
     };
 
     [Fact]
+    public async Task StudioGuidedSubmissionRetainsReservedCorrelationThroughSnapshotAndQueue()
+    {
+        var checkpoints = new Checkpoints();
+        await using var db = CreateContext(checkpoints);
+        var project = CreateProject();
+        var blobs = new MemoryBlobs();
+        var queue = new Queue(checkpoints);
+        var draft = await SaveStoryboardAsync(db, project);
+        var approved = await new ComicStoryboardService(db).ApproveAsync(project, new(1, draft.Revision, null), default);
+        var reservedId = Guid.NewGuid();
+        var response = await CreateApi(db, blobs, queue).CreateGuidedBoardAsync(Owner, project,
+            new(1, draft.Revision, approved.Draft!.Approval!.ApprovalId), reservedId, default);
+
+        Assert.Equal(reservedId, response.GenerationId);
+        var message = Assert.Single(queue.Messages).Body.ToObjectFromJson<BoardGenerationRequestMessage>()!;
+        Assert.Equal(reservedId.ToString("D"), message.BoardId);
+        Assert.Equal(reservedId.ToString("D"), message.RunId);
+        Assert.Equal(reservedId.ToString("D"), checkpoints.Saved.Last().InputSnapshot!.RunId);
+        Assert.Equal(0, response.Budget!.ReservedModelCalls);
+        Assert.Single(response.Executions!);
+    }
+
+    [Fact]
+    public async Task StudioConfirmationRefreshesSamePlacementsBeforeExistingApprovalAndGuidedSubmission()
+    {
+        var checkpoints = new Checkpoints();
+        await using var db = CreateContext(checkpoints);
+        var project = CreateProject();
+        var blobs = new MemoryBlobs();
+        var queue = new Queue(checkpoints);
+        var draft = await SaveStoryboardAsync(db, project);
+        var script = ComicScriptStorage.Read(project)!;
+        script.Scenes[0].Panels[0].Framing = "Updated author framing";
+        await new ProjectService(db, null!).SaveComicScriptAsync(project, script, default);
+        var context = StudioSessionContext.FromAuthenticatedRequest(Owner, Guid.Parse(project.Id));
+        var proposal = new StudioGenerationProposal(Guid.NewGuid(), context.ProjectId, ChangeRisk.Paid, "board",
+            draft.Placements.Select(item => item.PanelId).ToArray(), draft.Placements.Count, "Author confirmed",
+            new(2, 0, draft.Revision, null), new string('A', 64), "Confirmed", Guid.NewGuid(), null, [], null,
+            DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+        var gateway = new StudioGenerationGateway(db, new(db), CreateApi(db, blobs, queue));
+
+        await gateway.StartBoardAsync(context, project, proposal, default);
+
+        var saved = ComicStoryboardService.Read(project)!.Draft!;
+        Assert.Equal(2, saved.ScriptRevision);
+        Assert.Equal(draft.Revision + 1, saved.Revision);
+        Assert.Equal(draft.Placements, saved.Placements);
+        Assert.Equal(saved.Approval!.ApprovalId, saved.SubmittedApprovalId);
+        var input = checkpoints.Saved.Last().InputSnapshot!;
+        Assert.Equal(2, input.StoryboardApproval!.ScriptRevision);
+        Assert.Contains("Updated author framing", input.Panels[0].Prompt);
+        Assert.Equal(proposal.GenerationId.ToString("D"), Assert.Single(queue.Messages).MessageId);
+    }
+
+    [Fact]
     public async Task Submission_PersistsSnapshotBeforeQueue_AndReadsFrozenCharacters()
     {
         using var activity = new Activity("Submit").SetIdFormat(ActivityIdFormat.W3C).Start();

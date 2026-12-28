@@ -23,8 +23,8 @@
         { <p>Modification importante, payante ou destructive : votre confirmation par le bouton Appliquer est requise.</p> }
         <button type="button" class="btn" disabled="@Busy" @onclick="() => Command.InvokeAsync(StudioChangeAction.Apply)">Appliquer</button>
         <button type="button" class="btn" disabled="@Busy" @onclick="() => Command.InvokeAsync(StudioChangeAction.Reject)">Refuser</button>
-        <button type="button" class="btn" disabled aria-describedby="@($"regenerate-{Change.Id:N}")">Appliquer et régénérer</button>
-        <p id="@($"regenerate-{Change.Id:N}")">Indisponible : la phase 4 de régénération n'est pas activée. Appliquer modifie uniquement les données, sans générer ni sélectionner d'image.</p>
+        <button type="button" class="btn" disabled="@(Busy || !ApplyAndRegenerate.HasDelegate)" @onclick="ApplyAndRegenerate" aria-describedby="@($"regenerate-{Change.Id:N}")">Appliquer et régénérer</button>
+        <p id="@($"regenerate-{Change.Id:N}")">Applique la retouche, vérifie son état puis prépare une proposition payante distincte. Vous devrez encore confirmer le nombre d'images ; aucune génération automatique.</p>
     }
     else if (Change.State == StudioChangeState.Applied)
     { <button type="button" class="btn" disabled="@Busy" @onclick="() => Command.InvokeAsync(StudioChangeAction.Undo)">Annuler la retouche</button> }
@@ -36,6 +36,7 @@
     [Parameter, EditorRequired] public StudioChange Change { get; set; } = default!;
     [Parameter] public bool Busy { get; set; }
     [Parameter] public EventCallback<StudioChangeAction> Command { get; set; }
+    [Parameter] public EventCallback ApplyAndRegenerate { get; set; }
     private string HeadingId => $"studio-change-{Change.Id:N}";
     private string StateLabel => Change.State switch
     {

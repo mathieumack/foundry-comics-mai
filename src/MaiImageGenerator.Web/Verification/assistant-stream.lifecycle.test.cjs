@@ -60,7 +60,7 @@ test("retouch/review events remain notifications and upload sends only its opaqu
     } finally { global.fetch = originalFetch; }
 });
 
-test("focus after apply/undo opens history and targets a stable heading rather than a removed button", async () => {
+test("focus after retouch or generation commands opens history and targets a stable heading", async () => {
     const stream = await modulePromise;
     const originalDocument = global.document;
     const history = { open: false };
@@ -73,15 +73,19 @@ test("focus after apply/undo opens history and targets a stable heading rather t
     };
     try {
         const id = "11111111111111111111111111111111";
-        stream.focusChange(id);
-        assert.equal(lookup, `studio-change-${id}`);
-        assert.equal(history.open, true);
-        assert.equal(focused, true);
-        lookup = null;
-        stream.focusChange('invalid"selector');
-        assert.equal(lookup, null);
+        for (const [focus, prefix] of [[stream.focusChange, "studio-change"], [stream.focusGeneration, "studio-generation"]]) {
+            history.open = focused = false;
+            focus(id);
+            assert.equal(lookup, `${prefix}-${id}`);
+            assert.equal(history.open, true);
+            assert.equal(focused, true);
+            lookup = null;
+            focus('invalid"selector');
+            assert.equal(lookup, null);
+        }
         global.document.getElementById = () => null;
         assert.doesNotThrow(() => stream.focusChange(id));
+        assert.doesNotThrow(() => stream.focusGeneration(id));
     } finally { global.document = originalDocument; }
 });
 

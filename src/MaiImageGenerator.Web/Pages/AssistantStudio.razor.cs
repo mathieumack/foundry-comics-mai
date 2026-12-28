@@ -67,6 +67,12 @@ public partial class AssistantStudio
             stream ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/assistant-stream.js");
             await stream.InvokeVoidAsync("focusChange", changeId.ToString("N"));
         }
+        if (focusGeneration is { } proposalId)
+        {
+            focusGeneration = null;
+            stream ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/assistant-stream.js");
+            await stream.InvokeVoidAsync("focusGeneration", proposalId.ToString("N"));
+        }
         if (section is null) return;
         if (section == "exports") await exportsElement.FocusAsync();
         else if (section == "narration") await narrationElement.FocusAsync();
@@ -85,18 +91,28 @@ public partial class AssistantStudio
             progressCancellation = null;
             artworkCancellation?.Cancel();
             artworkCancellation = null;
+            generationCancellation?.Cancel();
+            generationCancellation = null;
             if (stream is not null) await stream.InvokeVoidAsync("stop", streamId);
             if (disposed || currentLoad != loadVersion) return;
             pendingTurn = null;
             busy = false;
             message = "";
             uploadId = null;
+            reformulationDrafts.Clear();
+            boardToFollow = null;
+            confirmedBoardToTrack = null;
         }
         loadedProject = target;
         project = null;
         script = null;
         conversation = null;
         changes = [];
+        generationProposals = [];
+        generationError = null;
+        generationLoading = false;
+        focusGeneration = null;
+        announcedImages.Clear();
         journalError = null;
         savedReview = null;
         showReview = false;
@@ -125,6 +141,7 @@ public partial class AssistantStudio
             if (target is not { } id) return;
             await ReloadProjectAsync(id);
             await ReloadChangesAsync(id);
+            await ReloadGenerationProposalsAsync(id);
             await ReloadConversationAsync(id);
             if (disposed || currentLoad != loadVersion) return;
             StartProgress();
@@ -233,6 +250,8 @@ public partial class AssistantStudio
                     : conversation.Turns.Append(turn).ToArray()
             };
             RestoreReview();
+            await ReloadGenerationProposalsAsync(id);
+            if (disposed || currentRun != runVersion || ProjectId != id) return;
             if (turn.Terminal) pendingTurn = null;
             ConfirmSent(retry, turn);
             // Verification only restores recorded state; it must not start a stream or preparation polling.
@@ -310,6 +329,8 @@ public partial class AssistantStudio
         {
             if (!disposed && currentRun == runVersion && ProjectId == projectId && !journalRefreshed)
                 await ReloadChangesAsync(projectId);
+            if (!disposed && currentRun == runVersion && ProjectId == projectId)
+                await ReloadGenerationProposalsAsync(projectId);
             if (currentRun == runVersion) busy = false;
         }
     }
@@ -426,6 +447,7 @@ public partial class AssistantStudio
         try
         {
             await ReloadChangesAsync(id);
+            await ReloadGenerationProposalsAsync(id);
             if (version != loadVersion || disposed) return;
             await ReloadConversationAsync(id);
             await ReloadProjectAsync(id);
@@ -514,6 +536,7 @@ public partial class AssistantStudio
     };
     private async Task ReloadArtworkAsync(Guid id)
     {
+        IncludeTrackedBoard();
         if (selectedBoard is null || !boards.Any(b => b.GenerationId == selectedBoard))
             selectedBoard = boards.OrderByDescending(b => b.CreatedAt).FirstOrDefault()?.GenerationId;
         if (selectedBoard is not { } boardId) return;
@@ -538,21 +561,26 @@ public partial class AssistantStudio
                 var current = board;
                 if (current is null) return;
                 // Publish each downloaded panel independently, before waiting for pending artwork.
-                foreach (var panel in current.Panels.Where(p => p.ImageUri is not null))
+                await Task.WhenAll(current.Panels.Where(p => p.ImageUri is not null).Select(async panel =>
                 {
-                    if (panelImages.TryGetValue(panel.Number, out var image) && image.Uri == panel.ImageUri) continue;
+                    if (panelImages.TryGetValue(panel.Number, out var image) && image.Uri == panel.ImageUri) return;
                     try
                     {
                         var data = await Generation.DownloadDataUrlAsync(panel.ImageUri!, cancellation.Token);
                         if (!IsCurrent()) return;
-                        await InvokeAsync(() => { panelImages[panel.Number] = (panel.ImageUri!, data); StateHasChanged(); });
+                        await InvokeAsync(async () =>
+                        {
+                            panelImages[panel.Number] = (panel.ImageUri!, data);
+                            await ImageAvailableAsync(panel.ImageUri!.ToString());
+                            StateHasChanged();
+                        });
                     }
                     catch (Exception e) when (e is GenerationApiException or HttpRequestException)
                     {
                         if (!IsCurrent()) return;
                         await InvokeAsync(() => { artworkError = "Une image n'a pas pu être chargée. Actualisez pour réessayer."; StateHasChanged(); });
                     }
-                }
+                }));
                 if (current.BoardUri is { } uri && boardImageUri != uri)
                 {
                     try
@@ -589,7 +617,15 @@ public partial class AssistantStudio
     }
     private async Task SelectBoardAsync(ChangeEventArgs args)
     {
-        if (project is null || !Guid.TryParse(args.Value?.ToString(), out var id) || !boards.Any(b => b.GenerationId == id)) return;
+        if (project is null || busy || !Guid.TryParse(args.Value?.ToString(), out var id) || !boards.Any(b => b.GenerationId == id)) return;
+        if (selectedBoard == id) return;
+        boardToFollow = null;
+        confirmedBoardToTrack = null;
+        ResetSelectedBoard(id);
+        await RefreshAsync();
+    }
+    private void ResetSelectedBoard(Guid id)
+    {
         artworkCancellation?.Cancel();
         artworkCancellation = null;
         selectedBoard = id;
@@ -599,7 +635,6 @@ public partial class AssistantStudio
         board = null;
         artworkError = null;
         narrationOpen = false;
-        await RefreshAsync();
     }
     private IReadOnlyList<(ComicScriptPanel Panel, int Slot)> CanvasPanels =>
         storyboard?.Draft is { } draft && script is not null
@@ -665,6 +700,7 @@ public partial class AssistantStudio
         lifetime.Cancel();
         if (progressTask is not null) await progressTask;
         if (artworkTask is not null) await artworkTask;
+        if (generationTask is not null) await generationTask;
         if (stream is not null)
         {
             try { await stream.InvokeVoidAsync("stop", streamId); await stream.DisposeAsync(); }

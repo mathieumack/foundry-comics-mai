@@ -36,3 +36,5 @@
     .assistant-log { max-height: 35dvh; }
 }
 @media (prefers-reduced-motion: reduce) { .assistant-shell *, .assistant-shell *::before, .assistant-shell *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+.assistant-canvas ::deep .studio-version-image { max-width: 100%; max-height: 16rem; object-fit: contain; }
+.assistant-canvas ::deep textarea { width: 100%; }

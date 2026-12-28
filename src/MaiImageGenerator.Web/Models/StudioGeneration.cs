@@ -1,0 +1,26 @@
+using System.Text.Json.Serialization;
+
+namespace MaiImageGenerator.Web.Models;
+
+// Display contracts. The API owns consent, revision checks, dispatch and budget enforcement.
+public sealed record StudioGenerationRequest(
+    string Scope, Guid[] PanelIds, string Reason,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? GenerationId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Retry = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Prompt = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? SourceVersionId = null);
+
+public sealed record StudioGenerationCommand(
+    Guid Id, int PanelNumber, long ExpectedRevision, bool Retry, string? Prompt,
+    Guid? SourceVersionId, DateTimeOffset? ReservedAt = null);
+
+public sealed record StudioGenerationProposal(
+    Guid Id, Guid ProjectId, StudioChangeRisk Risk, string Scope, Guid[] PanelIds, int Images,
+    string Reason, StudioChangeExpected Expected, string InputVersion, string State,
+    Guid GenerationId, long? BoardRevision, IReadOnlyList<StudioGenerationCommand> Commands,
+    GenerationRunBudget? Budget, DateTimeOffset CreatedAt, DateTimeOffset? ConfirmedAt = null);
+
+public sealed record StudioGenerationStatus(
+    StudioGenerationProposal Proposal, string Status, GenerationResponse? Generation, string? Detail = null);
+
+public sealed record StudioPanelIntent(int PanelNumber, bool Retry, string? Prompt = null, Guid? SourceVersionId = null);

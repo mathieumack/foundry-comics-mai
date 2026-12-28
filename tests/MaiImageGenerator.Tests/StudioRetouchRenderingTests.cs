@@ -33,8 +33,10 @@ public sealed partial class StudioRenderingTests
         Assert.Contains("Non renseigné", html);
         Assert.Contains("Impact sur les illustrations inconnu", html);
         Assert.Contains("Images à régénérer selon cette comparaison : 1", html);
-        Assert.Matches("disabled[^>]*>Appliquer et régénérer", html);
-        Assert.Contains("phase 4", html);
+        Assert.Contains(">Appliquer et régénérer</button>", html);
+        Assert.DoesNotMatch("disabled[^>]*>Appliquer et régénérer", html);
+        Assert.Contains("proposition payante distincte", html);
+        Assert.Contains("aucune génération automatique", html);
         Assert.DoesNotContain("PRIVATE_INVERSE_NEVER_RENDER", html);
         Assert.DoesNotContain("inversePayload", html);
         Assert.Contains($"id=\"studio-change-{api.Changes[0].Id:N}\" tabindex=\"-1\"", html);

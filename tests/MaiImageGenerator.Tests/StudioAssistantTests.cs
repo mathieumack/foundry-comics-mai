@@ -98,9 +98,10 @@ public sealed class StudioAssistantTests
     {
         Assert.Equal(new[] { "get_overview", "get_panel", "get_scene", "get_character", "prepare_comic", "open_narration", "export",
             "propose_panel_edit", "propose_dialogue_edit", "propose_editorial_change", "propose_character_look",
-            "propose_character_change", "attach_reference", "propose_layout_change", "check_continuity", "review_script" },
+            "propose_character_change", "attach_reference", "propose_layout_change", "check_continuity", "review_script", "request_generation" },
             StudioIntentRegistry.All.Select(item => item.Name));
-        Assert.All(StudioIntentRegistry.All, item => Assert.True(item.Risk is ChangeRisk.Read or ChangeRisk.Light or ChangeRisk.Large));
+        Assert.All(StudioIntentRegistry.All, item => Assert.True(item.Risk is ChangeRisk.Read or ChangeRisk.Light or ChangeRisk.Large or ChangeRisk.Paid));
+        Assert.Equal(ChangeRisk.Paid, StudioIntentRegistry.All.Single(item => item.Name == "request_generation").Risk);
         Assert.Equal(ChangeRisk.Large, StudioIntentRegistry.All.Single(item => item.Name == "prepare_comic").Risk);
     }
 
@@ -284,7 +285,7 @@ public sealed class StudioAssistantTests
             : """{"kind":"intent","name":"prepare_comic","arguments":{"idea":"Une exploration lunaire"}}""");
         var service = new StudioTurnService(store, model,
             new(new PreparationStore(store), queue, TimeProvider.System, NullLogger<ComicPreparationService>.Instance),
-            new(), Options.Create(new StudioOptions()), TimeProvider.System, NullLogger<StudioTurnService>.Instance, ReadOnlyRetouch());
+            new(), Options.Create(new StudioOptions()), TimeProvider.System, NullLogger<StudioTurnService>.Instance, ReadOnlyRetouch(), null!);
         var request = new StudioTurnRequest(Guid.NewGuid(), idea, InitialPreparationConsent: initial);
         await service.RunAsync(Context(store), request, (_, _) => Task.CompletedTask, default);
         Assert.Equal(initial ? 1 : 0, queue.Calls);
@@ -330,7 +331,7 @@ public sealed class StudioAssistantTests
         };
         StudioTurnService Create() => new(store, model,
             new(preparationStore, queue, TimeProvider.System, NullLogger<ComicPreparationService>.Instance),
-            new(), Options.Create(new StudioOptions()), TimeProvider.System, NullLogger<StudioTurnService>.Instance, ReadOnlyRetouch());
+            new(), Options.Create(new StudioOptions()), TimeProvider.System, NullLogger<StudioTurnService>.Instance, ReadOnlyRetouch(), null!);
         var request = new StudioTurnRequest(Guid.NewGuid(), idea, InitialPreparationConsent: initial);
         if (initial)
             await Assert.ThrowsAsync<StudioConflictException>(() => Create().RunAsync(Context(store), request,
@@ -391,7 +392,7 @@ public sealed class StudioAssistantTests
         var queue = new RecordingQueue();
         var service = new StudioTurnService(store, model,
             new(new PreparationStore(store), queue, TimeProvider.System, NullLogger<ComicPreparationService>.Instance),
-            new(), Options.Create(new StudioOptions()), TimeProvider.System, NullLogger<StudioTurnService>.Instance, ReadOnlyRetouch());
+            new(), Options.Create(new StudioOptions()), TimeProvider.System, NullLogger<StudioTurnService>.Instance, ReadOnlyRetouch(), null!);
         var missing = await Assert.ThrowsAsync<StudioConflictException>(() => service.ConfirmPreparationAsync(Context(store), id, default));
         Assert.Equal("preparation_status_unconfirmed", missing.Message);
         store.Project.ComicPreparationJson = JsonSerializer.Serialize(new ComicPreparationCheckpoint(1, null, null,
@@ -504,7 +505,7 @@ public sealed class StudioAssistantTests
         var model = new FakeModel("{}");
         await Assert.ThrowsAsync<StudioConflictException>(() => new StudioTurnService(new ConflictStore(store), model,
             new(new NeverPreparationStore(), new NeverQueue(), TimeProvider.System, NullLogger<ComicPreparationService>.Instance),
-            new(), Options.Create(new StudioOptions()), TimeProvider.System, NullLogger<StudioTurnService>.Instance, ReadOnlyRetouch())
+            new(), Options.Create(new StudioOptions()), TimeProvider.System, NullLogger<StudioTurnService>.Instance, ReadOnlyRetouch(), null!)
             .RunAsync(Context(store), new(Guid.NewGuid(), "Read"), (_, _) => Task.CompletedTask, default));
         Assert.Equal(0, model.Calls);
         Assert.Null(store.Project.StudioConversationJson);
@@ -552,7 +553,7 @@ public sealed class StudioAssistantTests
     private static StudioTurnService Service(MemoryStore store, FakeModel model) =>
         new(store, model, new ComicPreparationService(new NeverPreparationStore(), new NeverQueue(), TimeProvider.System,
             NullLogger<ComicPreparationService>.Instance), new StudioActiveTurns(), Options.Create(new StudioOptions()),
-            TimeProvider.System, NullLogger<StudioTurnService>.Instance, ReadOnlyRetouch());
+            TimeProvider.System, NullLogger<StudioTurnService>.Instance, ReadOnlyRetouch(), null!);
 
     private static StudioRetouchService ReadOnlyRetouch() => new(null!, new NeverReferences(), null!);
     private sealed class NeverReferences : IReferenceLookup

@@ -904,7 +904,7 @@ public sealed class StudioChangeEngineTests
             public StudioTurnService TurnService(IStudioTurnModel model, StudioChangeEngine? engine = null) =>
                 new(Store, model, new(new NoPreparation(), new NoQueue(), TimeProvider.System,
                     NullLogger<ComicPreparationService>.Instance), new(), Options.Create(new StudioOptions()), TimeProvider.System,
-                    NullLogger<StudioTurnService>.Instance, new(engine ?? Engine, references, new(Db)));
+                    NullLogger<StudioTurnService>.Instance, new(engine ?? Engine, references, new(Db)), null!);
 
             private sealed class NoPreparation : IComicPreparationStore
             {

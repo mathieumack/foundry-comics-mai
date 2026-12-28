@@ -1,0 +1,60 @@
+<section class="assistant-change" aria-label="@($"Versions et tentatives de la case {Panel.Number}")">
+    <h3>Case @Panel.Number · votre sélection</h3>
+    <p>Une tentative payante ne remplace jamais votre sélection. Conserver ou restaurer une version réussie recompose la planche sans nouvelle génération d'image.</p>
+    <p>Version sélectionnée : @(Panel.SelectedVersionId ?? "originale"). @Panel.Status</p>
+    @foreach (var version in Panel.Versions ?? [])
+    {
+        var valid = Guid.TryParse(version.Id, out var versionId);
+        var selected = string.Equals(version.Id, Panel.SelectedVersionId, StringComparison.OrdinalIgnoreCase) ||
+            Panel.SelectedVersionId is null && valid && versionId == Guid.Empty;
+        <article @key="version.Id">
+            <h4>Version @version.CreatedAt.ToString("u") · @version.Status @(selected ? "· sélectionnée" : "· candidate non sélectionnée")</h4>
+            <StudioVersionThumbnail ImageUri="@version.ImageUri" Alt="@($"Version de la case {Panel.Number} du {version.CreatedAt:u}")" Available="Available" />
+            @if (version.Issue is not null) { <p>Cette tentative a rencontré un problème. Vous pouvez proposer une nouvelle tentative avec votre consentement.</p> }
+            @if (version.Status == PanelGenerationStatus.Failed && version.Issue != PanelGenerationIssue.ContentSafetyRejected && valid && CanEdit)
+            {
+                <button type="button" class="btn" disabled="@(Busy || SelectionUncertain)"
+                    aria-label="@($"Proposer une reprise payante de la version {version.Id}, case {Panel.Number}")"
+                    @onclick="() => Propose.InvokeAsync(new(Panel.Number, true, SourceVersionId: versionId))">Proposer une reprise payante de cette version en échec</button>
+            }
+            @if (version.Status == PanelGenerationStatus.Completed && valid && !selected)
+            {
+                <button type="button" class="btn" disabled="@(Busy || SelectionUncertain || !CanEdit)"
+                        aria-label="@($"{(PreviousSelection == versionId || versionId == Guid.Empty ? "Restaurer" : "Conserver")} la version {version.Id}, case {Panel.Number}")"
+                        @onclick="() => Select.InvokeAsync(versionId)">@(PreviousSelection == versionId || versionId == Guid.Empty ? "Restaurer cette version" : "Conserver cette version")</button>
+            }
+        </article>
+    }
+    @if (SelectionUncertain)
+    { <p>Sélection non confirmée. L'identifiant de commande est conservé en mémoire ; aucun renvoi automatique. Vérifiez l'état sauvegardé.</p> }
+    <button type="button" class="btn" disabled="@Busy" @onclick="Verify">Vérifier la sélection sauvegardée</button>
+    @if (CanEdit)
+    {
+        @if (Panel.Status == PanelGenerationStatus.Failed && Panel.Versions is not { Count: > 0 } && Panel.Issue != PanelGenerationIssue.ContentSafetyRejected)
+        { <button type="button" class="btn" disabled="@(Busy || SelectionUncertain)" @onclick="() => Propose.InvokeAsync(new(Panel.Number, true))">Proposer une reprise payante de la case en échec</button> }
+        @if (Panel.Issue == PanelGenerationIssue.ContentSafetyRejected || Panel.Versions?.Any(version => version.Issue == PanelGenerationIssue.ContentSafetyRejected) == true)
+        { <p>Refus de sécurité : reformulez la scène. Aucune reprise à l'identique n'est proposée pour cette version.</p> }
+        <label for="@($"studio-reformulate-{Panel.Number}")">Reformuler la case @Panel.Number (4 000 caractères maximum)</label>
+        <textarea id="@($"studio-reformulate-{Panel.Number}")" rows="3" maxlength="4000" value="@Prompt"
+                  @oninput="args => PromptChanged.InvokeAsync(args.Value?.ToString() ?? string.Empty)"></textarea>
+        <button type="button" class="btn" disabled="@(Busy || SelectionUncertain || string.IsNullOrWhiteSpace(Prompt))"
+                @onclick="() => Propose.InvokeAsync(new(Panel.Number, false, Prompt.Trim()))">Proposer cette reformulation payante</button>
+        <p>Ces boutons créent uniquement une proposition d'une image, à confirmer séparément. Le budget courant n'est pas réinitialisé ; les entrées visuelles sont figées sur cette planche.</p>
+        <p>Votre reformulation reste en brouillon en changeant de planche, même après une proposition. Effacez le texte pour retirer ce brouillon ; quitter le Studio demande confirmation.</p>
+    }
+    else { <p>Les nouvelles tentatives et sélections sont indisponibles pendant le travail ou pour cette planche.</p> }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public PanelGenerationResponse Panel { get; set; } = default!;
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public bool CanEdit { get; set; }
+    [Parameter] public bool SelectionUncertain { get; set; }
+    [Parameter] public Guid? PreviousSelection { get; set; }
+    [Parameter] public EventCallback<Guid> Select { get; set; }
+    [Parameter] public EventCallback<StudioPanelIntent> Propose { get; set; }
+    [Parameter] public EventCallback Verify { get; set; }
+    [Parameter] public EventCallback<string> Available { get; set; }
+    [Parameter] public string Prompt { get; set; } = "";
+    [Parameter] public EventCallback<string> PromptChanged { get; set; }
+}

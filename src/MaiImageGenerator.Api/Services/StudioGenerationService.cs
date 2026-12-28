@@ -1,0 +1,344 @@
+using System.Text;
+using System.Text.Json;
+using MaiImageGenerator.Api.Contracts;
+using MaiImageGenerator.Shared.Comics;
+using MaiImageGenerator.Shared.Data.Entities;
+using MaiImageGenerator.Shared.Services;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+
+namespace MaiImageGenerator.Api.Services;
+
+internal sealed record StudioGenerationJournal(int SchemaVersion, IReadOnlyList<StudioGenerationProposal> Proposals);
+
+public sealed class StudioGenerationService(
+    IStudioChangeJournalStore store, IStudioGenerationGateway gateway,
+    IOptions<GenerationBudgetOptions> budgets, TimeProvider clock, ILogger<StudioGenerationService> logger)
+{
+    public async Task<StudioGenerationProposal> ProposeAsync(StudioSessionContext context,
+        StudioGenerationRequest request, Guid proposalId, CancellationToken token)
+    {
+        Validate(request);
+        var project = await FindAsync(context, token);
+        var journal = ReadJournal(project);
+        if (journal.SingleOrDefault(item => item.Id == proposalId) is { } existing) return existing;
+        var workspace = ComicStoryboardService.Read(project);
+        var draft = workspace?.Draft ?? throw new StudioConflictException("storyboard_required");
+        var script = ComicScriptStorage.Read(project)!;
+        var mapped = draft.Placements.OrderBy(item => item.Slot).ToArray();
+        ComicStoryboardService.ValidatePlacements(workspace!, workspace!.Layouts[draft.Template], mapped);
+        var ids = request.Scope == "board" ? mapped.Select(item => item.PanelId).ToArray() : request.PanelIds;
+        if (ids.Any(id => !mapped.Any(item => item.PanelId == id))) throw new StudioNotFoundException();
+        var expected = new ExpectedRevisions(script.Revision, VisualBibleStorage.Read(project).Revision, draft.Revision, null);
+        Guid generationId;
+        long? revision = null;
+        IReadOnlyList<StudioGenerationCommand> commands = [];
+        GenerationRunBudget? budget;
+        if (request.Scope == "board")
+        {
+            generationId = Guid.NewGuid();
+            budget = budgets.Value.Create(clock.GetUtcNow());
+        }
+        else
+        {
+            generationId = request.GenerationId ??
+                (await gateway.ListAsync(context, token)).OrderByDescending(item => item.CreatedAt)
+                    .FirstOrDefault()?.GenerationId ?? throw new StudioConflictException("board_required");
+            var board = await gateway.ReadAsync(context, generationId, token) ?? throw new StudioNotFoundException();
+            EnsureBoardInputs(project, board, ids);
+            EnsureEditable(board);
+            revision = board.Revision;
+            budget = board.Budget;
+            CheckBudget(budget, ids.Length);
+            commands = ids.Select((id, index) =>
+            {
+                var number = board.Run!.StoryboardApproval!.Placements.OrderBy(item => item.Slot)
+                    .Select((item, i) => (item.PanelId, Number: i + 1)).Single(item => item.PanelId == id).Number;
+                var panel = script.Scenes.SelectMany(scene => scene.Panels).Single(item => item.Id == id);
+                var prompt = request.Retry ? null : request.Prompt ?? Prompt(panel, draft.Placements.Single(item => item.PanelId == id));
+                return new StudioGenerationCommand(Guid.NewGuid(), number, board.Revision + index,
+                    request.Retry, prompt, request.SourceVersionId);
+            }).ToArray();
+        }
+        var proposal = new StudioGenerationProposal(proposalId, context.ProjectId, ChangeRisk.Paid,
+            request.Scope, ids, ids.Length, request.Reason.Trim(), expected, InputVersion(project),
+            "Proposed", generationId, revision, commands, budget, clock.GetUtcNow());
+        Stage(project, journal.Append(proposal).ToArray());
+        await SaveAsync(project, token);
+        return proposal;
+    }
+
+    public async Task<IReadOnlyList<StudioGenerationStatus>> ReadAsync(StudioSessionContext context, CancellationToken token)
+    {
+        var project = await FindAsync(context, token);
+        var results = new List<StudioGenerationStatus>();
+        foreach (var proposal in ReadJournal(project))
+            results.Add(await StatusAsync(context, project, proposal, token));
+        return results;
+    }
+
+    public async Task<StudioGenerationStatus> ConfirmAsync(StudioSessionContext context, Guid id, CancellationToken token)
+    {
+        var project = await FindAsync(context, token);
+        var proposal = Find(project, id);
+        // A retry is strictly observational, including after a lost dispatch/response.
+        if (proposal.ConfirmedAt is not null) return await StatusAsync(context, project, proposal, token);
+        await EnsureCurrentAsync(project, proposal, token);
+        if (proposal.State != "Proposed") throw new StudioConflictException("generation_proposal_stale");
+        if (BoardSubmissionLease.IsActive(project, clock.GetUtcNow()))
+            throw new StudioConflictException("submission_active");
+        if (proposal.Scope == "panels")
+        {
+            var board = await gateway.ReadAsync(context, proposal.GenerationId, token) ?? throw new StudioNotFoundException();
+            if (board.Revision != proposal.BoardRevision) throw new StudioConflictException("generation_board_changed");
+            EnsureBoardInputs(project, board, proposal.PanelIds);
+            EnsureEditable(board);
+            CheckBudget(board.Budget, proposal.Images);
+        }
+        proposal = proposal with { State = "Confirmed", ConfirmedAt = clock.GetUtcNow(),
+            Commands = proposal.Commands.Select((command, index) => index == 0
+                ? command with { ReservedAt = clock.GetUtcNow() } : command).ToArray() };
+        Replace(project, proposal);
+        await SaveAsync(project, token);
+        await DispatchAsync(context, project, proposal, proposal.Commands.FirstOrDefault(), token);
+        return await StatusAsync(context, project, proposal, token);
+    }
+
+    public async Task<StudioGenerationStatus> AdvanceAsync(StudioSessionContext context, Guid id, CancellationToken token)
+    {
+        var project = await FindAsync(context, token);
+        var proposal = Find(project, id);
+        if (proposal.ConfirmedAt is null) throw new StudioConflictException("generation_consent_required");
+        var status = await StatusAsync(context, project, proposal, token);
+        if (status.Status == "Stale") throw new StudioConflictException(status.Detail ?? "generation_proposal_stale");
+        if (proposal.Scope != "panels" || status.Status != "AwaitingNextPanel") return status;
+        await EnsureCurrentAsync(project, proposal, token);
+        var next = proposal.Commands.First(command => command.ReservedAt is null);
+        var board = status.Generation!;
+        if (board.Revision != next.ExpectedRevision) throw new StudioConflictException("generation_board_changed");
+        EnsureEditable(board);
+        CheckBudget(board.Budget, 1);
+        proposal = proposal with { Commands = proposal.Commands.Select(command => command.Id == next.Id
+            ? command with { ReservedAt = clock.GetUtcNow() } : command).ToArray() };
+        Replace(project, proposal);
+        // The project ETag arbitrates concurrent progress calls before this one attempt is invoked.
+        await SaveAsync(project, token);
+        await DispatchAsync(context, project, proposal, next, token);
+        return await StatusAsync(context, project, proposal, token);
+    }
+
+    private async Task DispatchAsync(StudioSessionContext context, ProjectDocument project,
+        StudioGenerationProposal proposal, StudioGenerationCommand? command, CancellationToken token)
+    {
+        try
+        {
+            if (command is null) await gateway.StartBoardAsync(context, project, proposal, token);
+            else await gateway.StartPanelAsync(context, proposal, command, token);
+        }
+        catch (Exception error) when (error is not StudioScopeViolationException)
+        {
+            logger.LogWarning("Studio generation dispatch is unconfirmed ({SafeErrorCode}); reserved operations are never replayed.",
+                error.GetType().Name);
+            throw new StudioConflictException("generation_dispatch_unconfirmed");
+        }
+    }
+
+    private async Task<StudioGenerationStatus> StatusAsync(StudioSessionContext context, ProjectDocument project,
+        StudioGenerationProposal proposal, CancellationToken token)
+    {
+        if (proposal.ConfirmedAt is null)
+        {
+            var existing = proposal.Scope == "panels" ? await gateway.ReadAsync(context, proposal.GenerationId, token) : null;
+            return new(proposal, proposal.InputVersion == InputVersion(project) &&
+                (proposal.Scope != "panels" || existing?.Revision == proposal.BoardRevision) ? proposal.State : "Stale", existing);
+        }
+        var board = await gateway.ReadAsync(context, proposal.GenerationId, token);
+        if (board is null) return new(proposal, "DispatchUnconfirmed", null, "No correlated board is confirmed. No operation will be replayed.");
+        if (proposal.Scope == "board")
+            return new(proposal, BoardStatus(board), board);
+        var reserved = proposal.Commands.Where(command => command.ReservedAt is not null).ToArray();
+        var versions = reserved.Select(command => board.Panels.SingleOrDefault(panel => panel.Number == command.PanelNumber)?
+            .Versions?.SingleOrDefault(version => version.Id == command.Id.ToString("D"))).ToArray();
+        if (versions.Any(version => version is null))
+            return new(proposal, "DispatchUnconfirmed", board, "A reserved attempt has no confirmed result. No resend is allowed.");
+        if (versions.Any(version => version!.Status is PanelGenerationStatus.Pending or PanelGenerationStatus.Processing))
+            return new(proposal, board.Status == GenerationStatus.Processing ? "Running" : "Queued", board);
+        if (proposal.Commands.Any(command => command.ReservedAt is null))
+        {
+            if (proposal.InputVersion != InputVersion(project))
+                return new(proposal, "Stale", board, "generation_proposal_stale");
+            if (board.Revision != proposal.Commands.First(command => command.ReservedAt is null).ExpectedRevision)
+                return new(proposal, "Stale", board, "generation_board_changed");
+            return new(proposal, "AwaitingNextPanel", board);
+        }
+        var failed = versions.Count(version => version!.Status == PanelGenerationStatus.Failed);
+        return new(proposal, failed == 0 ? "Completed" : failed == versions.Length ? "Failed" : "PartiallyFailed", board);
+    }
+
+    public static object JobCard(StudioGenerationStatus status) => new
+    {
+        generationProposalId = status.Proposal.Id, generationId = status.Proposal.GenerationId,
+        status = status.Status, images = status.Proposal.Images,
+        completed = status.Proposal.Scope == "board" ? status.Generation?.CompletedPanelCount ?? 0 :
+            status.Proposal.Commands.Count(command => status.Generation?.Panels.SelectMany(panel => panel.Versions ?? [])
+                .Any(version => version.Id == command.Id.ToString("D") && version.Status == PanelGenerationStatus.Completed) == true),
+        failed = status.Proposal.Scope == "board" ? status.Generation?.FailedPanelCount ?? 0 :
+            status.Proposal.Commands.Count(command => status.Generation?.Panels.SelectMany(panel => panel.Versions ?? [])
+                .Any(version => version.Id == command.Id.ToString("D") && version.Status == PanelGenerationStatus.Failed) == true),
+        budget = status.Generation?.Budget ?? status.Proposal.Budget
+    };
+
+    private static string BoardStatus(GenerationResponse board) => board.Status switch
+    {
+        GenerationStatus.Pending => "Queued", GenerationStatus.Processing => "Running",
+        GenerationStatus.Canceled => "Canceled",
+        _ when board.FailedPanelCount > 0 && board.CompletedPanelCount > 0 => "PartiallyFailed",
+        GenerationStatus.Completed => "Completed", _ => "Failed"
+    };
+
+    private static void Validate(StudioGenerationRequest request)
+    {
+        if (request.Scope is not ("board" or "panels") || request.PanelIds is not { Length: <= 8 } ||
+            request.PanelIds.Any(id => id == Guid.Empty) || request.PanelIds.Distinct().Count() != request.PanelIds.Length ||
+            string.IsNullOrWhiteSpace(request.Reason) || request.Reason.Length > 480 ||
+            request.Scope == "board" && (request.PanelIds.Length != 0 || request.GenerationId is not null ||
+                request.Retry || request.Prompt is not null || request.SourceVersionId is not null) ||
+            request.Scope == "panels" && request.PanelIds.Length == 0 ||
+            (request.Retry || request.Prompt is not null || request.SourceVersionId is not null) && request.PanelIds.Length != 1 ||
+            request.Retry && request.Prompt is not null ||
+            request.Prompt is not null && (string.IsNullOrWhiteSpace(request.Prompt) || request.Prompt.Trim().Length > 4000) ||
+            !request.Retry && request.SourceVersionId is not null)
+            throw new ArgumentException("Choose a whole board or one to eight distinct saved panels with a reason.");
+    }
+
+    private static void EnsureEditable(GenerationResponse board)
+    {
+        if (!board.CanEditPanels || board.Status is GenerationStatus.Pending or GenerationStatus.Processing or GenerationStatus.Canceled)
+            throw new StudioConflictException("generation_board_not_editable");
+    }
+
+    private void CheckBudget(GenerationRunBudget? budget, int count)
+    {
+        if (budget is null) throw new StudioConflictException("generation_budget_unknown");
+        if (budget.StopReason is not null || budget.Deadline <= clock.GetUtcNow() ||
+            budget.ReservedAttempts + count > budget.MaxAttempts || budget.ReservedModelCalls + count > budget.MaxModelCalls)
+            throw new StudioConflictException("generation_budget_exhausted");
+    }
+
+    private static void EnsureBoardInputs(ProjectDocument project, GenerationResponse board, Guid[] ids)
+    {
+        if (board.Run?.StoryboardApproval is not { } approval ||
+            ids.Any(id => !approval.Placements.Any(item => item.PanelId == id)))
+            throw new StudioConflictException("generation_provenance_unknown");
+        var bible = VisualBibleStorage.Read(project);
+        // Panel attempts retain the board's visual references. Never imply that a changed look/cast was refreshed.
+        if ((board.Run.VisualBible?.Revision ?? 0) != bible.Revision ||
+            board.Characters.Any(character => !project.Characters.Any(current => current.Id == character.Id &&
+                current.Name == character.Name && current.References.Select(item => item.Id).Order()
+                    .SequenceEqual(character.References.Select(item => item.ReferenceId).Order()))))
+            throw new StudioConflictException("generation_visual_inputs_changed_create_board");
+        var panels = ComicScriptStorage.Read(project)!.Scenes.SelectMany(scene => scene.Panels).ToArray();
+        foreach (var id in ids)
+        {
+            var number = approval.Placements.OrderBy(item => item.Slot).Select((item, index) => (item.PanelId, Number: index + 1))
+                .Single(item => item.PanelId == id).Number;
+            var panel = panels.Single(item => item.Id == id);
+            if (!panel.Characters.Select(item => item.CharacterId).Order()
+                .SequenceEqual(board.Panels.Single(item => item.Number == number).CharacterIds.Order()))
+                throw new StudioConflictException("generation_visual_inputs_changed_create_board");
+        }
+    }
+
+    private static string Prompt(ComicScriptPanel panel, ComicStoryboardPlacement placement)
+    {
+        var visual = ComicStoryboardService.GetVisualSource(panel).Text;
+        if (string.IsNullOrWhiteSpace(visual)) throw new ArgumentException("Each panel needs a saved visual description.");
+        var prompt = string.Join("\n", new[] { visual, panel.Framing, placement.FramingNotes,
+            "Create artwork only. Do not draw dialogue, lettering, captions, speech bubbles, or other text." }
+            .Where(text => !string.IsNullOrWhiteSpace(text)));
+        return prompt.Length <= 4000 ? prompt : throw new ArgumentException("The saved panel prompt exceeds 4000 characters.");
+    }
+
+    private static string InputVersion(ProjectDocument project)
+    {
+        var draft = ComicStoryboardService.Read(project)?.Draft;
+        return StudioChangeData.Hash(new { project.Title, project.Context, project.ComicScriptJson,
+            project.VisualBibleJson, project.ComicContinuityJson, project.Characters,
+            Storyboard = draft is null ? null : draft with { Approval = null, SubmittedApprovalId = null } });
+    }
+
+    private async Task EnsureCurrentAsync(ProjectDocument project, StudioGenerationProposal proposal, CancellationToken token)
+    {
+        if (proposal.InputVersion == InputVersion(project)) return;
+        Replace(project, proposal with { State = "Stale" });
+        await SaveAsync(project, token);
+        throw new StudioConflictException("generation_proposal_stale");
+    }
+
+    private async Task<ProjectDocument> FindAsync(StudioSessionContext context, CancellationToken token)
+    {
+        var project = await store.FindAsync(context.OwnerId, context.ProjectId, token) ?? throw new StudioNotFoundException();
+        context.EnsureProject(project);
+        return project;
+    }
+
+    private async Task SaveAsync(ProjectDocument project, CancellationToken token)
+    {
+        try { await store.SaveAsync(project, token); }
+        catch (DbUpdateConcurrencyException) { store.Discard(); throw new StudioConflictException("generation_changed"); }
+    }
+
+    private static StudioGenerationProposal Find(ProjectDocument project, Guid id) =>
+        ReadJournal(project).SingleOrDefault(item => item.Id == id) ?? throw new StudioNotFoundException();
+
+    private static void Replace(ProjectDocument project, StudioGenerationProposal proposal) =>
+        Stage(project, ReadJournal(project).Select(item => item.Id == proposal.Id ? proposal : item).ToArray());
+
+    internal static IReadOnlyList<StudioGenerationProposal> ReadJournal(ProjectDocument project)
+    {
+        if (project.StudioGenerationJournalJson is not { } json) return [];
+        if (Encoding.UTF8.GetByteCount(json) > 256 * 1024) throw new InvalidDataException("Generation journal exceeds its limit.");
+        var saved = JsonSerializer.Deserialize<StudioGenerationJournal>(json, JsonSerializerOptions.Web);
+        if (saved is not { SchemaVersion: 1, Proposals.Count: <= 64 } ||
+            saved.Proposals.Any(item => !Valid(item, project.Id)) ||
+            saved.Proposals.Select(item => item.Id).Distinct().Count() != saved.Proposals.Count)
+            throw new InvalidDataException("Generation journal is invalid.");
+        return saved.Proposals;
+    }
+
+    private static void Stage(ProjectDocument project, IReadOnlyList<StudioGenerationProposal> journal)
+    {
+        if (journal.Any(item => !Valid(item, project.Id))) throw new ArgumentException("The generation proposal is invalid.");
+        var json = JsonSerializer.Serialize(new StudioGenerationJournal(1, journal), JsonSerializerOptions.Web);
+        // Leave space for every consent/dispatch timestamp; never evict a recovery association.
+        if (journal.Count > 64 || Encoding.UTF8.GetByteCount(json) + journal.Count * 1024 > 256 * 1024)
+            throw new StudioConflictException("generation_journal_full");
+        project.StudioGenerationJournalJson = json;
+    }
+
+    private static bool Valid(StudioGenerationProposal? item, string projectId)
+    {
+        if (item is null || item.Id == Guid.Empty || item.ProjectId.ToString("D") != projectId ||
+            item.Risk != ChangeRisk.Paid || item.GenerationId == Guid.Empty || item.InputVersion is not { Length: 64 } ||
+            item.Reason is not { Length: > 0 and <= 480 } || item.Scope is not ("board" or "panels") ||
+            item.PanelIds is not { Length: > 0 and <= 8 } || item.PanelIds.Any(id => id == Guid.Empty) ||
+            item.PanelIds.Distinct().Count() != item.PanelIds.Length || item.Images != item.PanelIds.Length ||
+            item.Expected is not { Script: > 0, VisualBible: >= 0, Storyboard: > 0, BookPlan: null } ||
+            item.Commands is not { Count: <= 8 } || item.Commands.Any(command => command is null) ||
+            item.State is not ("Proposed" or "Confirmed" or "Stale") ||
+            item.State == "Proposed" && item.ConfirmedAt is not null ||
+            item.State == "Confirmed" && item.ConfirmedAt is null)
+            return false;
+        if (item.Scope == "board") return item.Commands.Count == 0 && item.BoardRevision is null;
+        return item.BoardRevision is >= 0 && item.Commands.Count == item.Images &&
+            item.Commands.Select(command => command.Id).Distinct().Count() == item.Commands.Count &&
+            item.Commands.Select(command => command.PanelNumber).Distinct().Count() == item.Commands.Count &&
+            !item.Commands.SkipWhile(command => command.ReservedAt is not null).Any(command => command.ReservedAt is not null) &&
+            item.Commands.Select((command, index) => command is not null && command.Id != Guid.Empty &&
+                command.PanelNumber is >= 1 and <= 8 && command.ExpectedRevision == item.BoardRevision + index &&
+                (item.ConfirmedAt is not null || command.ReservedAt is null) &&
+                (command.Retry ? command.Prompt is null :
+                    !string.IsNullOrWhiteSpace(command.Prompt) && command.Prompt.Length <= 4000 && command.SourceVersionId is null))
+                .All(valid => valid);
+    }
+}

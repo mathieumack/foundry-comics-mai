@@ -1,0 +1,61 @@
+<article class="assistant-change" aria-labelledby="@HeadingId">
+    <h3 id="@HeadingId" tabindex="-1">@(Proposal.Scope == "board" ? "Nouvelle planche entière" : "Nouvelles tentatives de cases") · @Proposal.Images image(s)</h3>
+    <p>Payant · @Status.Status · @Proposal.Reason</p>
+    <p>Révisions prévues : scénario @Proposal.Expected.Script · bible @Proposal.Expected.VisualBible · storyboard @Proposal.Expected.Storyboard</p>
+    @if (Proposal.Scope == "panels")
+    { <p>Cases : @string.Join(", ", Proposal.Commands.Select(command => command.PanelNumber)). Les autres images et votre sélection sont conservées. Les entrées visuelles restent celles de la planche sauvegardée.</p> }
+    @if (Proposal.Commands.Count > 0)
+    {
+        <details>
+            <summary>Consignes du lot proposé</summary>
+            @foreach (var command in Proposal.Commands)
+            {
+                <p>Case @command.PanelNumber · @(command.Retry ? $"Reprise de la version {command.SourceVersionId?.ToString("D") ?? "originale"}, entrées figées" : "Nouvelle consigne")
+                    · révision de planche attendue @command.ExpectedRevision</p>
+                @if (command.Prompt is not null) { <p>@command.Prompt</p> }
+            }
+        </details>
+    }
+    @if (Status.Generation is not null)
+    { <p>@Completed terminée(s) · @Failed échec(s) / @Proposal.Images image(s) demandée(s). Les réussites partielles restent disponibles.</p> }
+    @if ((Status.Generation?.Budget ?? Proposal.Budget) is { } budget)
+    {
+        <p>Limites du parcours : @budget.ReservedModelCalls / @budget.MaxModelCalls appels réservés · @budget.ReservedAttempts / @budget.MaxAttempts tentatives réservées · @budget.MaxRetriesPerStage reprise(s) maximum par étape.
+            Échéance : @budget.Deadline.ToString("u"). @(budget.StopReason is null ? "" : $"Arrêt : {budget.StopReason}.")</p>
+        @if (!budget.HistoricalConsumptionKnown) { <p>Consommation historique inconnue.</p> }
+    }
+    else { <p>Budget inconnu. Aucune remise à zéro ni disponibilité de tentative n'est garantie.</p> }
+    <p>Les réservations ne sont pas une facture. Aucun coût ni délai de réalisation n'est promis. « Completed » ne vaut pas approbation éditoriale ; une image candidate n'est pas sélectionnée.</p>
+    @if (Status.Detail is not null) { <p>@Status.Detail</p> }
+    @if (Status.Status == "Proposed" && Proposal.ConfirmedAt is null && !VerifyOnly)
+    {
+        <p>Proposition uniquement : aucune image n'a été lancée. Votre confirmation approuve le storyboard après de nouvelles vérifications de révision et autorise ces @Proposal.Images image(s) payantes.</p>
+        <button type="button" class="btn primary" disabled="@Busy" @onclick="Confirm">Confirmer et générer @Proposal.Images image(s)</button>
+    }
+    else if (Status.Status == "Stale")
+    { <p>Proposition obsolète. Actualisez le projet puis demandez une nouvelle proposition ; ne confirmez pas celle-ci.</p> }
+    else if (Status.Status == "DispatchUnconfirmed" || VerifyOnly)
+    { <p>Envoi incertain. Vérification uniquement : ne relancez pas cette opération. Aucun renvoi ni nouvel identifiant de tentative.</p> }
+    else if (Status.Status == "AwaitingNextPanel")
+    {
+        <p>La case précédente est terminée. Le consentement sauvegardé couvre encore les cases restantes ; aucune nouvelle case ne démarre sur une simple lecture.</p>
+        <button type="button" class="btn" disabled="@Busy" @onclick="Continue">Continuer le lot déjà consenti</button>
+    }
+    <button type="button" class="btn" disabled="@Busy" @onclick="Verify">Vérifier l'état sans relancer</button>
+</article>
+
+@code {
+    [Parameter, EditorRequired] public StudioGenerationStatus Status { get; set; } = default!;
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public bool VerifyOnly { get; set; }
+    [Parameter] public EventCallback Confirm { get; set; }
+    [Parameter] public EventCallback Continue { get; set; }
+    [Parameter] public EventCallback Verify { get; set; }
+    private StudioGenerationProposal Proposal => Status.Proposal;
+    private string HeadingId => $"studio-generation-{Proposal.Id:N}";
+    private int Completed => Proposal.Scope == "board" ? Status.Generation?.CompletedPanelCount ?? 0 : Count(PanelGenerationStatus.Completed);
+    private int Failed => Proposal.Scope == "board" ? Status.Generation?.FailedPanelCount ?? 0 : Count(PanelGenerationStatus.Failed);
+    private int Count(PanelGenerationStatus state) => Proposal.Commands.Count(command =>
+        Status.Generation?.Panels.SelectMany(panel => panel.Versions ?? []).Any(version =>
+            version.Id == command.Id.ToString("D") && version.Status == state) == true);
+}

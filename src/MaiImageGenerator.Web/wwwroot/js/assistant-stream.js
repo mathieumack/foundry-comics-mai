@@ -79,3 +79,12 @@ export function focusChange(id) {
     if (history) history.open = true;
     heading.focus();
 }
+
+export function focusGeneration(id) {
+    if (!/^[a-f0-9]{32}$/i.test(id)) return;
+    const heading = document.getElementById(`studio-generation-${id}`);
+    if (!heading) return;
+    const history = heading.closest("details");
+    if (history) history.open = true;
+    heading.focus();
+}
