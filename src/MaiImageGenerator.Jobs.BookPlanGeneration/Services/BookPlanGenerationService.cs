@@ -133,6 +133,7 @@ public sealed class BookPlanGenerationService
             plan.Status = GenerationStatus.Completed;
             plan.Error = null;
             plan.ErrorCode = null;
+            plan.Revision = checked(plan.Revision + 1);
             project.UpdatedAt = DateTimeOffset.UtcNow;
             await OperationTelemetry.TrackAsync(_logger, "GenerateBookPlan", "PersistResult", "Database",
                 () => SavePlanAsync(project, CancellationToken.None), CancellationToken.None);
@@ -219,6 +220,7 @@ public sealed class BookPlanGenerationService
                     plan.Status = GenerationStatus.Completed;
                     plan.Error = null;
                     plan.ErrorCode = null;
+                    plan.Revision = checked(plan.Revision + 1);
                     capture.Complete();
                 }
                 catch (OperationCanceledException)

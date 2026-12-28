@@ -1,0 +1,22 @@
+{
+  "get_overview": [{"type":"object","properties":{},"required":[],"additionalProperties":false}],
+  "get_character": [{"type":"object","properties":{"characterId":{"type":"string","minLength":1,"maxLength":80}},"required":["characterId"],"additionalProperties":false}],
+  "get_book_chapter": [{"type":"object","properties":{"chapterId":{"type":"string","minLength":1,"maxLength":80}},"required":["chapterId"],"additionalProperties":false}],
+  "prepare_book": [{"type":"object","properties":{"idea":{"type":"string","minLength":1,"maxLength":2000}},"required":["idea"],"additionalProperties":false}],
+  "open_narration": [{"type":"object","properties":{"targetId":{"type":"string","minLength":1,"maxLength":80}},"required":["targetId"],"additionalProperties":false}],
+  "export": [{"type":"object","properties":{"format":{"enum":["epub"]}},"required":["format"],"additionalProperties":false}],
+  "propose_chapter_edit": [{"type":"object","properties":{"chapterId":{"type":"string","minLength":1,"maxLength":80},"before":{"type":"string","minLength":1,"maxLength":600},"after":{"type":"string","minLength":1,"maxLength":600}},"required":["chapterId","before","after"],"additionalProperties":false}],
+  "propose_chapter_plan": [{"type":"object","properties":{"chapterId":{"type":"string","minLength":1,"maxLength":80},"field":{"enum":["title","summary","characterEvents","continuity"]},"text":{"type":"string","minLength":1,"maxLength":600}},"required":["chapterId","field","text"],"additionalProperties":false}],
+  "propose_chapter_cast": [{"type":"object","properties":{"chapterId":{"type":"string","minLength":1,"maxLength":80},"characterIds":{"type":"array","maxItems":6,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":80}}},"required":["chapterId","characterIds"],"additionalProperties":false}],
+  "propose_character_change": [
+    {"type":"object","properties":{"operation":{"enum":["add"]},"name":{"type":"string","minLength":1,"maxLength":200}},"required":["operation","name"],"additionalProperties":false},
+    {"type":"object","properties":{"operation":{"enum":["rename"]},"characterId":{"type":"string","minLength":1,"maxLength":80},"name":{"type":"string","minLength":1,"maxLength":200}},"required":["operation","characterId","name"],"additionalProperties":false},
+    {"type":"object","properties":{"operation":{"enum":["remove"]},"characterId":{"type":"string","minLength":1,"maxLength":80}},"required":["operation","characterId"],"additionalProperties":false},
+    {"type":"object","properties":{"operation":{"enum":["link"]},"characterId":{"type":"string","minLength":1,"maxLength":80},"chapterId":{"type":"string","minLength":1,"maxLength":80},"linked":{"type":"boolean"}},"required":["operation","characterId","chapterId","linked"],"additionalProperties":false}
+  ],
+  "attach_reference": [{"type":"object","properties":{"characterId":{"type":"string","minLength":1,"maxLength":80},"uploadId":{"type":"string","minLength":1,"maxLength":80}},"required":["characterId","uploadId"],"additionalProperties":false}],
+  "request_generation": [
+    {"type":"object","properties":{"scope":{"enum":["book_chapter","book_prose"]},"panelIds":{"type":"array","maxItems":0},"chapterId":{"type":"string","minLength":1,"maxLength":80},"reason":{"type":"string","minLength":1,"maxLength":480}},"required":["scope","panelIds","chapterId","reason"],"additionalProperties":false},
+    {"type":"object","properties":{"scope":{"enum":["book_remaining"]},"panelIds":{"type":"array","maxItems":0},"chapterId":{"type":"null"},"reason":{"type":"string","minLength":1,"maxLength":480}},"required":["scope","panelIds","chapterId","reason"],"additionalProperties":false}
+  ]
+}

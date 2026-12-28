@@ -1,7 +1,20 @@
 <article class="assistant-change" aria-labelledby="@HeadingId">
-    <h3 id="@HeadingId" tabindex="-1">@(Proposal.Scope == "board" ? "Nouvelle planche entière" : "Nouvelles tentatives de cases") · @Proposal.Images image(s)</h3>
-    <p>Payant · @Status.Status · @Proposal.Reason</p>
-    <p>Révisions prévues : scénario @Proposal.Expected.Script · bible @Proposal.Expected.VisualBible · storyboard @Proposal.Expected.Storyboard</p>
+    <h3 id="@HeadingId" tabindex="-1">@Title · @Proposal.Images @(IsBook ? "opération(s)" : "image(s)")</h3>
+    <p>Payant · @Status.Status</p>
+    <p><strong>@(Proposal.Scope == "book_prose" ? "Consigne de réécriture enregistrée" : "Motif enregistré") :</strong> @Proposal.Reason</p>
+    @if (IsBook)
+    {
+        <p>Révision du plan prévue : @Proposal.Expected.BookPlan. Chapitres : @string.Join(", ", ChapterIds).</p>
+        <p>@(Proposal.Scope == "book_prose" ? "Réécriture complète du texte du chapitre." :
+            Proposal.Scope == "book_remaining" ? "Lot exact d’illustrations manquantes enregistré dans cette proposition." :
+            "Illustration du chapitre enregistrée dans cette proposition.") La lecture ne relance jamais une opération.</p>
+        @if (Proposal.Scope == "book_prose")
+        { <p>La consigne ci-dessus est transmise à la réécriture après votre confirmation, avec les révisions enregistrées.</p> }
+    }
+    else
+    {
+        <p>Révisions prévues : scénario @Proposal.Expected.Script · bible @Proposal.Expected.VisualBible · storyboard @Proposal.Expected.Storyboard</p>
+    }
     @if (Proposal.Scope == "panels")
     { <p>Cases : @string.Join(", ", Proposal.Commands.Select(command => command.PanelNumber)). Les autres images et votre sélection sont conservées. Les entrées visuelles restent celles de la planche sauvegardée.</p> }
     @if (Proposal.Commands.Count > 0)
@@ -16,21 +29,51 @@
             }
         </details>
     }
-    @if (Status.Generation is not null)
-    { <p>@Completed terminée(s) · @Failed échec(s) / @Proposal.Images image(s) demandée(s). Les réussites partielles restent disponibles.</p> }
+    @if (IsBook || Status.Generation is not null)
+    { <p>@Completed terminée(s) · @Failed échec(s) / @Proposal.Images @(Proposal.Scope == "book_prose" ? "réécriture(s)" : "image(s)") demandée(s). Les réussites partielles restent disponibles.</p> }
     @if ((Status.Generation?.Budget ?? Proposal.Budget) is { } budget)
     {
         <p>Limites du parcours : @budget.ReservedModelCalls / @budget.MaxModelCalls appels réservés · @budget.ReservedAttempts / @budget.MaxAttempts tentatives réservées · @budget.MaxRetriesPerStage reprise(s) maximum par étape.
             Échéance : @budget.Deadline.ToString("u"). @(budget.StopReason is null ? "" : $"Arrêt : {budget.StopReason}.")</p>
         @if (!budget.HistoricalConsumptionKnown) { <p>Consommation historique inconnue.</p> }
     }
+    else if (IsBook)
+    { <p>Le livre utilise les contrôles d’exécution existants. Aucun coût ni quota supplémentaire n’est estimé ici.</p> }
     else { <p>Budget inconnu. Aucune remise à zéro ni disponibilité de tentative n'est garantie.</p> }
-    <p>Les réservations ne sont pas une facture. Aucun coût ni délai de réalisation n'est promis. « Completed » ne vaut pas approbation éditoriale ; une image candidate n'est pas sélectionnée.</p>
+    <p>Les réservations ne sont pas une facture. Aucun coût ni délai de réalisation n'est promis. « Completed » ne vaut pas approbation éditoriale.</p>
+    @if (IsBook)
+    {
+        <p>En cas de réussite, @(Proposal.Scope == "book_prose"
+            ? "la réécriture remplace le texte enregistré du chapitre, sans modifier son illustration."
+            : Proposal.Scope == "book_remaining"
+                ? "chaque illustration est enregistrée pour les seuls chapitres enregistrés dans ce lot."
+                : "la génération remplace l’illustration enregistrée du chapitre.")
+            Ce parcours ne propose ni sélection de candidat ni Annuler ; aucune restauration de version n’est disponible ici. Une lecture ou une vérification ne lance rien.</p>
+    }
+    else
+    {
+        <p>Une génération ne choisit pas une nouvelle version pour vous ; une image candidate n'est pas sélectionnée.
+            Votre sélection actuelle est conservée. Conservez ou restaurez explicitement vos versions dans les contrôles de chaque case.</p>
+    }
     @if (Status.Detail is not null) { <p>@Status.Detail</p> }
     @if (Status.Status == "Proposed" && Proposal.ConfirmedAt is null && !VerifyOnly)
     {
-        <p>Proposition uniquement : aucune image n'a été lancée. Votre confirmation approuve le storyboard après de nouvelles vérifications de révision et autorise ces @Proposal.Images image(s) payantes.</p>
-        <button type="button" class="btn primary" disabled="@Busy" @onclick="Confirm">Confirmer et générer @Proposal.Images image(s)</button>
+        <p>Proposition uniquement : aucune opération payante n’a démarré.</p>
+        @if (Proposal.Scope == "board")
+        {
+            <p>Confirmer approuve le storyboard et le scénario aux révisions prévues ci-dessus, puis lance une nouvelle planche entière de @Proposal.Images image(s).
+                Les planches et versions déjà enregistrées sont conservées.</p>
+        }
+        else if (Proposal.Scope == "panels")
+        {
+            <p>Confirmer autorise @Proposal.Images nouvelle(s) tentative(s) pour les seules cases indiquées ci-dessus, après vérification des révisions. Votre sélection actuelle est conservée.</p>
+        }
+        else if (IsBook)
+        {
+            <p>Confirmer autorise @Proposal.Images @(Proposal.Scope == "book_prose" ? "réécriture(s) complète(s)" : "illustration(s)")
+                pour les chapitres indiqués ci-dessus, après vérification de la révision du plan. Ce consentement n’approuve pas un storyboard de BD.</p>
+        }
+        <button type="button" class="btn primary" disabled="@Busy" @onclick="Confirm">Confirmer et lancer</button>
     }
     else if (Status.Status == "Stale")
     { <p>Proposition obsolète. Actualisez le projet puis demandez une nouvelle proposition ; ne confirmez pas celle-ci.</p> }
@@ -52,9 +95,20 @@
     [Parameter] public EventCallback Continue { get; set; }
     [Parameter] public EventCallback Verify { get; set; }
     private StudioGenerationProposal Proposal => Status.Proposal;
+    private bool IsBook => Proposal.Scope.StartsWith("book_", StringComparison.Ordinal);
+    private IEnumerable<string> ChapterIds => Proposal.ChapterIds ?? (Proposal.ChapterId is { } chapterId ? [chapterId] : []);
+    private string Title => Proposal.Scope switch
+    {
+        "board" => "Nouvelle planche entière",
+        "panels" => "Nouvelles tentatives de cases",
+        "book_prose" => "Réécriture complète du chapitre",
+        "book_remaining" => "Illustrations restantes du livre",
+        "book_chapter" => "Illustration du chapitre",
+        _ => "Opération de génération"
+    };
     private string HeadingId => $"studio-generation-{Proposal.Id:N}";
-    private int Completed => Proposal.Scope == "board" ? Status.Generation?.CompletedPanelCount ?? 0 : Count(PanelGenerationStatus.Completed);
-    private int Failed => Proposal.Scope == "board" ? Status.Generation?.FailedPanelCount ?? 0 : Count(PanelGenerationStatus.Failed);
+    private int Completed => IsBook ? Status.Completed : Proposal.Scope == "board" ? Status.Generation?.CompletedPanelCount ?? 0 : Count(PanelGenerationStatus.Completed);
+    private int Failed => IsBook ? Status.Failed : Proposal.Scope == "board" ? Status.Generation?.FailedPanelCount ?? 0 : Count(PanelGenerationStatus.Failed);
     private int Count(PanelGenerationStatus state) => Proposal.Commands.Count(command =>
         Status.Generation?.Panels.SelectMany(panel => panel.Versions ?? []).Any(version =>
             version.Id == command.Id.ToString("D") && version.Status == state) == true);

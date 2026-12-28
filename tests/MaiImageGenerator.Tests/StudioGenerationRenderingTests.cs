@@ -31,6 +31,58 @@ public sealed class StudioGenerationRenderingTests
     private static readonly DateTimeOffset Now = DateTimeOffset.Parse("2026-12-28T08:00:00Z");
     private static GenerationRunBudget Budget => new(1, 10, 12, 1, Now.AddDays(1), 3, 4, null, []);
 
+    [Theory]
+    [InlineData("board", "Confirmer approuve le storyboard", "2 image(s)")]
+    [InlineData("panels", "Votre sélection actuelle est conservée", "Cases : 1, 2")]
+    [InlineData("book_prose", "remplace le texte enregistré", "chapter-one")]
+    [InlineData("book_chapter", "remplace l’illustration enregistrée", "chapter-one")]
+    [InlineData("book_remaining", "chapitres enregistrés dans ce lot", "chapter-two")]
+    public async Task GenerationConsent_ExplainsOperationSpecificApprovalReplacementAndTargets(string scope, string consent, string target)
+    {
+        await using var fixture = new Fixture();
+        var status = Status(panels: scope == "panels");
+        status = status with { Proposal = status.Proposal with
+        {
+            Scope = scope, ChapterId = scope == "book_remaining" ? null : "chapter-one",
+            ChapterIds = scope == "book_remaining" ? ["chapter-one", "chapter-two"] : ["chapter-one"],
+            Expected = status.Proposal.Expected with { BookPlan = 7 }
+        } };
+        var root = await fixture.RenderCard(status);
+        var html = await fixture.Html(root);
+        Assert.Contains(consent, html);
+        Assert.Contains(target, html);
+        Assert.Contains("ne vaut pas approbation éditoriale", html);
+        Assert.Contains("ne sont pas une facture", html);
+        if (scope.StartsWith("book_", StringComparison.Ordinal))
+        {
+            Assert.DoesNotContain("une image candidate n'est pas sélectionnée", html);
+            Assert.DoesNotContain("Confirmer approuve le storyboard", html);
+            Assert.Contains("aucune restauration de version", html);
+        }
+        else Assert.Contains("une image candidate n'est pas sélectionnée", html);
+    }
+
+    [Theory]
+    [InlineData("book_prose", "réécriture(s)")]
+    [InlineData("book_remaining", "image(s)")]
+    public async Task BookGenerationCard_DisplaysAuthoritativeCountsAndRewriteGuidance(string scope, string unit)
+    {
+        await using var fixture = new Fixture();
+        var status = Status("PartiallyFailed") with { Generation = null, Completed = 1, Failed = 1 };
+        status = status with { Proposal = status.Proposal with { Scope = scope, ChapterIds = ["chapter-one", "chapter-two"],
+            Reason = "Keep the ending; use shorter sentences.", Budget = null } };
+        var root = await fixture.RenderCard(status);
+        var html = await fixture.Html(root);
+        Assert.Contains($"1 terminée(s) · 1 échec(s) / 2 {unit} demandée(s)", html);
+        Assert.Contains("Keep the ending; use shorter sentences.", html);
+        if (scope == "book_prose")
+        {
+            Assert.Contains("Consigne de réécriture enregistrée", html);
+            Assert.Contains("transmise à la réécriture après votre confirmation", html);
+        }
+        Assert.DoesNotContain("une image candidate n'est pas sélectionnée", html);
+    }
+
     [Fact]
     public async Task PersistedProposal_IsOnlyIntent_UntilNativeAuthorConfirmation()
     {
@@ -38,7 +90,7 @@ public sealed class StudioGenerationRenderingTests
         fixture.Api.Statuses.Add(Status());
         var root = await fixture.Render();
         var html = await fixture.Html(root);
-        Assert.Contains("Confirmer et générer 2 image(s)", html);
+        Assert.Contains("Confirmer et lancer", html);
         Assert.Contains("Payant · Proposed", html);
         Assert.Contains("3 / 10 appels réservés", html);
         Assert.Contains("4 / 12 tentatives réservées", html);
@@ -135,7 +187,7 @@ public sealed class StudioGenerationRenderingTests
         fixture.Api.Statuses.Add(Status(state));
         var root = await fixture.Render();
         Assert.Contains(expected, await fixture.Html(root));
-        Assert.DoesNotContain("Confirmer et générer", await fixture.Html(root));
+        Assert.DoesNotContain("Confirmer et lancer", await fixture.Html(root));
         await fixture.Call("GenerationCommandAsync", fixture.Api.Statuses[0].Proposal.Id, false);
         await fixture.OnUi(() => fixture.Card.Verify.InvokeAsync());
         Assert.Empty(fixture.Api.Writes);
@@ -155,7 +207,7 @@ public sealed class StudioGenerationRenderingTests
         Assert.Single(fixture.Api.Writes);
         var html = await fixture.Html(root);
         Assert.Contains("Vérification uniquement", html);
-        Assert.DoesNotContain("Confirmer et générer", html);
+        Assert.DoesNotContain("Confirmer et lancer", html);
     }
 
     [Fact]
@@ -245,7 +297,7 @@ public sealed class StudioGenerationRenderingTests
         Assert.Equal("panels", reformulate.Body!.Value.GetProperty("scope").GetString());
         Assert.Equal(PanelId, reformulate.Body.Value.GetProperty("panelIds")[0].GetGuid());
         Assert.Equal("New saved scene prompt", reformulate.Body.Value.GetProperty("prompt").GetString());
-        Assert.Contains("Confirmer et générer 1 image(s)", await fixture.Html(root));
+        Assert.Contains("Confirmer et lancer", await fixture.Html(root));
         Assert.Equal(Guid.Empty.ToString("D"), fixture.Api.Board.Panels[0].SelectedVersionId);
         await fixture.OnUi(() => fixture.Panel.Propose.InvokeAsync(new(1, true, SourceVersionId: CandidateId)));
         Assert.Equal(2, fixture.Api.Writes.Count);
@@ -267,7 +319,7 @@ public sealed class StudioGenerationRenderingTests
         Assert.EndsWith("/apply", fixture.Api.Writes[0].Path);
         Assert.EndsWith("/generation-proposals", fixture.Api.Writes[1].Path);
         Assert.Equal("board", fixture.Api.Writes[1].Body!.Value.GetProperty("scope").GetString());
-        Assert.Contains("Confirmer et générer 2 image(s)", await fixture.Html(root));
+        Assert.Contains("Confirmer et lancer", await fixture.Html(root));
         Assert.DoesNotContain(fixture.Api.Writes, write => write.Path.Contains("confirm-generation"));
     }
 
@@ -335,7 +387,7 @@ public sealed class StudioGenerationRenderingTests
             await fixture.Until(() => Task.FromResult(fixture.Field("artworkCancellation") is CancellationTokenSource));
             var oldRefresh = ((CancellationTokenSource)fixture.Field("artworkCancellation")!).Token;
             await fixture.Set("boardImage", "data:image/png;base64,OLD");
-            await fixture.Until(async () => (await fixture.Html(root)).Contains("Confirmer et générer"));
+            await fixture.Until(async () => (await fixture.Html(root)).Contains("Confirmer et lancer"));
             // An unrelated board is newer than both the old board and this proposal's result.
             var newest = CreateBoard() with { GenerationId = Guid.NewGuid(), Title = "Unrelated newest board", CreatedAt = Now.AddDays(1) };
             fixture.Api.OtherBoards.Add(newest);
@@ -543,6 +595,9 @@ public sealed class StudioGenerationRenderingTests
         private static ParameterView Parameters => ParameterView.FromDictionary(new Dictionary<string, object?>
         { [nameof(AssistantStudio.ProjectId)] = ProjectId });
         public Task<HtmlRootComponent> Render() => renderer.Dispatcher.InvokeAsync(() => renderer.RenderComponentAsync<AssistantStudio>(Parameters));
+        public Task<HtmlRootComponent> RenderCard(StudioGenerationStatus status) => renderer.Dispatcher.InvokeAsync(() =>
+            renderer.RenderComponentAsync<StudioGenerationCard>(ParameterView.FromDictionary(new Dictionary<string, object?>
+            { [nameof(StudioGenerationCard.Status)] = status })));
         public Task<HtmlRootComponent> BeginRender() => renderer.Dispatcher.InvokeAsync(() => renderer.BeginRenderingComponent<AssistantStudio>(Parameters));
         public Task OnUi(Func<Task> action) => renderer.Dispatcher.InvokeAsync(action);
         public Task CloseDialog(bool value) => renderer.Dispatcher.InvokeAsync(() => services.GetRequiredService<DialogService>().Close(value));
@@ -553,7 +608,8 @@ public sealed class StudioGenerationRenderingTests
             typeof(AssistantStudio).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(Component, value));
         public Task<string> Html(HtmlRootComponent root) => renderer.Dispatcher.InvokeAsync(() =>
         {
-            typeof(ComponentBase).GetMethod("StateHasChanged", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(Component, null);
+            if (activator.Items.OfType<AssistantStudio>().FirstOrDefault() is { } studio)
+                typeof(ComponentBase).GetMethod("StateHasChanged", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(studio, null);
             return WebUtility.HtmlDecode(root.ToHtmlString());
         });
         public object? Field(string name) => typeof(AssistantStudio).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(Component);

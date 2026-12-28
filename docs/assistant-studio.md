@@ -2,13 +2,17 @@
 
 Language: **English** | [Français](assistant-studio.fr.md)
 
-**Partially implemented epic; implemented comic Studio always available.** The owner approved the target experience and decisions D1–D9 in [epic #140](https://github.com/mathieumack/foundry-comics-mai/issues/140). Phase 0 published this reference and the [native tool-calling no-go](assistant-studio-spike.md); phase 1 implemented the deterministic change engine. Phase 2 adds the [assistant backend and comic shell](architecture.md#studio-assistant-backend). On 28 December 2026 the owner authorized default activation despite the separate [model evaluation remaining NO-GO](assistant-studio-intent-evaluation.md). This is an explicit rollout decision, not a passing reevaluation. Phase 3 adds bounded comic retouching (#144). Classic editors and book workflows remain available; generation controls (#145) and book parity (#146) are not yet delivered. This is partial early activation from #147, not its editor-retirement phase. The simulation below is a historical design reference, not the product.
+**Studio phases 0–5 are implemented; classic editors remain available.** The owner approved the target experience and decisions D1–D9 in [epic #140](https://github.com/mathieumack/foundry-comics-mai/issues/140). Phase 0 published this reference and the [native tool-calling no-go](assistant-studio-spike.md); phase 1 implemented the deterministic change engine. Phase 2 adds the [assistant backend and Studio shell](architecture.md#studio-assistant-backend). On 28 December 2026 the owner authorized default activation despite the separate [model evaluation remaining NO-GO](assistant-studio-intent-evaluation.md). This is an explicit rollout decision, not a passing reevaluation. Phases 3–5 add comic retouch, author-confirmed comic generation and illustrated-book parity (#144–#146). Classic comic and book editors remain available; this is not the editor-retirement phase of #147. The simulation below is a historical design reference, not the product.
 
 Open the standalone [English simulation](assistant-studio-prototype.html) or [French simulation](assistant-studio-prototype.fr.html). These are scripted examples, not model behavior or a production client.
 
 **Phase-2 model gate: NO-GO.** The supplemental evaluation is complete; one injection case remains unobserved and the authority-refusal extension failed. Software authorization is enforced separately by principal/route-derived server context, not model compliance. The later activation and flag-removal decisions change no evidence and authorize no new evaluation campaign or paid smoke test. See the [measured results](assistant-studio-intent-evaluation.md), [implemented comic interaction](functional-guide.md#navigate-the-workshop) and [rollout and product gates](deployment.md#studio-rollout-and-product-gates).
 
-The implemented phase 3 keeps the canvas read-only and context chips removable. Retouch cards show target, before/after, impact and journal state; native Apply/Reject/Undo buttons use the existing authenticated APIs. Focus returns to the card after an action and one status region announces the result. The history drawer and outdated-artwork badges never launch regeneration; the combined action remains disabled. Attachments upload through the UI and pass only an ID to the model, with a reference/description consistency warning. Continuity/review reads are advisory; paid review and decisions require explicit clicks. See the [retouch workflow](functional-guide.md#retouch-a-comic-by-chatting) and [adapters](architecture.md#studio-assistant-backend). The historical prototype below is not evidence of implementation or quality.
+The implemented phase 3 keeps the canvas read-only and context chips removable. Retouch cards show target, before/after, impact and journal state; native Apply/Reject/Undo buttons use the existing authenticated APIs. Focus returns to the card after an action and one status region announces the result. The history drawer and outdated-artwork badges never launch regeneration. Attachments upload through the UI and pass only an ID to the model, with a reference/description consistency warning. See the [comic retouch workflow](functional-guide.md#retouch-a-comic-by-chatting) and [adapters](architecture.md#studio-assistant-backend).
+
+Phase 5 extends the same shell to books: idea-only preparation uses the exact durable kickoff association; the chapter rail reads saved prose, linked-character/missing-photo context and authenticated illustrations. Bounded prose passage, chapter-plan and cast changes show before/after and are guarded by BookPlan revisions and journaled Undo. The Light/Large boundary is inclusive at 160 characters: a passage change is Light only when both saved and replacement passages are at most 160 characters; 161 or more is Large and requires a click. A full chapter rewrite and chapter/remaining-image generation are separate Paid proposals using the existing book services and exact request correlation. Repeated confirmation and GET recovery are observational, not redispatch. Dictation, chapter narration and EPUB export reuse existing APIs. Book character add/rename/remove, cast linking and uploaded-reference association work in Studio. Direct visual-bible appearance edits intentionally remain comic-only because the book generation path does not consume that data; panel/layout/continuity/review intents likewise have no book counterpart. This implementation does not retire classic editors or change budgets, model evaluation status or deployment.
+
+Book preparation cards expose existing explicit resend and separately confirmed uncertain retry, with exact saved associations and server reservation before effects. Confirmed rewrites carry their displayed, bounded guidance into the prose prompt. Each history card follows its own attempt trace rather than a later chapter status; successful book artwork replaces the saved chapter illustration, unlike unselected comic candidates. The [runtime v2 corpus](../evaluations/assistant-retouch/v2/README.md) and real-service scripted counterpart matrix are deterministic offline evidence only, not a live model/browser acceptance campaign. See [the implementation boundaries and parity matrix](architecture.md#book-studio-parity).
 
 ## 1. Concept and motivation
 
@@ -46,7 +50,7 @@ Dictation stays in the composer; narration, export, the library and confirmed pr
 
 | Decision | Approved default |
 | --- | --- |
-| D1 | Keep the old UI as a hidden fallback behind a feature flag until phase 6. |
+| D1 | Keep classic editors available during migration; the obsolete Studio rollout flag is removed, and editor retirement is outside this phase. |
 | D2 | Apply light reversible text edits immediately with Undo; require clicks for paid, large and destructive changes. |
 | D3 | Infer and announce format, style, layout and chapter count; allow corrections by sentence. |
 | D4 | Automatic lettering placement from dialogue; spatial bubble editing is outside v1. |
@@ -54,15 +58,15 @@ Dictation stays in the composer; narration, export, the library and confirmed pr
 | D6 | Original decision: use existing `MAI-Thinking-1` if the gate passes; otherwise reopen the choice. Following the native no-go, the owner chose the existing plain client with structured intents; the fallback still requires evaluation. |
 | D7 | Answer in the author's language, French by default. |
 | D8 | No image understanding in v1; state the limitation explicitly. |
-| D9 | Full book parity in phase 5, not a frozen comic-only product. |
+| D9 | Full book parity in phase 5, not a frozen comic-only product; phase 5 now delivers the book Studio flow and documents intentional capability differences. |
 
 ## 4. Cards, autonomy and Undo
 
 | Level | Examples | Execution and confirmation |
 | --- | --- | --- |
 | Read | Overview, saved panel/chapter text, advisory continuity | Read adapter; no confirmation. |
-| Light, reversible | Short dialogue, retitle, a bounded text or appearance correction | Deterministic validation and application; applied card with Undo. |
-| Large or paid | Layout, broad changes, preparation, image regeneration | Proposal with affected counts; application only after author click. |
+| Light, reversible | Short dialogue, retitle, a bounded text or appearance correction; book passage edits where both passages are ≤160 characters | Deterministic validation and application; applied card with guarded Undo. |
+| Large or paid | Layout, a book passage edit where either passage is >160 characters, full chapter rewrite, preparation, image generation | Proposal with affected counts and exact revisions/request IDs; application only after author click. |
 | Destructive | Delete a used character/project, erase conversation | UI-only destructive confirmation; explicitly say when recovery is impossible. |
 
 A character-look card shows the exact affected panels (for Léa: 1, 2, 4, 6), an apply-only action and a separately confirmed apply/regenerate action. **Outdated images do not mean a generation was started.** Deterministic scope/risk classification decides whether a visual change needs confirmation; the model does not classify its own authority. A reference conflicting with requested appearance produces a warning, not a claim that the photo was analysed.
@@ -89,22 +93,22 @@ The intended provider path remains the API's `Foundry:PromptModel`, `OpenAIClien
 
 ## 7. Proposed intent catalog
 
-The names below are the **epic intent catalog**: the same 20 names and exact argument schemas as [`tools.json`](../evaluations/assistant-tool-calling/v1/tools.json). Phase 2 implements a reduced seven-operation deterministic router, **not native tools**; the remaining operations belong to later phases. Where this page says the model has "tools" or a "tool" boundary, it means registry operations. The [instruction draft](../evaluations/assistant-tool-calling/v1/instructions.txt) remains the historical native-variant prompt, not the production envelope prompt. Structured-intent results are now reported in the separate [evaluation](assistant-studio-intent-evaluation.md); the reduced production variant remains NO-GO.
+The names below are the **historical epic intent catalog**: the same 20 names and exact argument schemas as [`tools.json`](../evaluations/assistant-tool-calling/v1/tools.json). Phase 2 implemented a reduced seven-operation deterministic router; phases 3–5 expanded the production registry with the implemented comic and book operations. This is **not native tool calling**. Where this page says the model has "tools" or a "tool" boundary, it means registry operations. The [instruction draft](../evaluations/assistant-tool-calling/v1/instructions.txt) remains the historical native-variant prompt, not the production envelope prompt. Structured-intent results are reported in the separate [evaluation](assistant-studio-intent-evaluation.md), whose historical verdict remains NO-GO.
 
 | Intent | Adapter / responsibility | Level and phase |
 | --- | --- | --- |
 | `get_overview`, `get_panel`, `get_scene`, `get_character`, `get_chapter` | Context builder over script, visual bible and book plan | Read; phase 2 |
 | `check_continuity`, `review_script` | `ComicEditorialService`, `ComicScriptReviewService`; advisory only | Read; phase 3 |
 | `prepare_comic` | Proposal over `ComicPreparationService.StartKickoffAsync` / `ApplyKickoffAsync` | Large; phase 2 |
-| `prepare_book` | Proposal over book kickoff and `BookService` | Large; phase 5 |
+| `prepare_book` | Exact idea proposal over durable book kickoff and `BookService` | Large; phase 5, initial author consent |
 | `propose_panel_edit`, `propose_dialogue_edit` | `ProjectService.SaveComicScriptAsync`, `ComicScriptValidator` | Light; phase 3 |
 | `propose_editorial_change` | Editorial propose/preview/apply/undo services | Light or large by scope; phase 3 |
 | `propose_character_look` | `VisualBibleService.SaveAsync`, `VisualBibleImpactService` | Light or large by impact; phase 3 |
 | `propose_character_change` | Existing character services; add/rename proposals only | Light; phase 3; used-character removal remains UI-only |
 | `attach_reference` | Previously uploaded id through `ProjectService.AddReferenceAsync` | Light; phase 3 |
 | `propose_layout_change` | `ComicPacingService` / board templates | Large; phase 3 |
-| `request_generation` | Proposal for existing board/chapter generation services | Paid, click required; phase 4 |
-| `propose_chapter_edit` | `BookService.UpdatePlanAsync`, prose/cast adapters | Light or large by scope; phase 5 |
+| `request_generation` | Proposal for existing board/chapter generation services; exact chapter IDs and correlated BookService requests | Paid, click required; phases 4–5 |
+| `propose_chapter_edit` | `BookService.UpdatePlanAsync`, prose/cast adapters; both passage lengths ≤160 are Light, otherwise Large | Light or Large; phase 5 |
 | `open_narration`, `export` | Emit UI suggestions, not server-side audio/export execution | Read; phase 2 |
 
 ## 8. Code and API sketches
@@ -194,6 +198,6 @@ The 52-case synthetic corpus tests French-first requests, a few English requests
 
 ## 12. Delivery and exclusions
 
-Phase 0 publishes design/prototypes and the tool gate. Phase 1 implements the deterministic engine; phase 2 adds the shell, persisted streaming conversation, read tools and comic preparation behind the fallback flag; phase 3 adds comic retouch; phase 4 adds confirmed generation and author version choices; phase 5 delivers book parity; phase 6 retires editors and updates harness/responsible-AI documentation.
+Phase 0 publishes design/prototypes and the tool gate. Phase 1 implements the deterministic engine; phase 2 adds the shell, persisted conversation, read intents and comic preparation; phase 3 adds comic retouch; phase 4 adds confirmed comic generation and author version choices; phase 5 delivers the book flow documented above. Classic editors remain reachable; editor retirement is a separate #147 decision.
 
 Image understanding, speech-to-speech, collaboration, spatial lettering editing, fine-tuning, new image models and native mobile apps are excluded. The [spike](assistant-studio-spike.md) records measured evidence, initial intent schemas and provisional limits. The owner-directed fallback is not a measured native go.

@@ -10,5 +10,5 @@ public sealed class StudioCapabilitiesController(IHttpContextAccessor context) :
 {
     [HttpGet]
     public IActionResult Get() => string.IsNullOrWhiteSpace(context.GetUserId()) ? Unauthorized() :
-        Ok(new { comicsOnly = true, canSeeImages = false });
+        Ok(new { comicsOnly = false, canSeeImages = false });
 }

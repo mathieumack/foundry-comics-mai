@@ -24,12 +24,16 @@ internal static class StudioRetouchData
         Character = project.Characters.SingleOrDefault(character => character.Id == id),
         project.ComicScriptJson,
         project.VisualBibleJson,
-        project.ComicStoryboardJson
+        project.ComicStoryboardJson,
+        project.BookPlan
     });
 
     public static string[] Dependencies(ProjectDocument project, string id) =>
         new[] { $"character:{id}" }.Concat(ComicScriptStorage.Read(project)?.Scenes.SelectMany(scene => scene.Panels)
-            .Select(panel => $"panel:{panel.Id:D}") ?? []).Append("storyboard").Append("visual-bible").ToArray();
+                .Select(panel => $"panel:{panel.Id:D}") ?? [])
+            .Concat(project.BookPlan?.Chapters.Where(chapter => chapter.CharacterIds.Contains(id))
+                .Select(chapter => $"book-chapter:{chapter.Id}") ?? [])
+            .Append("storyboard").Append("visual-bible").ToArray();
 
     public static ProjectCharacter Character(ProjectDocument project, string id) =>
         ProjectService.FindCharacter(project, id) ?? throw new ArgumentException("Select a character from this project.");
@@ -49,10 +53,16 @@ public sealed class CharacterAddChangeAdapter(ProjectService projects) : IChange
     public string Inverse(ChangeRecord record) => "{}";
     public string Version(ProjectDocument project, ChangeRecord record) => StudioRetouchData.Version(project, record.Target.Id);
     public string[] Dependencies(ProjectDocument project, ChangeRecord record) => StudioRetouchData.Dependencies(project, record.Target.Id);
-    public Task ApplyAsync(ProjectDocument project, ChangeRecord record, CancellationToken token) =>
-        projects.AddCharacterAsync(project, new(record.Diff[0].After), record.Target.Id, token);
+    public Task ApplyAsync(ProjectDocument project, ChangeRecord record, CancellationToken token)
+    {
+        if (project.Type == ProjectType.Book && project.BookPlan is { } plan)
+            plan.Revision = checked(plan.Revision + 1);
+        return projects.AddCharacterAsync(project, new(record.Diff[0].After), record.Target.Id, token);
+    }
     public async Task UndoAsync(ProjectDocument project, ChangeRecord record, CancellationToken token)
     {
+        if (project.Type == ProjectType.Book && project.BookPlan is { } plan)
+            plan.Revision = checked(plan.Revision + 1);
         if (!await projects.DeleteCharacterAsync(project, record.Target.Id, token))
             throw new StudioChangeConflictException("The added character no longer exists.");
     }
@@ -61,7 +71,7 @@ public sealed class CharacterAddChangeAdapter(ProjectService projects) : IChange
 internal sealed record RemovedPanelCast(Guid PanelId, IReadOnlyList<ComicScriptCharacter> Characters,
     IReadOnlyList<ComicScriptLine>? Dialogue);
 internal sealed record RemovedCharacter(ProjectCharacter Character, int Index, IReadOnlyList<RemovedPanelCast> Panels,
-    IReadOnlyList<VisualBibleEntry> VisualEntries);
+    IReadOnlyList<VisualBibleEntry> VisualEntries, IReadOnlyList<string>? BookChapters = null);
 
 public sealed class CharacterRemoveChangeAdapter(ProjectService projects) : IChangeAdapter
 {
@@ -74,8 +84,10 @@ public sealed class CharacterRemoveChangeAdapter(ProjectService projects) : ICha
             .Where(panel => panel.Characters.Any(link => link.CharacterId == character.Id) ||
                 panel.Dialogue?.Any(line => line.SpeakerId == character.Id) == true)
             .Select(panel => new RemovedPanelCast(panel.Id, panel.Characters, panel.Dialogue)).ToArray();
+        var bookChapters = project.BookPlan?.Chapters.Where(chapter => chapter.CharacterIds.Contains(character.Id))
+            .Select(chapter => chapter.Id).ToArray() ?? [];
         var inverse = new RemovedCharacter(character, project.Characters.IndexOf(character), panels,
-            VisualBibleStorage.Read(project).Entries.Where(entry => entry.CharacterId == character.Id).ToArray());
+            VisualBibleStorage.Read(project).Entries.Where(entry => entry.CharacterId == character.Id).ToArray(), bookChapters);
         var diff = new List<ChangeDiff> { new("Character", character.Name, "Removed") };
         foreach (var panel in source.Where(panel => panels.Any(saved => saved.PanelId == panel.Id)))
         {
@@ -84,6 +96,8 @@ public sealed class CharacterRemoveChangeAdapter(ProjectService projects) : ICha
             foreach (var line in panel.Dialogue?.Where(line => line.SpeakerId == character.Id) ?? [])
                 diff.Add(new($"Panel.{panel.Order}.Dialogue.{line.Order}", line.Text, "Removed"));
         }
+        foreach (var chapterId in bookChapters)
+            diff.Add(new($"BookChapter.{chapterId}.Cast", character.Name, "Removed from cast"));
         var record = StudioChangeData.Record(project, Kind, request,
             new("character", character.Id, character.Name),
             diff, risk: ChangeRisk.Destructive);
@@ -115,6 +129,12 @@ public sealed class CharacterRemoveChangeAdapter(ProjectService projects) : ICha
                 Revision = checked(bible.Revision + 1),
                 Entries = bible.Entries.Where(entry => entry.CharacterId != record.Target.Id).ToArray()
             }, JsonSerializerOptions.Web);
+        if (inverse.BookChapters is { Count: > 0 } bookChapters && project.BookPlan is { } plan)
+        {
+            foreach (var chapter in plan.Chapters.Where(chapter => bookChapters.Contains(chapter.Id, StringComparer.Ordinal)))
+                chapter.CharacterIds.RemoveAll(id => id == record.Target.Id);
+            plan.Revision = checked(plan.Revision + 1);
+        }
         if (!await projects.DeleteCharacterAsync(project, record.Target.Id, token))
             throw new StudioChangeConflictException("The character no longer exists.");
     }
@@ -147,6 +167,13 @@ public sealed class CharacterRemoveChangeAdapter(ProjectService projects) : ICha
                 Revision = checked(bible.Revision + 1),
                 Entries = bible.Entries.Concat(inverse.VisualEntries).ToArray()
             }, JsonSerializerOptions.Web);
+        }
+        if (inverse.BookChapters is { Count: > 0 } bookChapters && project.BookPlan is { } plan)
+        {
+            foreach (var chapter in plan.Chapters.Where(chapter => bookChapters.Contains(chapter.Id, StringComparer.Ordinal)))
+                if (!chapter.CharacterIds.Contains(record.Target.Id, StringComparer.Ordinal))
+                    chapter.CharacterIds.Add(record.Target.Id);
+            plan.Revision = checked(plan.Revision + 1);
         }
         return projects.UpdateCharacterAsync(project, record.Target.Id, new(inverse.Character.Name), token);
     }

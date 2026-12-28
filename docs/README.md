@@ -5,7 +5,7 @@ Language: **English** | [Français](README.fr.md)
 - [Functional guide](functional-guide.md): workshop navigation, comic and book journeys, board/image processing flows, limits, save/resume behavior, and failures.
 - [Architecture](architecture.md): application components, Azure resources, data flow, identity, and networking.
 - [Comic-script creator](comic-script-creator.md): typed editable scripts, explicit draft proposals, and optional advisory review without approval or image-generation authority.
-- [Creative harness](creative-harness.md): implemented comic control policy, construction logic, creative-role catalog, bounded context, recovery/budget semantics, capability matrix, and roadmap.
+- [Creative harness](creative-harness.md): implemented comic/book control policy, construction logic, creative-role catalog, bounded context, recovery/budget semantics, capability matrix, and roadmap.
 - [Harness design rationale](harness-design-rationale.md): engineering motivation, trade-offs, and a tested failure/recovery example; not a measured production case study.
 - [Multi-page comic discovery](multi-page-comic-discovery.md): proposed page contract, continuity and recovery boundaries, and bounded follow-up work; not an implemented feature.
 - [Native vertical webtoon discovery](native-webtoon-discovery.md): proposed scroll pacing, mobile storyboard, accessibility and segmented export; not an implemented feature.
@@ -14,8 +14,8 @@ Language: **English** | [Français](README.fr.md)
 - [Agent development](agent-development.md): GitHub Copilot specialists, scoped instructions, skills, task assignment, credential-free validation, and setup.
 - [Responsible AI and transparency FAQ](responsible-ai.md): educational purpose, model limitations, human review, data handling, copyright, and MIT licensing.
 - [UX redesign proposal](ux-design.md): frontend findings, proposed user journeys, Radzen mapping, and a standalone [interactive HTML prototype](ux-prototype.html).
-- [Conversational studio design](assistant-studio.md): approved target decisions, always-available comic Studio, explicit classic fallback and remaining retouch/generation/book work.
-- [Studio assistant prototype](assistant-studio-prototype.html): historical scripted design reference, including corrections, confirmations and Undo not yet delivered in Studio.
+- [Conversational studio design](assistant-studio.md): approved target decisions, always-available comic/book Studio, explicit classic fallback and phase-5 capability differences.
+- [Studio assistant prototype](assistant-studio-prototype.html): historical scripted design reference; its simulated state and actions are not the implemented Studio.
 - [Studio tool-calling spike](assistant-studio-spike.md): phase-0 gate, synthetic corpus, framework compatibility evidence and measurement limits.
 
 ## Diagrams
